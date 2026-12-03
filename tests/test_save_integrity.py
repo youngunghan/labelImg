@@ -285,3 +285,1082 @@ def test_yolo_writer_dictionary_bom_and_crlf_round_trip(yolo_session):
     assert _read_labels(s, s.sibling) == ['버스']
     assert _row_ids(s.target) == [1, 2, 0]
     assert _read_labels(s, s.target) == ['버스', '택시', '기차']
+
+
+# Handoff (b): GUI entry points, mirrored paths and retained legacy sidecars.
+import json
+
+from PyQt5.QtWidgets import QFileDialog, QMessageBox
+
+from libs.constants import FORMAT_COCO, FORMAT_CREATEML, FORMAT_PASCALVOC
+from libs.create_ml_io import CreateMLReader
+from libs.pascal_voc_io import PascalVocReader, PascalVocWriter
+
+
+SIDECAR_CASES = [(FORMAT_PASCALVOC, '.xml'), (FORMAT_YOLO, '.txt'), (FORMAT_CREATEML, '.json')]
+SAME_STEM_IMAGES = ('train/0001.png', 'val/0001.png', '0001.png')
+
+
+def _make_images(root, *names):
+    image = QImage(16, 16, QImage.Format_RGB32)
+    image.fill(0xffffffff)
+    paths = []
+    for name in names:
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        assert image.save(str(path))
+        paths.append(path)
+    return paths
+
+
+def _unexpected(*args, **kwargs):
+    pytest.fail('Unexpected UI call: %r %r' % (args, kwargs))
+
+
+@pytest.fixture
+def open_session(qt_app, tmp_path, monkeypatch):
+    assert qt_app.platformName() == 'offscreen'
+    sessions = []
+    monkeypatch.setattr(LabelFile, 'suffix', LabelFile.suffix)
+    monkeypatch.setattr(QFileDialog, 'getExistingDirectory', _unexpected)
+    monkeypatch.setattr(QFileDialog, 'exec_', _unexpected)
+    monkeypatch.setattr(QMessageBox, 'warning', _unexpected)
+
+    def open_window(root=None, save_dir=None, *, cli=False, format_=FORMAT_PASCALVOC):
+        settings_dir = tmp_path / ('settings-%d' % len(sessions))
+        settings_dir.mkdir()
+        errors = []
+        monkeypatch.setattr(QMessageBox, 'critical',
+                            lambda parent, title, message: errors.append((title, message)))
+        args = ['labelImg.py']
+        if cli:
+            seed_file = settings_dir / 'seed.txt'
+            seed_file.write_text('bike\n', encoding='utf-8')
+            args += [str(root), str(seed_file), str(save_dir)]
+        with monkeypatch.context() as settings_patch:
+            settings_patch.setattr(os.path, 'expanduser', lambda _: str(settings_dir))
+            _, window = get_main_app(args)
+        sessions.append(window)
+        monkeypatch.setattr(window, 'error_message', lambda title, message: errors.append((title, message)))
+        if root is not None and not cli:
+            window._cli_save_dir = str(save_dir)
+            window.open_dir_dialog(dir_path=str(root), silent=True)
+        elif save_dir is not None and not cli:
+            window.default_save_dir = str(save_dir)
+        window.set_format(format_)
+        return SimpleNamespace(window=window, errors=errors)
+
+    yield open_window
+    for window in reversed(sessions):
+        window.set_clean()
+        if window.isVisible():
+            window.close()
+
+
+@pytest.fixture
+def dataset(tmp_path):
+    root, output = tmp_path / 'photos', tmp_path / 'labels'
+    output.mkdir()
+    return root, output
+
+
+def _select(window, path, format_=None):
+    if str(path) in window.m_img_list:
+        window.cur_img_idx = window.m_img_list.index(str(path))
+    assert window.load_file(str(path))
+    if format_ is not None:
+        window.set_format(format_)
+
+
+def _canvas_labels(window):
+    return [shape.label for shape in window.canvas.shapes]
+
+
+def _assert_saved_yolo(session, target, classes, ids, labels):
+    reader = YoloReader(str(target), session.window.image)
+    assert Path(reader.class_list_path) == target.parent / 'classes.txt'
+    assert reader.classes == classes
+    assert _row_ids(target) == ids
+    assert [shape[0] for shape in reader.get_shapes()] == labels
+
+
+def _yolo_files(path, classes, rows=OLD_ANNOTATION):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    (path.parent / 'classes.txt').write_bytes(classes)
+    path.write_bytes(rows)
+
+
+def test_yolo_dataset_ids_survive_opposite_encounter_order(dataset, open_session):
+    """[must-fail-on-base] Governed folders allocate the same IDs across different encounter orders."""
+    root, output = dataset
+    train, val = _make_images(root, *SAME_STEM_IMAGES[:2])
+    s = open_session(root, output, format_=FORMAT_YOLO)
+    targets = [output / 'train/0001.txt', output / 'val/0001.txt']
+    steps = [(train, targets[0], ['bus', 'car'], ['bus', 'car'], [0, 1]),
+             (val, targets[1], ['car', 'bike', 'bus'], ['bus', 'car', 'bike'], [1, 2, 0]),
+             (train, targets[0], ['bike'], ['bus', 'car', 'bike'], [2])]
+    for image, target, labels, classes, ids in steps:
+        _select(s.window, image, FORMAT_YOLO)
+        _edit(s, [], *labels)
+
+        saved = s.window.save_file()
+
+        assert target.is_file()
+        assert saved is True and not s.errors
+        _assert_saved_yolo(s, target, classes, ids, labels)
+        assert (output / 'classes.txt').read_text(encoding='utf-8').splitlines() == classes
+        if image == val:
+            _assert_saved_yolo(s, targets[0], ['bus', 'car'], [0, 1], ['bus', 'car'])
+
+
+@pytest.mark.parametrize('root_classes', [None, b'bus\n'], ids=['missing-root', 'shorter-root'])
+def test_yolo_dataset_adopts_compatible_existing_child_seed(dataset, open_session, root_classes):
+    """[must-fail-on-base] A compatible child can extend or seed the allocator."""
+    root, output = dataset
+    train, val = _make_images(root, *SAME_STEM_IMAGES[:2])
+    child = output / 'train/0001.txt'
+    _yolo_files(child, b'bus\ncar\n', b'1 ' + ROW)
+    if root_classes is not None:
+        (output / 'classes.txt').write_bytes(root_classes)
+    s = open_session(root, output, format_=FORMAT_YOLO)
+    _select(s.window, val, FORMAT_YOLO)
+    _edit(s, ['bike', 'car'], 'car', 'bike')
+
+    saved = s.window.save_file()
+
+    assert (output / 'classes.txt').read_bytes() == b'bus\ncar\nbike\n'
+    assert saved is True and not s.errors
+    _assert_saved_yolo(s, output / 'val/0001.txt', ['bus', 'car', 'bike'], [1, 2], ['car', 'bike'])
+    _assert_saved_yolo(s, child, ['bus', 'car'], [1], ['car'])
+
+
+def test_yolo_dataset_refuses_conflicting_child_mapping(dataset, open_session, record_publication):
+    """[must-fail-on-base] A conflicting scanned sibling blocks publication in another folder."""
+    root, output = dataset
+    train, val = _make_images(root, *SAME_STEM_IMAGES[:2])
+    root_dict = output / 'classes.txt'
+    root_dict.write_bytes(b'bus\ncar\n')
+    child = output / 'train/0001.txt'
+    _yolo_files(child, b'car\nbus\n')
+    s = open_session(root, output, format_=FORMAT_YOLO)
+    _select(s.window, val, FORMAT_YOLO)
+    _edit(s, ['bus', 'car'], 'bike')
+    before = {path: path.read_bytes() for path in output.rglob('*.txt')}
+    calls, staged = record_publication()
+
+    result = s.window.save_file()
+
+    assert calls == staged == []
+    assert result is False and s.window.dirty
+    [(title, message)] = s.errors
+    assert title == 'Error saving label data'
+    for text in (str(root_dict), str(child.parent / 'classes.txt'), 'ID 0',
+                 'sub-folder', 'Reconcile the dictionaries manually'):
+        assert text in message
+    assert {path: path.read_bytes() for path in output.rglob('*.txt')} == before
+
+
+def test_yolo_root_extension_is_safe_when_child_replace_fails(dataset, open_session, monkeypatch):
+    """[must-fail-on-base] A published root extension cannot invalidate old child or flat rows."""
+    root, output = dataset
+    train, flat_image = _make_images(root, 'train/0001.png', '0002.png')
+    child, flat = output / 'train/0001.txt', output / '0002.txt'
+    _yolo_files(child, b'bus\ncar\n', b'1 ' + ROW)
+    _yolo_files(flat, b'bus\ncar\n')
+    s = open_session(root, output, format_=FORMAT_YOLO)
+    _select(s.window, train, FORMAT_YOLO)
+    _edit(s, ['car', 'bus'], 'bike')
+    replace_file = os.replace
+    calls = []
+
+    def replace(source, destination):
+        source, destination = Path(source), Path(destination)
+        assert source.parent == destination.parent and source.suffix == '.tmp'
+        calls.append(destination)
+        if destination == child.parent / 'classes.txt':
+            raise PermissionError('injected child dictionary failure')
+        replace_file(source, destination)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(os, 'replace', replace)
+        result = s.window.save_file()
+
+    assert calls == [output / 'classes.txt', child.parent / 'classes.txt']
+    assert result is False and s.window.dirty
+    [(title, message)] = s.errors
+    assert title == 'Error saving label data' and 'injected child dictionary failure' in message
+    assert not list(output.rglob('*.tmp'))
+    assert flat.read_bytes() == OLD_ANNOTATION
+    assert child.read_bytes() == b'1 ' + ROW
+    _assert_saved_yolo(s, flat, ['bus', 'car', 'bike'], [0], ['bus'])
+    _assert_saved_yolo(s, child, ['bus', 'car'], [1], ['car'])
+
+    assert s.window.save_file() is True
+    _assert_saved_yolo(s, child, ['bus', 'car', 'bike'], [2], ['bike'])
+
+
+@pytest.mark.parametrize('orphan_kind', ['target', 'mapped-sibling', 'old-flat', 'root-document', 'adjacent'])
+def test_yolo_refuses_to_seed_over_orphan_annotation(dataset, open_session, orphan_kind):
+    """[must-fail-on-base] A missing dictionary is never seeded over a candidate orphan."""
+    root, output = dataset
+    if orphan_kind == 'adjacent':
+        image, sibling = _make_images(output, 'current.png', 'sibling.png')
+        orphan = sibling.with_suffix('.txt')
+        s = open_session(save_dir=output, format_=FORMAT_YOLO)
+    else:
+        image, sibling = _make_images(root, 'train/current.png', 'train/notes.png')
+        orphan = {
+            'target': output / 'train/current.txt',
+            'mapped-sibling': output / 'train/notes.txt',
+            'old-flat': output / 'notes.txt',
+            'root-document': root / 'notes.txt',
+        }[orphan_kind]
+        if orphan_kind == 'root-document':
+            output = root
+        s = open_session(root, output, format_=FORMAT_YOLO)
+    _select(s.window, image, FORMAT_YOLO)
+    orphan.parent.mkdir(parents=True, exist_ok=True)
+    original = b'notes for this dataset\n' if orphan_kind == 'root-document' else OLD_ANNOTATION
+    orphan.write_bytes(original)
+    _edit(s, [], 'bike')
+
+    result = s.window.save_file()
+
+    assert not list(output.rglob('classes.txt'))
+    assert result is False and s.window.dirty
+    [(title, message)] = s.errors
+    assert title == 'Error saving label data'
+    assert 'Cannot seed "%s"' % (orphan.parent / 'classes.txt') in message
+    assert 'existing YOLO annotation "%s" has no class dictionary' % orphan in message
+    assert list(output.rglob('*.txt')) == [orphan]
+    assert orphan.read_bytes() == original
+    assert not list(output.rglob('*.tmp'))
+
+
+def test_yolo_direct_subfolder_uses_same_adjacent_dictionary(dataset, open_session):
+    """[must-fail-on-base] The direct session extends the same local dictionary independently."""
+    root, output = dataset
+    train, val = _make_images(root, *SAME_STEM_IMAGES[:2])
+    parent = open_session(root, output, format_=FORMAT_YOLO)
+    _select(parent.window, train, FORMAT_YOLO)
+    _edit(parent, [], 'bus', 'car')
+
+    saved = parent.window.save_file()
+
+    train_target = output / 'train/0001.txt'
+    assert train_target.is_file()
+    assert saved is True
+    _assert_saved_yolo(parent, train_target, ['bus', 'car'], [0, 1], ['bus', 'car'])
+    direct = open_session(train.parent, train_target.parent, format_=FORMAT_YOLO)
+    assert _canvas_labels(direct.window) == ['bus', 'car']
+    _edit(direct, ['car', 'bus'], 'car', 'bike')
+    assert direct.window.save_file() is True
+    _assert_saved_yolo(direct, train_target, ['bus', 'car', 'bike'], [1, 2], ['car', 'bike'])
+    assert (output / 'classes.txt').read_bytes() == b'bus\ncar\n'
+
+    _select(parent.window, val, FORMAT_YOLO)
+    _edit(parent, ['van'], 'van', 'bike')
+    assert parent.window.save_file() is True
+    assert (output / 'classes.txt').read_bytes() == b'bus\ncar\nbike\nvan\n'
+    _assert_saved_yolo(parent, output / 'val/0001.txt', ['bus', 'car', 'bike', 'van'], [3, 2], ['van', 'bike'])
+    assert parent.errors == direct.errors == []
+
+
+def test_yolo_new_root_first_nested_save_creates_adjacent_dictionary(dataset, open_session):
+    """[must-fail-on-base] Real CLI startup reaches the first nested save in a new dataset."""
+    root, _ = dataset
+    [image] = _make_images(root, 'train/0001.png')
+    s = open_session(root, root, cli=True, format_=FORMAT_YOLO)
+    assert s.window.dir_name == s.window.default_save_dir == str(root)
+    _select(s.window, image, FORMAT_YOLO)
+    assert _canvas_labels(s.window) == []
+    _edit(s, ['bike'], 'bike')
+
+    saved = s.window.save_file()
+
+    assert (root / 'train/classes.txt').read_bytes() == (root / 'classes.txt').read_bytes() == b'bike\n'
+    assert saved is True and not s.errors
+    _assert_saved_yolo(s, root / 'train/0001.txt', ['bike'], [0], ['bike'])
+    assert not (root / '0001.txt').exists()
+
+
+def test_yolo_existing_flat_root_seeds_first_nested_dictionary(dataset, open_session):
+    """[must-fail-on-base] Real CLI startup preserves a historical flat root mapping."""
+    root, _ = dataset
+    image, flat_image = _make_images(root, 'train/0001.png', '0002.png')
+    old_classes, old_rows = b'bus\ncar\n', b'1 ' + ROW
+    flat = flat_image.with_suffix('.txt')
+    _yolo_files(flat, old_classes, old_rows)
+    s = open_session(root, root, cli=True, format_=FORMAT_YOLO)
+    assert _canvas_labels(s.window) == ['car']
+    _select(s.window, image, FORMAT_YOLO)
+    _edit(s, ['bike', 'car', 'bus'], 'bike')
+
+    saved = s.window.save_file()
+
+    final = (root / 'classes.txt').read_bytes()
+    assert (root / 'train/classes.txt').read_bytes() == final
+    assert final == old_classes + b'bike\n'
+    assert saved is True and not s.errors
+    assert flat.read_bytes() == old_rows
+    _assert_saved_yolo(s, flat, ['bus', 'car', 'bike'], [1], ['car'])
+    _assert_saved_yolo(s, root / 'train/0001.txt', ['bus', 'car', 'bike'], [2], ['bike'])
+    assert not (root / '0001.txt').exists()
+
+
+@pytest.fixture
+def dirty_directory(dataset, open_session):
+    root, output = dataset
+    images = _make_images(root, 'train/a.png', 'train/b.png', 'train/c.png')
+    s = open_session(root, output)
+    _select(s.window, images[1])
+    _edit(s, [], 'pending')
+    return s, images, output
+
+
+def _document_state(window):
+    return (window.file_path, tuple(window.canvas.shapes), window.dirty, window.cur_img_idx,
+            tuple(window.m_img_list), window.dir_name, window.last_open_dir, window.default_save_dir,
+            tuple(window.file_list_widget.item(i).text() for i in range(window.file_list_widget.count())))
+
+
+def _open_dir_picker(monkeypatch, events, path):
+    def pick(*args):
+        events.append('picker')
+        return str(path)
+
+    monkeypatch.setattr(QFileDialog, 'getExistingDirectory', pick)
+
+
+def _answer_prompt(monkeypatch, events, answer):
+    def ask(*args):
+        events.append('prompt')
+        return answer
+
+    monkeypatch.setattr(QMessageBox, 'warning', ask)
+
+
+def _fail_voc_writer(monkeypatch, attempts):
+    def fail(writer, target_file=None):
+        attempts.append(Path(target_file))
+        raise PermissionError('injected VOC writer failure')
+
+    monkeypatch.setattr(PascalVocWriter, 'save', fail)
+
+
+def test_open_dir_picker_cancellation_never_prompts_or_changes_dirty_state(dirty_directory, monkeypatch):
+    """[must-fail-on-base] Cancelling the directory picker leaves the current document alone."""
+    s, _, _ = dirty_directory
+    events = []
+    _open_dir_picker(monkeypatch, events, '')
+    _answer_prompt(monkeypatch, events, QMessageBox.No)
+    before = _document_state(s.window)
+
+    action = next(item for item in s.window.menus.file.actions() if item.shortcut().toString() == 'Ctrl+U')
+    action.trigger()
+
+    assert events == ['picker']
+    assert _document_state(s.window) == before
+    assert not s.errors
+
+
+def test_open_dir_yes_writes_using_old_root_and_save_dir(dirty_directory, tmp_path, monkeypatch):
+    """[must-fail-on-base] A Yes saves against the old state before the new import."""
+    s, images, output = dirty_directory
+    window = s.window
+    [first] = _make_images(tmp_path / 'new', 'first.png')
+    events = []
+    _open_dir_picker(monkeypatch, events, first.parent)
+    _answer_prompt(monkeypatch, events, QMessageBox.Yes)
+    old_state = _document_state(window)
+    save_file = window.save_file
+    import_images = window.import_dir_images
+
+    def save():
+        events.append('save')
+        assert _document_state(window) == old_state
+        return save_file()
+
+    def import_dir(*args, **kwargs):
+        events.append('import')
+        return import_images(*args, **kwargs)
+
+    monkeypatch.setattr(window, 'save_file', save)
+    monkeypatch.setattr(window, 'import_dir_images', import_dir)
+
+    window.open_dir_dialog()
+
+    assert events == ['picker', 'prompt', 'save', 'import']
+    target = output / 'train' / images[1].with_suffix('.xml').name
+    assert [shape[0] for shape in PascalVocReader(str(target)).get_shapes()] == ['pending']
+    assert window.file_path == str(first) and window.default_save_dir == str(first.parent)
+    assert not window.dirty and not s.errors
+
+
+def test_open_dir_no_discards_once_and_loads_first_image(dirty_directory, tmp_path, monkeypatch):
+    """[must-fail-on-base] No consents once and directory startup bypasses autosave."""
+    s, _, output = dirty_directory
+    window = s.window
+    first, second = _make_images(tmp_path / 'new', '1.png', '2.png')
+    events = []
+    _open_dir_picker(monkeypatch, events, first.parent)
+    _answer_prompt(monkeypatch, events, QMessageBox.No)
+    window.auto_saving.setChecked(True)
+    monkeypatch.setattr(window, 'save_file', lambda: events.append('unexpected save'))
+
+    window.open_dir_dialog()
+
+    assert events == ['picker', 'prompt']
+    assert window.file_path == str(first) and window.cur_img_idx == 0
+    assert window.m_img_list == [str(first), str(second)]
+    assert window.last_open_dir == window.dir_name == window.default_save_dir == str(first.parent)
+    assert not window.dirty and not _canvas_labels(window)
+    assert list(output.iterdir()) == [] and not s.errors
+
+
+@pytest.mark.parametrize('outcome', ['cancel', 'writer-failure', 'cancel-save-picker'])
+def test_open_dir_cancel_or_yes_failed_save_does_not_switch(dirty_directory, tmp_path, monkeypatch, outcome):
+    """[must-fail-on-base] Cancel and unsuccessful Yes preserve the old state."""
+    s, _, _ = dirty_directory
+    window = s.window
+    [first] = _make_images(tmp_path / 'new', 'first.png')
+    events, attempts = [], []
+    _open_dir_picker(monkeypatch, events, first.parent)
+    _answer_prompt(monkeypatch, events, QMessageBox.Cancel if outcome == 'cancel' else QMessageBox.Yes)
+    if outcome == 'writer-failure':
+        _fail_voc_writer(monkeypatch, attempts)
+    elif outcome == 'cancel-save-picker':
+        [standalone] = _make_images(tmp_path / 'standalone', 'solo.png')
+        window.dir_name = window.default_save_dir = None
+        window.m_img_list.clear()
+        window.file_list_widget.clear()
+        _select(window, standalone)
+        _edit(s, [], 'pending')
+
+        def cancel_save(**kwargs):
+            events.append('save picker')
+            return ''
+
+        monkeypatch.setattr(window, 'save_file_dialog', cancel_save)
+    before = _document_state(window)
+
+    window.open_dir_dialog()
+
+    assert events == ['picker', 'prompt'] + (['save picker'] if outcome == 'cancel-save-picker' else [])
+    assert _document_state(window) == before
+    if outcome == 'writer-failure':
+        assert len(attempts) == 1
+        assert s.errors == [('Error saving label data', '<b>injected VOC writer failure</b>')]
+    else:
+        assert not attempts and not s.errors
+
+
+@pytest.fixture
+def close_case(dataset, open_session, monkeypatch):
+    root, output = dataset
+    [image] = _make_images(root, 'single.png')
+    s = open_session(root, output)
+    target = output / 'single.xml'
+    _voc_file(target, image, 'old')
+    _select(s.window, image)
+    _edit(s, [], 'pending')
+    settings_calls = []
+    save_settings = s.window.settings.save
+
+    def persist():
+        settings_calls.append(True)
+        return save_settings()
+
+    monkeypatch.setattr(s.window.settings, 'save', persist)
+    return s, target, settings_calls
+
+
+def test_close_yes_failed_save_keeps_window_open_and_annotation_intact(close_case, monkeypatch):
+    """[must-fail-on-base] A real refused close keeps edits and still persists settings."""
+    s, target, settings_calls = close_case
+    events, attempts = [], []
+    _answer_prompt(monkeypatch, events, QMessageBox.Yes)
+    _fail_voc_writer(monkeypatch, attempts)
+    before, original = _document_state(s.window), target.read_bytes()
+    assert s.window.isVisible()
+
+    result = s.window.close()
+
+    assert events == ['prompt'] and attempts == [target]
+    assert s.errors == [('Error saving label data', '<b>injected VOC writer failure</b>')]
+    assert result is False and s.window.isVisible()
+    assert _document_state(s.window) == before
+    assert target.read_bytes() == original
+    assert settings_calls == [True] and Path(s.window.settings.path).is_file()
+
+
+def test_close_no_persists_settings_without_saving_labels(close_case, monkeypatch):
+    """[regression-guard] A real close after No writes settings and leaves labels alone."""
+    s, target, settings_calls = close_case
+    events = []
+    _answer_prompt(monkeypatch, events, QMessageBox.No)
+    monkeypatch.setattr(s.window, 'save_file', lambda: events.append('unexpected save'))
+    original = target.read_bytes()
+    assert s.window.isVisible()
+
+    assert s.window.close() is True
+
+    assert events == ['prompt'] and not s.window.isVisible()
+    assert target.read_bytes() == original and not s.errors
+    assert settings_calls == [True] and Path(s.window.settings.path).is_file()
+
+
+@pytest.mark.parametrize('direction', ['prev', 'next'])
+def test_autosave_failure_blocks_next_and_previous_without_prompt(dirty_directory, monkeypatch, direction):
+    """[must-fail-on-base] Failed autosave stops navigation before the discard prompt."""
+    s, images, output = dirty_directory
+    window = s.window
+    window.auto_saving.setChecked(True)
+    events, attempts = [], []
+    _answer_prompt(monkeypatch, events, QMessageBox.No)
+    _fail_voc_writer(monkeypatch, attempts)
+    before = _document_state(window)
+
+    getattr(window, 'open_%s_image' % direction)()
+
+    assert len(attempts) == 1
+    assert events == []
+    assert attempts == [output / 'train' / images[1].with_suffix('.xml').name]
+    assert s.errors == [('Error saving label data', '<b>injected VOC writer failure</b>')]
+    assert _document_state(window) == before
+
+
+@pytest.mark.parametrize('direction', ['prev', 'next'])
+@pytest.mark.parametrize('selected', [False, True], ids=['cancelled', 'selected'])
+def test_autosave_save_dir_picker_preserves_pending_shapes(dirty_directory, monkeypatch, direction, selected):
+    """[must-fail-on-base] Choosing a destination preserves pending boxes for the next action."""
+    s, images, output = dirty_directory
+    window = s.window
+    window.auto_saving.setChecked(True)
+    window.default_save_dir = None
+    target = output / 'train/b.xml'
+    _voc_file(target, images[1], 'existing')
+    # The adjacent file exposes the base's unwanted reload even on cancellation.
+    _voc_file(images[1].with_suffix('.xml'), images[1], 'adjacent')
+    _voc_file(output / 'b.xml', images[1], 'flat')
+    selected_bytes = target.read_bytes()
+    events = []
+    _open_dir_picker(monkeypatch, events, output if selected else '')
+    before = _document_state(window)
+    navigate = getattr(window, 'open_%s_image' % direction)
+
+    navigate()
+
+    expected = list(before)
+    if selected:
+        expected[7] = str(output)
+    assert events == ['picker']
+    assert _document_state(window) == tuple(expected)
+    assert _canvas_labels(window) == ['pending'] and target.read_bytes() == selected_bytes
+    if selected:
+        navigate()
+        assert events == ['picker']
+        expected_index = 0 if direction == 'prev' else 2
+        assert window.cur_img_idx == expected_index and window.file_path == str(images[expected_index])
+        assert not window.dirty
+        assert [shape[0] for shape in PascalVocReader(str(target)).get_shapes()] == ['pending']
+    assert not s.errors
+
+
+@pytest.mark.parametrize('direction', ['prev', 'next'])
+@pytest.mark.parametrize('dirty', [False, True], ids=['clean', 'dirty'])
+@pytest.mark.parametrize('selected', [False, True], ids=['cancelled', 'selected'])
+def test_autosave_without_save_dir_returns_after_picker(dirty_directory, monkeypatch, direction, dirty, selected):
+    """[regression-guard] No-directory autosave always stops after the picker."""
+    s, images, output = dirty_directory
+    window = s.window
+    window.auto_saving.setChecked(True)
+    window.default_save_dir = None
+    if not dirty:
+        window.set_clean()
+    events = []
+    _open_dir_picker(monkeypatch, events, output if selected else '')
+    monkeypatch.setattr(window, 'save_file', lambda: events.append('unexpected save'))
+
+    getattr(window, 'open_%s_image' % direction)()
+
+    assert events == ['picker']
+    assert window.file_path == str(images[1]) and window.cur_img_idx == 1
+
+
+@pytest.mark.parametrize('format_', [FORMAT_COCO, FORMAT_PASCALVOC])
+@pytest.mark.parametrize('configured', [False, True], ids=['unconfigured', 'configured'])
+def test_save_file_without_loaded_image_is_successful_noop(dataset, open_session, monkeypatch, format_, configured):
+    """[must-fail-on-base] Save with no image succeeds without a writer or picker."""
+    _, output = dataset
+    s = open_session(save_dir=output if configured else None, format_=format_)
+    calls = []
+    monkeypatch.setattr(s.window, 'save_file_dialog', lambda **kwargs: calls.append('picker'))
+    monkeypatch.setattr(s.window, 'save_labels', lambda *args: calls.append('writer'))
+    dataset_target = s.window.coco_dataset_target
+
+    def track_dataset_target(*args):
+        calls.append('dataset target')
+        return dataset_target(*args)
+
+    monkeypatch.setattr(s.window, 'coco_dataset_target', track_dataset_target)
+    assert not s.window.file_path
+
+    assert s.window.save_file() is True
+
+    assert calls == [] and not s.errors and list(output.iterdir()) == []
+
+
+def test_cancelled_or_failed_first_save_keeps_picker_retryable(dataset, open_session, monkeypatch):
+    """[must-fail-on-base] Cancellation and first-write failure both allow another picker attempt."""
+    root, output = dataset
+    [image] = _make_images(root, 'single.png')
+    s = open_session()
+    window = s.window
+    _select(window, image)
+    _edit(s, [], 'pending')
+    blocked, final = output / 'blocked.xml', output / 'final'
+    choices = iter(['', str(blocked), str(final)])
+    picked = []
+    save_voc = PascalVocWriter.save
+
+    def pick(**kwargs):
+        picked.append(kwargs)
+        return next(choices)
+
+    def write(writer, target_file=None):
+        if Path(target_file) == blocked:
+            raise PermissionError('injected first write failure')
+        return save_voc(writer, target_file)
+
+    monkeypatch.setattr(window, 'save_file_dialog', pick)
+    monkeypatch.setattr(PascalVocWriter, 'save', write)
+    results = []
+    for _ in range(2):
+        results.append(window.save_file())
+        assert window.dirty and list(output.iterdir()) == []
+    results.append(window.save_file())
+
+    assert picked == [{'remove_ext': False}] * 3
+    assert results == [False, False, True]
+    assert not window.dirty and window.label_file is not None
+    assert s.errors == [('Error saving label data', '<b>injected first write failure</b>')]
+    target = final.with_suffix('.xml')
+    assert list(output.iterdir()) == [target]
+    assert str(target) in window.statusBar().currentMessage()
+
+
+@pytest.mark.parametrize('format_, suffix', SIDECAR_CASES)
+def test_save_file_conserves_three_same_stem_images(dataset, open_session, format_, suffix):
+    """[must-fail-on-base] Three same-stem images retain independent records and geometry."""
+    root, output = dataset
+    images = _make_images(root, *SAME_STEM_IMAGES)
+    s = open_session(root, output, format_=format_)
+    expected = {}
+    for i, image in enumerate(images):
+        _select(s.window, image, format_)
+        assert _canvas_labels(s.window) == []
+        label = 'label-%d' % i
+        points = [(2 + i, 4), (10 + i, 4), (10 + i, 12), (2 + i, 12)]
+        _edit(s, [], label)
+        s.window.canvas.shapes[0].points = [QPointF(x, y) for x, y in points]
+        target = output / image.relative_to(root).with_suffix(suffix)
+
+        saved = s.window.save_file()
+
+        assert target.is_file()
+        assert saved is True and not s.errors
+        expected[image] = (target, label, points)
+
+    paths = {path for path in output.rglob('*' + suffix) if path.name != 'classes.txt'}
+    assert paths == {target for target, _, _ in expected.values()}
+    assert len(images) == len(paths) == 3
+    records = 0
+    for image, (target, label, points) in expected.items():
+        _select(s.window, image)
+        [shape] = s.window.canvas.shapes
+        assert shape.label == label and [(p.x(), p.y()) for p in shape.points] == points
+        if suffix == '.xml':
+            reader = PascalVocReader(str(target))
+        elif suffix == '.txt':
+            reader = YoloReader(str(target), s.window.image)
+            assert Path(reader.class_list_path) == target.parent / 'classes.txt'
+        else:
+            reader = CreateMLReader(str(target), str(image))
+            [entry] = json.loads(target.read_bytes())
+            assert entry['image'] == image.name and len(entry['annotations']) == 1
+        shapes = reader.get_shapes()
+        records += len(shapes)
+        [decoded] = shapes
+        assert decoded[:2] == (label, points)
+    assert records == 3
+
+
+def test_save_file_mirrors_case_unicode_and_final_extension(dataset, open_session):
+    """[must-fail-on-base] Mirroring keeps source spelling and appends the full format suffix."""
+    root, output = dataset
+    [image] = _make_images(root, 'Tráin/검수/report.xml.png')
+    s = open_session(root, output)
+    if os.name == 'nt':
+        s.window.dir_name = str(root).swapcase().replace('\\', '/')
+    _edit(s, [], 'pending')
+
+    saved = s.window.save_file()
+
+    target = output / 'Tráin/검수/report.xml.xml'
+    assert target.is_file()
+    assert saved is True and not s.errors
+    assert [path.name for path in output.iterdir()] == ['Tráin']
+    assert [path.name for path in target.parent.parent.iterdir()] == ['검수']
+    assert list(output.rglob('*.xml')) == [target]
+    assert str(target) in s.window.statusBar().currentMessage()
+    assert [shape[0] for shape in PascalVocReader(str(target)).get_shapes()] == ['pending']
+
+
+@pytest.fixture(params=['sibling-prefix', 'different-drive'])
+def flat_fallback(dataset, open_session, monkeypatch, request):
+    root, output = dataset
+    _make_images(root, 'base.png')
+    s = open_session(root, output)
+    image_root = root.with_name(root.name + '-other') if request.param == 'sibling-prefix' else root
+    [image] = _make_images(image_root, 'nested/current.png')
+    _select(s.window, image)
+
+    if request.param == 'different-drive':
+        original = os.path.commonpath
+
+        def commonpath(paths):
+            if list(paths) == [os.path.normcase(str(root)), os.path.normcase(str(image))]:
+                raise ValueError('injected different drives')
+            return original(paths)
+
+        monkeypatch.setattr(os.path, 'commonpath', commonpath)
+    _edit(s, [], 'pending')
+    return s, output / 'current.xml'
+
+
+def test_save_file_outside_root_or_drive_falls_back_flat(flat_fallback):
+    """[regression-guard] An outside path still has the exact flat destination."""
+    s, target = flat_fallback
+
+    s.window.save_file()
+
+    assert list(target.parent.rglob('*.xml')) == [target]
+    assert [shape[0] for shape in PascalVocReader(str(target)).get_shapes()] == ['pending']
+    assert not s.errors
+
+
+def test_save_file_outside_root_or_drive_reports_success(flat_fallback):
+    """[must-fail-on-base] A successful flat fallback returns True."""
+    s, target = flat_fallback
+
+    result = s.window.save_file()
+
+    assert target.is_file()
+    assert result is True
+
+
+def test_save_file_makedirs_failure_reports_and_keeps_dirty(dirty_directory, monkeypatch):
+    """[must-fail-on-base] A mirrored parent creation error stops before the writer."""
+    s, _, output = dirty_directory
+    existing = output / 'b.xml'
+    existing.write_bytes(b'existing flat file')
+    attempted, writer_calls = [], []
+    makedirs = os.makedirs
+
+    def mkdir(path, *args, **kwargs):
+        if Path(path) == output / 'train':
+            attempted.append((Path(path), kwargs))
+            raise PermissionError('injected parent creation failure')
+        return makedirs(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, 'makedirs', mkdir)
+    monkeypatch.setattr(PascalVocWriter, 'save', lambda *args, **kwargs: writer_calls.append(kwargs))
+    before = _document_state(s.window)
+
+    result = s.window.save_file()
+
+    assert attempted == [(output / 'train', {'exist_ok': True})]
+    assert result is False and not writer_calls
+    assert _document_state(s.window) == before
+    [(title, message)] = s.errors
+    assert title == 'Error saving label data'
+    assert str(output / 'train/b.xml') in message and 'injected parent creation failure' in message
+    assert list(output.iterdir()) == [existing] and existing.read_bytes() == b'existing flat file'
+
+
+def _voc_file(path, image, label, provenance=None):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    writer = PascalVocWriter(image.parent.name, image.name, [16, 16, 3], local_img_path=provenance)
+    writer.add_bnd_box(4, 4, 12, 12, label, 0)
+    writer.save(str(path))
+
+
+def _legacy_file(path, image, label='legacy', provenance=None):
+    if path.suffix == '.xml':
+        _voc_file(path, image, label, provenance)
+    elif path.suffix == '.txt':
+        _yolo_files(path, (label + '\n').encode('utf-8'))
+    else:
+        path.write_text(json.dumps([{'image': image.name, 'annotations': [
+            {'label': label, 'coordinates': {'x': 8, 'y': 8, 'width': 8, 'height': 8}}
+        ]}]), encoding='utf-8')
+    return path.read_bytes()
+
+
+@pytest.mark.parametrize('primary', ['yolo', 'empty-yolo', 'relocated-voc'])
+def test_mirrored_location_precedes_legacy_format(dataset, open_session, primary):
+    """[must-fail-on-base] The first present primary slot masks any legacy format."""
+    root, output = dataset
+    [image] = _make_images(root, 'train/0001.png')
+    flat = output / '0001.xml'
+    original = _legacy_file(flat, image, provenance=str(image))
+    if primary == 'relocated-voc':
+        _voc_file(output / 'train/0001.xml', image, 'mirrored', str(root.parent / 'previous/0001.png'))
+    else:
+        rows = b'' if primary == 'empty-yolo' else OLD_ANNOTATION
+        _yolo_files(output / 'train/0001.txt', b'mirrored\n', rows)
+
+    s = open_session(root, output)
+
+    assert _canvas_labels(s.window) == ([] if primary == 'empty-yolo' else ['mirrored'])
+    assert flat.read_bytes() == original and not s.errors
+
+
+def test_primary_formats_keep_xml_txt_json_priority(dataset, open_session):
+    """[regression-guard] Coincident primary paths still prefer XML, then TXT, then JSON."""
+    root, output = dataset
+    [image] = _make_images(root, '0001.png')
+    paths = [output / ('0001' + suffix) for _, suffix in SIDECAR_CASES]
+    for path in paths:
+        _legacy_file(path, image, label=path.suffix)
+    s = open_session(root, output)
+    for path in paths:
+        _select(s.window, image)
+        assert _canvas_labels(s.window) == [path.suffix]
+        path.unlink()
+    assert not s.errors
+
+
+@pytest.mark.parametrize('format_, suffix', SIDECAR_CASES)
+@pytest.mark.parametrize('with_legacy', [False, True], ids=['fresh', 'legacy'])
+def test_unique_legacy_sidecar_loads_and_nested_save_leaves_it(dataset, open_session, format_, suffix, with_legacy):
+    """[must-fail-on-base] First nested saves use the mirrored path with or without historical labels."""
+    root, output = dataset
+    [image] = _make_images(root, 'train/0001.png')
+    flat = output / ('0001' + suffix)
+    if with_legacy:
+        original = _legacy_file(flat, image)
+    s = open_session(root, output, format_=format_)
+    assert _canvas_labels(s.window) == (['legacy'] if with_legacy else [])
+    _edit(s, [], 'current')
+
+    saved = s.window.save_file()
+
+    mirrored = output / ('train/0001' + suffix)
+    assert mirrored.is_file()
+    assert saved is True and not s.errors
+    if with_legacy:
+        assert flat.read_bytes() == original
+    else:
+        assert not flat.exists()
+    _select(s.window, image)
+    assert _canvas_labels(s.window) == ['current']
+
+
+@pytest.mark.parametrize('suffix', ['.xml', '.txt', '.json'])
+def test_unique_legacy_sidecar_loads(dataset, open_session, suffix):
+    """[regression-guard] An eligible flat annotation remains readable for a unique nested stem."""
+    root, output = dataset
+    [image] = _make_images(root, 'train/0001.png')
+    _legacy_file(output / ('0001' + suffix), image)
+
+    s = open_session(root, output)
+
+    assert _canvas_labels(s.window) == ['legacy'] and not s.errors
+
+
+@pytest.mark.parametrize('suffix', ['.xml', '.txt', '.json'])
+def test_ambiguous_legacy_sidecars_without_provenance_are_ignored(dataset, open_session, suffix):
+    """[must-fail-on-base] Ambiguous stems never inherit an unowned flat label."""
+    root, output = dataset
+    images = _make_images(root, *SAME_STEM_IMAGES[:2])
+    flat = output / ('0001' + suffix)
+    original = _legacy_file(flat, images[0])
+    s = open_session(root, output)
+    for image in images:
+        _select(s.window, image)
+        assert _canvas_labels(s.window) == []
+    assert flat.read_bytes() == original and not s.errors
+
+
+@pytest.mark.parametrize('alias', [False, True] if os.name == 'nt' else [False], ids=lambda alias: 'windows-alias' if alias else 'exact')
+def test_legacy_voc_path_identifies_one_image_with_ambiguous_stem(dataset, open_session, alias):
+    """[must-fail-on-base] Absolute legacy VOC provenance disambiguates a repeated stem."""
+    root, output = dataset
+    train, val = _make_images(root, *SAME_STEM_IMAGES[:2])
+    provenance = str(train)
+    if alias:
+        provenance = provenance.swapcase().replace('\\', '/')
+    _legacy_file(output / '0001.xml', train, provenance=provenance)
+    s = open_session(root, output)
+
+    _select(s.window, train)
+    assert _canvas_labels(s.window) == ['legacy']
+    _select(s.window, val)
+    assert _canvas_labels(s.window) == [] and not s.errors
+
+
+@pytest.mark.parametrize('provenance', ['mismatched', 'empty', 'relative'])
+def test_legacy_voc_path_mismatch_allows_lower_priority_owned_txt(dataset, open_session, provenance):
+    """[must-fail-on-base] Invalid or mismatched VOC leaves an eligible flat TXT visible."""
+    root, output = dataset
+    [image] = _make_images(root, 'train/0001.png')
+    stored = {'mismatched': str(root / 'other/0001.png'), 'empty': '', 'relative': 'train/0001.png'}
+    xml = output / '0001.xml'
+    original = _legacy_file(xml, image, label='voc', provenance=stored[provenance])
+    _legacy_file(output / '0001.txt', image, label='yolo')
+
+    s = open_session(root, output)
+
+    assert _canvas_labels(s.window) == ['yolo'] and not s.errors
+    assert xml.read_bytes() == original
+
+
+def _classify_destination(root):
+    return root.with_name(root.name + '_good')
+
+
+@pytest.mark.parametrize('with_flat', [False, True], ids=['no-flat', 'flat-retained'])
+def test_classify_moves_primary_sidecars_from_the_mirrored_location(dataset, open_session, with_flat):
+    """[must-fail-on-base] Classify moves both mirrored formats and Undo restores their paths."""
+    root, output = dataset
+    train, val = _make_images(root, *SAME_STEM_IMAGES[:2])
+    primary = [output / 'train/0001.xml', output / 'train/0001.txt']
+    originals = [_legacy_file(path, train, provenance=str(train)) for path in primary]
+    flat = output / '0001.xml'
+    if with_flat:
+        flat_bytes = _legacy_file(flat, train, label='flat', provenance=str(train))
+    s = open_session(root, output)
+    _select(s.window, train)
+
+    s.window.classify_current_image('good')
+
+    dest = _classify_destination(root)
+    assert (dest / train.name).is_file() and not train.exists()
+    for path, original in zip(primary, originals):
+        assert (dest / path.name).read_bytes() == original and not path.exists()
+    status = s.window.statusBar().currentMessage()
+    assert 'Ctrl+Z to undo' in status
+    if with_flat:
+        assert flat.read_bytes() == flat_bytes and 'label left at %s' % flat in status
+    else:
+        assert 'label left at' not in status
+    assert s.window.file_path == str(val) and not s.errors
+
+    s.window.undo_classify()
+
+    assert train.is_file() and s.window.file_path == str(train)
+    assert [path.read_bytes() for path in primary] == originals
+    assert list(dest.iterdir()) == []
+
+
+@pytest.mark.parametrize('matched', [True, False], ids=['matched', 'mismatched'])
+def test_classify_moves_only_matched_legacy_voc_and_reports_retained_paths(dataset, open_session, matched):
+    """[must-fail-on-base] Only selected flat VOC with matching provenance may follow the image."""
+    root, output = dataset
+    train, val = _make_images(root, *SAME_STEM_IMAGES[:2])
+    flat = [output / ('0001' + suffix) for _, suffix in SIDECAR_CASES]
+    originals = [_legacy_file(path, train, provenance=str(train if matched else val)) for path in flat]
+    s = open_session(root, output)
+    _select(s.window, train)
+
+    s.window.classify_current_image('good')
+
+    retained = flat[1:] if matched else flat
+    dest = _classify_destination(root)
+    assert (dest / train.name).is_file() and not train.exists()
+    assert (dest / flat[0].name).is_file() == matched
+    assert flat[0].is_file() != matched
+    assert not any((dest / path.name).exists() for path in flat[1:])
+    status = s.window.statusBar().currentMessage()
+    markers = ['label left at %s' % path for path in retained]
+    positions = [status.index(marker) for marker in markers]
+    assert positions == sorted(positions) and all(status.count(marker) == 1 for marker in markers)
+    assert 'Ctrl+Z to undo' in status and not s.errors
+    for path in retained:
+        assert path.read_bytes() == originals[flat.index(path)]
+    if matched:
+        assert (dest / flat[0].name).read_bytes() == originals[0]
+
+    s.window.undo_classify()
+
+    assert train.is_file() and [path.read_bytes() for path in flat] == originals
+    assert list(dest.iterdir()) == []
+
+
+def test_classify_rescan_does_not_give_other_image_mismatched_voc(dataset, open_session):
+    """[must-fail-on-base] A masked flat VOC remains ineligible after its owner leaves the scan."""
+    root, output = dataset
+    train, val = _make_images(root, *SAME_STEM_IMAGES[:2])
+    flat = output / '0001.xml'
+    original = _legacy_file(flat, train, provenance=str(train))
+    _voc_file(output / 'train/0001.xml', train, 'mirrored', str(train))
+    s = open_session(root, output)
+    _select(s.window, train)
+
+    s.window.classify_current_image('good')
+
+    assert flat.read_bytes() == original
+    assert 'label left at %s' % flat in s.window.statusBar().currentMessage()
+    assert s.window.m_img_list == [str(val)] and s.window.file_path == str(val)
+    assert _canvas_labels(s.window) == [] and not s.errors
+
+
+@pytest.mark.parametrize('suffix', ['.xml', '.txt', '.json'])
+def test_classify_rescan_can_admit_unproven_unique_legacy(dataset, open_session, suffix):
+    """[must-fail-on-base] Retained legacy paths can become loadable after a real rescan."""
+    root, output = dataset
+    train, val = _make_images(root, *SAME_STEM_IMAGES[:2])
+    flat = output / ('0001' + suffix)
+    original = _legacy_file(flat, train)
+    s = open_session(root, output)
+    _select(s.window, train)
+    assert _canvas_labels(s.window) == []
+
+    s.window.classify_current_image('good')
+
+    assert flat.read_bytes() == original
+    assert 'label left at %s' % flat in s.window.statusBar().currentMessage()
+    assert s.window.m_img_list == [str(val)] and s.window.file_path == str(val)
+    assert _canvas_labels(s.window) == ['legacy'] and not s.errors
+
+
+def test_coincident_top_level_voc_still_loads_and_classifies(dataset, open_session):
+    """[regression-guard] Top-level primary VOC ignores legacy provenance constraints."""
+    root, output = dataset
+    [image] = _make_images(root, '0001.png')
+    source = output / '0001.xml'
+    original = _legacy_file(source, image, provenance=str(root / 'previous/0001.png'))
+    s = open_session(root, output)
+    assert _canvas_labels(s.window) == ['legacy']
+
+    s.window.classify_current_image('good')
+
+    dest = _classify_destination(root)
+    assert (dest / image.name).is_file()
+    assert (dest / source.name).read_bytes() == original and not source.exists()
+    assert not s.errors
+
+
+def test_docs_record_mirrored_sidecars_and_retained_legacy_files():
+    """[must-fail-on-base] The README and format reference explain mirrored and retained labels."""
+    repository = Path(__file__).resolve().parents[1]
+    readme = (repository / 'README.rst').read_text(encoding='utf-8')
+    reference = (repository / 'docs/reference/formats.md').read_text(encoding='utf-8')
+    for document in (readme, reference):
+        assert all('S/%s/0001.' % folder in document for folder in ('train', 'val'))
+        assert '플랫' in document and '그대로 남' in document
+    assert '학습 파이프라인' in readme
+    assert '<path>' in reference and '절대 경로가 일치' in reference
+    assert '스캔 목록' in reference and '유일' in reference

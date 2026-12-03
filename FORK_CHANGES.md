@@ -53,7 +53,7 @@ plus capability flags):
   pure display filter).
 - **`libs/shape.py`** gained `provisional` / `confidence` / `shape_type`. A
   model's guess is drawn dashed and translucent and is **never written to disk** — one
-  filter at the single save choke point (`save_labels`, `labelImg.py:1054`) drops every
+  filter at the single save choke point (`save_labels`, `labelImg.py:1188`) drops every
   provisional shape, so accepting one is exactly "clear the flag" and every existing
   VOC/YOLO/CreateML/COCO writer stays byte-for-byte the same for real annotations.
 - **No model weights ship with this fork.** Ultralytics YOLOv5/v8 weights are
@@ -99,9 +99,10 @@ fourth `<stem>.json` writer:
 
 ### Good/Bad image triage (`g` / `b` / `Ctrl+Z`) — ~200 LOC
 
-The core addition. Press `g` or `b` to move the current image **and its label file**
-(`.xml`/`.txt`/`.json`; save-dir first, image folder as fallback) into a
-`<folder>_good` / `<folder>_bad` sibling directory and advance to the next image.
+`g` 또는 `b`를 누르면 현재 이미지와 기본 위치의 사이드카를
+`<folder>_good` / `<folder>_bad` 형제 폴더로 옮긴 뒤 다음 이미지를 연다.
+선택된 플랫 VOC의 절대 경로가 일치하면 그 XML을 함께 옮기고, 남겨 둔 별도
+플랫 파일의 경로를 상태바에 표시한다. COCO 데이터셋은 기존 위치에 유지된다.
 
 - **Atomic**: if any label move fails, everything already moved is rolled back and
   freshly-created empty target folders are cleaned up — an image is never separated
@@ -117,13 +118,14 @@ The core addition. Press `g` or `b` to move the current image **and its label fi
 persists it. The label dialog (`w`) and the default-label combo refresh immediately —
 no restart. For the packaged exe (where the bundled file lives in a temp dir and is
 lost on exit) the list is bootstrapped to a writable file **next to the executable**.
+클래스 목록의 순서를 바꿔도 기존 YOLO 클래스 ID는 유지된다.
 
 ### Command-line save dir respected at startup
 
-`labelImg.py <image_dir> [class_file] [save_dir]` now behaves as documented: the
-directory passed on the command line wins over the remembered `lastOpenDir`, the CLI
-save dir survives startup, a cancelled directory dialog returns early, and the first
-image is no longer imported (and its boxes loaded) twice.
+`labelImg.py <image_dir> [class_file] [save_dir]`에서 명령줄의 이미지 폴더가
+`lastOpenDir`보다 우선하고 시작할 때 지정한 저장 폴더를 유지한다. 실행 중
+Open Dir는 폴더를 선택한 뒤 미저장 편집을 한 번 확인하고 동의가 확인되면
+저장 폴더를 바꾸고 첫 이미지를 연다.
 
 ### User-defined triage categories (2026-07-08)
 
@@ -147,6 +149,13 @@ Single Class Mode moved from `Ctrl+Shift+S` — which upstream double-bound to
 | 4 | Opening a YOLO folder crashed on a missing `classes.txt`, a malformed line, or an out-of-range class index | `YoloReader` had no error handling (`try/except` left commented out) | clear error dialog (`YoloParseError`), malformed lines skipped and counted, status-bar notice |
 | 5 | Multi-image CreateML files showed another image's *verified* badge | reader always took `verified` from the first JSON entry | read it from the entry matching the current image |
 | 6 | Non-ASCII labels could mangle or crash on locale-encoded systems (e.g. cp949) | `classes.txt` and CreateML JSON were read/written with the OS default encoding | all six I/O call sites fixed to UTF-8 |
+
+### U-A — 저장 무결성 및 사이드카 경로
+
+- VOC·YOLO·CreateML은 이미지 루트 기준 상대 경로를 저장 폴더에서 보존한다. Save As는 지정한 경로를 사용하며, COCO는 계속 데이터셋 JSON으로 저장한다. 저장이 실패하거나 취소되면 편집을 유지하고, 저장에 동의했던 화면 전환이나 창 닫기를 중단한다. 닫기 요청이 거부돼도 창 설정은 기록한다.
+- YOLO는 라벨 TXT 옆의 사전을 읽고, 루트에서 연 데이터셋은 저장 루트 사전에서 ID를 함께 할당한다. 매 저장 시 호환 접두사를 확인해 새 이름만 추가하고, 사전 교체를 TXT보다 먼저 수행한다. 같은 클래스 목록의 사전은 원래 바이트를 보존한다. 호환되지 않는 사전은 수동 조정이 필요하며 하위 폴더를 직접 열어 그 사전으로 작업할 수 있다. 저장 트리당 YOLO 쓰기 세션 하나를 전제로 한다.
+- 루트 `classes.txt`가 없을 때, 하위 폴더에 `notes.png`가 있으면 루트의 무관한 문서 `R/notes.txt`도 사전 없는 기존 YOLO 어노테이션으로 간주한다(`S = R` 예시). 앱은 고아 어노테이션 오류를 표시하고 저장을 거부한다. 어노테이션과 클래스 사전은 쓰지 않는다.
+- 자동 로드는 기본 위치를 먼저 검사한다. 별도 플랫 위치의 VOC는 일치하는 절대 경로 또는 경로가 없을 때 유일한 스캔 stem으로 식별한다. YOLO·CreateML도 유일한 스캔 stem이 필요하다. 재스캔하면 유일성이 달라질 수 있다. 일반 저장 후에도 기존 플랫 파일이 남아 해당 경로 또는 glob을 사용하는 학습 파이프라인에 보인다. 분류 시 선택된 경로 일치 VOC는 옮길 수 있고, 남은 플랫 파일은 경로를 표시한다. 플랫 위치와 기본 위치가 같은 최상위 파일은 일반 기본 사이드카 규칙을 따른다.
 
 ## Defects caught by cross-engine review before merge
 
@@ -192,7 +201,7 @@ Effort: **S** small / **M** medium / **L** large.
 
 1. ~~**[M] YOLO reader crash-safety**~~ — **done (2026-07-07)**: missing `classes.txt`
    raises `YoloParseError` → error dialog; malformed lines are skipped and counted
-   (`libs/yolo_io.py:226-295`, `labelImg.py:2244-2265`), with regression tests.
+   (`libs/yolo_io.py:226-295`, `labelImg.py:2337-2358`), with regression tests.
 2. ~~**[S] Consistent text encodings**~~ — **done (2026-07-08)**: all YOLO and
    CreateML I/O call sites now read/write UTF-8; non-ASCII labels round-trip
    (regression-tested with Korean labels).
@@ -203,7 +212,7 @@ Effort: **S** small / **M** medium / **L** large.
 5. **[S] Working *Reset All* restart** — `QProcess.startDetached(__file__)` can't work on
    Windows or in the frozen exe; use `sys.executable`.
 6. **[S] Revisit the 1-px minimum-coordinate clamp** — boxes drawn at the image edge are
-   silently shifted from 0 to 1 on save (VOC/YOLO path, `libs/labelFile.py:201-208`), a
+   silently shifted from 0 to 1 on save (VOC/YOLO path, `libs/labelFile.py:204-208`), a
    2015-era faster-rcnn workaround that degrades edge annotations.
 
 ### Triage workflow

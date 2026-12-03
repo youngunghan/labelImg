@@ -25,6 +25,8 @@ python label_to_csv.py -p <bucket_prefix> -l <labels_root> -m <txt|xml> [-c <cla
 | `-c` / `--classes` | | 클래스 파일(기본 `../data/predefined_classes.txt`) — txt 모드의 인덱스→이름 매핑 |
 | `-o` / `--output` | | (파싱되지만 아래 주의 참고) |
 
+GUI는 각 YOLO 라벨 TXT 옆의 `classes.txt`를 읽는다. CSV 도구의 `-c`는 전체 변환에 사용할 매핑 파일 하나를 명시한다. 변환할 라벨들의 인덱스에 맞는 사전을 지정한다. GUI에서 미러링 경로에 새로 저장한 뒤에도 예전 플랫 파일이 남기 때문에, 저장 트리를 glob하거나 해당 경로를 직접 넘기는 도구에는 이전 라벨과 새 라벨이 함께 보일 수 있다. [저장 경로와 자동 탐색](../reference/formats.md#저장-경로와-자동-탐색)
+
 예:
 ```shell
 python label_to_csv.py -p test -l /User/test/labels -m txt

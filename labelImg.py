@@ -9,6 +9,8 @@ import sys
 import webbrowser as wb
 from functools import partial
 
+from lxml import etree
+
 try:
     from PyQt5.QtGui import *
     from PyQt5.QtCore import *
@@ -52,6 +54,94 @@ from libs.ustr import ustr
 from libs.hashableQListWidgetItem import HashableQListWidgetItem
 
 __appname__ = 'labelImg'
+
+SIDECAR_EXTENSIONS = {
+    LabelFileFormat.PASCAL_VOC: XML_EXT,
+    LabelFileFormat.YOLO: TXT_EXT,
+    LabelFileFormat.CREATE_ML: JSON_EXT,
+}
+
+
+def _path_key(path):
+    return os.path.normcase(os.path.abspath(ustr(path)))
+
+
+def _path_is_within(path, root):
+    root_key = _path_key(root)
+    try:
+        return os.path.commonpath([root_key, _path_key(path)]) == root_key
+    except ValueError:
+        return False
+
+
+def annotation_stems(image_path, image_root, save_dir):
+    """Return the primary stem and any distinct flat legacy stem."""
+    image_path = os.path.abspath(ustr(image_path))
+    if not save_dir:
+        return os.path.splitext(image_path)[0], None
+
+    save_dir = os.path.abspath(ustr(save_dir))
+    flat = os.path.join(save_dir, os.path.splitext(os.path.basename(image_path))[0])
+    if not image_root or not _path_is_within(image_path, image_root):
+        return flat, None
+
+    try:
+        relative = os.path.relpath(image_path, os.path.abspath(ustr(image_root)))
+    except ValueError:
+        return flat, None
+    primary = os.path.join(save_dir, os.path.splitext(relative)[0])
+    return primary, flat if _path_key(primary) != _path_key(flat) else None
+
+
+def _image_extensions():
+    return tuple('.%s' % fmt.data().decode('ascii').lower()
+                 for fmt in QImageReader.supportedImageFormats())
+
+
+def read_legacy_voc_path(xml_path):
+    """Return (valid, path), with (True, None) for a missing <path>."""
+    parser = etree.XMLParser(resolve_entities=False, load_dtd=False, no_network=True)
+    try:
+        root = etree.parse(xml_path, parser).getroot()
+    except (OSError, etree.XMLSyntaxError):
+        return False, None
+    if root.tag != 'annotation':
+        return False, None
+    paths = root.findall('path')
+    if not paths:
+        return True, None
+    if len(paths) != 1 or len(paths[0]):
+        return False, None
+    path = paths[0].text
+    return (True, path) if path and os.path.isabs(path) else (False, None)
+
+
+def resolve_annotation_sidecar(image_path, scanned_images, image_root, save_dir):
+    """Choose a sidecar by location, format priority and legacy ownership."""
+    if image_path is None:
+        return None
+    primary, legacy = annotation_stems(image_path, image_root, save_dir)
+    for format_, ext in SIDECAR_EXTENSIONS.items():
+        if os.path.isfile(primary + ext):
+            return 'primary', format_
+    if legacy is None:
+        return None
+
+    stem = os.path.normcase(os.path.basename(legacy))
+    owners = {_path_key(path) for path in scanned_images
+              if os.path.normcase(os.path.splitext(os.path.basename(ustr(path)))[0]) == stem}
+    unique_owner = owners == {_path_key(image_path)}
+    for format_, ext in SIDECAR_EXTENSIONS.items():
+        candidate = legacy + ext
+        if not os.path.isfile(candidate):
+            continue
+        if format_ == LabelFileFormat.PASCAL_VOC:
+            valid, path = read_legacy_voc_path(candidate)
+            if valid and (unique_owner if path is None else MainWindow.is_same_path(path, image_path)):
+                return 'legacy', format_
+        elif unique_owner:
+            return 'legacy', format_
+    return None
 
 
 class WindowMixin(object):
@@ -671,7 +761,44 @@ class MainWindow(QMainWindow, WindowMixin):
     def is_same_path(left, right):
         # Windows paths are case-insensitive, so a plain != would treat
         # C:\dir\annotations.json and c:\dir\Annotations.json as two datasets.
-        return os.path.normcase(os.path.abspath(left)) == os.path.normcase(os.path.abspath(right))
+        return _path_key(left) == _path_key(right)
+
+    def yolo_dataset_classes_context(self, image_path, annotation_path):
+        """Supply dictionary locations and potential orphans for a YOLO save."""
+        annotation_dir = os.path.dirname(os.path.abspath(ustr(annotation_path)))
+        save_root = self.default_save_dir or self.dir_name
+        scanned_images = self.m_img_list or ()
+        governed = (self.dir_name and _path_key(image_path) in map(_path_key, scanned_images)
+                    and _path_is_within(image_path, self.dir_name)
+                    and _path_is_within(annotation_path, save_root))
+
+        mapped_stems = [annotation_stems(path, self.dir_name, self.default_save_dir)[0]
+                        for path in scanned_images]
+        if governed:
+            root = os.path.abspath(ustr(save_root))
+            root_classes_path = os.path.join(root, 'classes.txt')
+            directories = (root, annotation_dir, *(os.path.dirname(stem) for stem in mapped_stems))
+            dictionaries = {_path_key(directory): os.path.join(directory, 'classes.txt')
+                            for directory in directories}
+            orphan_paths = [stem + TXT_EXT for stem in mapped_stems]
+            orphan_paths.extend(os.path.join(root, os.path.basename(stem) + TXT_EXT)
+                                for stem in mapped_stems)
+        else:
+            root_classes_path = None
+            dictionaries = {}
+            orphan_paths = [stem + TXT_EXT for stem in mapped_stems
+                            if self.is_same_path(os.path.dirname(stem), annotation_dir)]
+            try:
+                names = os.listdir(annotation_dir)
+            except FileNotFoundError:
+                names = ()
+            extensions = _image_extensions()
+            orphan_paths.extend(os.path.join(annotation_dir, os.path.splitext(name)[0] + TXT_EXT)
+                                for name in sorted(names) if name.lower().endswith(extensions)
+                                and os.path.isfile(os.path.join(annotation_dir, name)))
+
+        return dict(dataset_classes_paths=tuple(dictionaries.values()), root_classes_path=root_classes_path,
+                    orphan_annotation_paths=tuple(dict.fromkeys([annotation_path, *orphan_paths])))
 
     def coco_dataset_target(self, file_path=None):
         """Path of the single COCO dataset json this session writes into.
@@ -1030,11 +1157,18 @@ class MainWindow(QMainWindow, WindowMixin):
 
         self.combo_box.update_items(unique_text_list)
 
+    def annotation_save_target(self, path):
+        if self.label_file_format == LabelFileFormat.COCO:
+            return self.coco_dataset_target()
+        path = ustr(path)
+        suffix = SIDECAR_EXTENSIONS.get(self.label_file_format)
+        return path + suffix if suffix and not path.lower().endswith(suffix) else path
+
     def save_labels(self, annotation_file_path):
-        annotation_file_path = ustr(annotation_file_path)
-        if self.label_file is None:
-            self.label_file = LabelFile()
-            self.label_file.verified = self.canvas.verified
+        label_file = self.label_file
+        if label_file is None:
+            label_file = LabelFile()
+            label_file.verified = self.canvas.verified
 
         def format_shape(s):
             return dict(label=s.label,
@@ -1052,38 +1186,28 @@ class MainWindow(QMainWindow, WindowMixin):
         # format. A suggestion becomes saveable only when the user accepts it
         # (AssistController.accept_all clears `provisional`).
         shapes = [format_shape(shape) for shape in self.canvas.shapes if not shape.provisional]
-        # Can add different annotation formats here
         try:
+            annotation_file_path = self.annotation_save_target(annotation_file_path)
+            colors = self.line_color.getRgb(), self.fill_color.getRgb()
             if self.label_file_format == LabelFileFormat.PASCAL_VOC:
-                if annotation_file_path[-4:].lower() != ".xml":
-                    annotation_file_path += XML_EXT
-                self.label_file.save_pascal_voc_format(annotation_file_path, shapes, self.file_path, self.image_data,
-                                                       self.line_color.getRgb(), self.fill_color.getRgb())
+                label_file.save_pascal_voc_format(annotation_file_path, shapes, self.file_path, self.image_data,
+                                                  *colors)
             elif self.label_file_format == LabelFileFormat.YOLO:
-                if annotation_file_path[-4:].lower() != ".txt":
-                    annotation_file_path += TXT_EXT
-                self.label_file.save_yolo_format(annotation_file_path, shapes, self.file_path, self.image_data, self.label_hist,
-                                                 self.line_color.getRgb(), self.fill_color.getRgb())
+                context = self.yolo_dataset_classes_context(self.file_path, annotation_file_path)
+                label_file.save_yolo_format(annotation_file_path, shapes, self.file_path, self.image_data,
+                                            self.label_hist, *colors, **context)
             elif self.label_file_format == LabelFileFormat.CREATE_ML:
-                if annotation_file_path[-5:].lower() != ".json":
-                    annotation_file_path += JSON_EXT
-                self.label_file.save_create_ml_format(annotation_file_path, shapes, self.file_path, self.image_data,
-                                                      self.label_hist, self.line_color.getRgb(), self.fill_color.getRgb())
+                label_file.save_create_ml_format(annotation_file_path, shapes, self.file_path, self.image_data,
+                                                 self.label_hist, *colors)
             elif self.label_file_format == LabelFileFormat.COCO:
-                # Dataset lane: ignore the per-image path the caller derived from
-                # the image stem — a COCO dataset is one json covering many
-                # images, so this image is merged into the fixed dataset target
-                # instead of getting a <stem>.json sidecar of its own.
-                dataset_path = self.coco_dataset_target()
-                if dataset_path is None:
+                if annotation_file_path is None:
                     raise LabelFileError('No COCO dataset target — set a save directory '
                                          'or pick one with File > Export COCO...')
-                annotation_file_path = dataset_path
-                self.label_file.save_coco_format(annotation_file_path, shapes, self.file_path, self.image_data,
-                                                 self.label_hist, self.line_color.getRgb(), self.fill_color.getRgb())
+                label_file.save_coco_format(annotation_file_path, shapes, self.file_path, self.image_data,
+                                            self.label_hist, *colors)
             else:
-                # LabelFile.save is disabled (commented out) — fail loudly here.
                 raise LabelFileError('Unsupported label file format: %s' % self.label_file_format)
+            self.label_file = label_file
             print('Image:{0} -> Annotation:{1}'.format(self.file_path, annotation_file_path))
             return True
         # ValueError covers a corrupt/mis-encoded existing CreateML JSON that
@@ -1354,44 +1478,23 @@ class MainWindow(QMainWindow, WindowMixin):
         return '[{} / {}]'.format(self.cur_img_idx + 1, self.img_count)
 
     def show_bounding_box_from_annotation_file(self, file_path):
+        sidecar = resolve_annotation_sidecar(file_path, self.m_img_list, self.dir_name, self.default_save_dir)
+        if sidecar is not None:
+            location, format_ = sidecar
+            primary, legacy = annotation_stems(file_path, self.dir_name, self.default_save_dir)
+            stem = primary if location == 'primary' else legacy
+            path = stem + SIDECAR_EXTENSIONS[format_]
+            if format_ == LabelFileFormat.PASCAL_VOC:
+                self.load_pascal_xml_by_filename(path)
+            elif format_ == LabelFileFormat.YOLO:
+                self.load_yolo_txt_by_filename(path)
+            else:
+                self.load_json_by_filename(path, file_path)
+            return
+
         coco_path = self.coco_dataset_target(file_path)
-
-        if self.default_save_dir is not None:
-            basename = os.path.basename(os.path.splitext(file_path)[0])
-            xml_path = os.path.join(self.default_save_dir, basename + XML_EXT)
-            txt_path = os.path.join(self.default_save_dir, basename + TXT_EXT)
-            json_path = os.path.join(self.default_save_dir, basename + JSON_EXT)
-
-            """Annotation file priority:
-            PascalXML > YOLO
-            """
-            if os.path.isfile(xml_path):
-                self.load_pascal_xml_by_filename(xml_path)
-            elif os.path.isfile(txt_path):
-                self.load_yolo_txt_by_filename(txt_path)
-            elif os.path.isfile(json_path):
-                self.load_json_by_filename(json_path, file_path)
-            elif coco_path is not None and os.path.isfile(coco_path):
-                # Last: COCO has no per-image sidecar, so the dataset json is the
-                # only place its boxes can live. It is only adopted when it really
-                # holds an entry for this image (see load_coco_json_by_filename),
-                # so an unrelated annotations.json cannot hijack the format.
-                self.load_coco_json_by_filename(coco_path, file_path)
-
-        else:
-            xml_path = os.path.splitext(file_path)[0] + XML_EXT
-            txt_path = os.path.splitext(file_path)[0] + TXT_EXT
-            json_path = os.path.splitext(file_path)[0] + JSON_EXT
-
-            if os.path.isfile(xml_path):
-                self.load_pascal_xml_by_filename(xml_path)
-            elif os.path.isfile(txt_path):
-                self.load_yolo_txt_by_filename(txt_path)
-            elif os.path.isfile(json_path):
-                self.load_json_by_filename(json_path, file_path)
-            elif coco_path is not None and os.path.isfile(coco_path):
-                self.load_coco_json_by_filename(coco_path, file_path)
-
+        if coco_path is not None and os.path.isfile(coco_path):
+            self.load_coco_json_by_filename(coco_path, file_path)
 
     def resizeEvent(self, event):
         if self.canvas and not self.image.isNull()\
@@ -1491,19 +1594,19 @@ class MainWindow(QMainWindow, WindowMixin):
             self.load_file(filename)
 
     def scan_all_images(self, folder_path):
-        extensions = ['.%s' % fmt.data().decode("ascii").lower() for fmt in QImageReader.supportedImageFormats()]
+        extensions = _image_extensions()
         images = []
 
         for root, dirs, files in os.walk(folder_path):
             for file in files:
-                if file.lower().endswith(tuple(extensions)):
+                if file.lower().endswith(extensions):
                     relative_path = os.path.join(root, file)
                     path = ustr(os.path.abspath(relative_path))
                     images.append(path)
         natural_sort(images, key=lambda x: x.lower())
         return images
 
-    def change_save_dir_dialog(self, _value=False):
+    def change_save_dir_dialog(self, _value=False, *, reload_annotations=True):
         if self.default_save_dir is not None:
             path = ustr(self.default_save_dir)
         else:
@@ -1513,14 +1616,16 @@ class MainWindow(QMainWindow, WindowMixin):
                                                          '%s - Save annotations to the directory' % __appname__, path,  QFileDialog.ShowDirsOnly
                                                          | QFileDialog.DontResolveSymlinks))
 
-        if dir_path is not None and len(dir_path) > 1:
-            self.default_save_dir = dir_path
-
-        self.show_bounding_box_from_annotation_file(self.file_path)
+        if not dir_path:
+            return False
+        self.default_save_dir = dir_path
+        if reload_annotations and self.file_path is not None:
+            self.show_bounding_box_from_annotation_file(self.file_path)
 
         self.statusBar().showMessage('%s . Annotation will be saved to %s' %
                                      ('Change saved folder', self.default_save_dir))
         self.statusBar().show()
+        return True
 
 
     def open_annotation_dialog(self, _value=False):
@@ -1553,9 +1658,6 @@ class MainWindow(QMainWindow, WindowMixin):
 
 
     def open_dir_dialog(self, _value=False, dir_path=None, silent=False):
-        if not self.may_continue():
-            return
-
         # 명시적으로 dir_path가 주어지면(시작 시 명령줄 인자 등) 그 폴더를 그대로 쓴다.
         # last_open_dir가 우선하면 이전 세션 폴더가 명령줄로 연 폴더를 가려
         # 라벨(xml)을 못 찾게 된다.
@@ -1571,10 +1673,8 @@ class MainWindow(QMainWindow, WindowMixin):
                                                                     QFileDialog.ShowDirsOnly | QFileDialog.DontResolveSymlinks))
         else:
             target_dir_path = ustr(default_open_dir_path)
-        if not target_dir_path:
-            # 다이얼로그 취소 — 열린 폴더/저장 폴더 상태를 건드리지 않는다.
+        if not target_dir_path or not self.may_continue():
             return
-        self.last_open_dir = target_dir_path
         # 임포트 전에 라벨 저장/조회 폴더부터 확정해야 첫 이미지의 XML을 올바른
         # 폴더에서 읽는다(load_file이 show_bounding_box_from_annotation_file을 호출
         # 하므로 여기서 또 호출하면 박스가 이중으로 로드된다).
@@ -1583,9 +1683,9 @@ class MainWindow(QMainWindow, WindowMixin):
             self.default_save_dir = self._cli_save_dir
         else:
             self.default_save_dir = target_dir_path
-        self.import_dir_images(target_dir_path)
+        self.import_dir_images(target_dir_path, already_confirmed=True)
 
-    def import_dir_images(self, dir_path, reset_active_learning=True):
+    def import_dir_images(self, dir_path, reset_active_learning=True, *, already_confirmed=False):
         """Rescan `dir_path` into m_img_list and rebuild the file list.
 
         `reset_active_learning=False` is for the callers that reuse this
@@ -1598,13 +1698,14 @@ class MainWindow(QMainWindow, WindowMixin):
         Uncertainty the instant it was used. See AssistController.
         on_directory_scanned for what the reset actually does.
         """
-        if not self.may_continue() or not dir_path:
+        if not dir_path or (not already_confirmed and not self.may_continue()):
             return
 
         self.last_open_dir = dir_path
         self.dir_name = dir_path
         self.file_path = None
         self.file_list_widget.clear()
+        self.set_clean()
         self.m_img_list = self.scan_all_images(dir_path)
         self.img_count = len(self.m_img_list)
         if reset_active_learning:
@@ -1615,26 +1716,22 @@ class MainWindow(QMainWindow, WindowMixin):
             # -- re-apply an active uncertainty sort now, or it would silently
             # revert to filesystem order on every single classify move.
             self.assist.reapply_sort_if_active()
-        self.open_next_image()
+        self.cur_img_idx = 0
+        if not self.m_img_list or not self.load_file(self.m_img_list[0]):
+            self.close_file()
         self.assist.refresh_file_list()
 
     def verify_image(self, _value=False):
-        # Proceeding next image without dialog if having any label
         if self.file_path is not None:
-            try:
-                self.label_file.toggle_verify()
-            except AttributeError:
-                # If the labelling file does not exist yet, create if and
-                # re-save it with the verified attribute.
-                self.save_file()
-                if self.label_file is not None:
-                    self.label_file.toggle_verify()
-                else:
-                    return
+            if self.label_file is None and not self.save_file():
+                return
 
+            self.label_file.toggle_verify()
             self.canvas.verified = self.label_file.verified
             self.paint_canvas()
-            self.save_file()
+            self.set_dirty()
+            if not self.save_file():
+                return
             if self.label_file_format == LabelFileFormat.COCO:
                 # COCO has no schema slot for verified (nor for difficult), so the
                 # writer drops it and the reader reports False. Say so: a flag that
@@ -1647,10 +1744,10 @@ class MainWindow(QMainWindow, WindowMixin):
         # Proceeding prev image without dialog if having any label
         if self.auto_saving.isChecked():
             if self.default_save_dir is not None:
-                if self.dirty is True:
-                    self.save_file()
+                if self.dirty and not self.save_file():
+                    return
             else:
-                self.change_save_dir_dialog()
+                self.change_save_dir_dialog(reload_annotations=False)
                 return
 
         if not self.may_continue():
@@ -1672,10 +1769,10 @@ class MainWindow(QMainWindow, WindowMixin):
         # Proceeding next image without dialog if having any label
         if self.auto_saving.isChecked():
             if self.default_save_dir is not None:
-                if self.dirty is True:
-                    self.save_file()
+                if self.dirty and not self.save_file():
+                    return
             else:
-                self.change_save_dir_dialog()
+                self.change_save_dir_dialog(reload_annotations=False)
                 return
 
         if not self.may_continue():
@@ -1714,30 +1811,23 @@ class MainWindow(QMainWindow, WindowMixin):
             self.load_file(filename)
 
     def save_file(self, _value=False):
-        # COCO does not derive a path from the image stem — it always merges into
-        # the one dataset json (this is also what autosave hits, so no per-image
-        # <stem>.json sidecar is ever written).
+        if not self.file_path:
+            return True
         if self.label_file_format == LabelFileFormat.COCO:
-            dataset_path = self.coco_dataset_target()
-            if dataset_path is None:
-                self.status('Select an image or a save directory before saving COCO')
-                return
-            self._save_file(dataset_path)
-            return
+            return self._save_file(self.coco_dataset_target())
 
-        if self.default_save_dir is not None and len(ustr(self.default_save_dir)):
-            if self.file_path:
-                image_file_name = os.path.basename(self.file_path)
-                saved_file_name = os.path.splitext(image_file_name)[0]
-                saved_path = os.path.join(ustr(self.default_save_dir), saved_file_name)
-                self._save_file(saved_path)
-        else:
-            image_file_dir = os.path.dirname(self.file_path)
-            image_file_name = os.path.basename(self.file_path)
-            saved_file_name = os.path.splitext(image_file_name)[0]
-            saved_path = os.path.join(image_file_dir, saved_file_name)
-            self._save_file(saved_path if self.label_file
-                            else self.save_file_dialog(remove_ext=False))
+        if not self.default_save_dir and self.label_file is None:
+            return self._save_file(self.save_file_dialog(remove_ext=False))
+
+        target = self.file_path
+        try:
+            stem, _ = annotation_stems(self.file_path, self.dir_name, self.default_save_dir)
+            target = stem + SIDECAR_EXTENSIONS.get(self.label_file_format, '')
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+        except (OSError, ValueError) as error:
+            self.error_message('Error saving label data', '<b>%s: %s</b>' % (target, error))
+            return False
+        return self._save_file(target)
 
     def save_file_as(self, _value=False):
         assert not self.image.isNull(), "cannot save empty image"
@@ -1768,14 +1858,12 @@ class MainWindow(QMainWindow, WindowMixin):
         return ''
 
     def _save_file(self, annotation_file_path):
-        if annotation_file_path and self.save_labels(annotation_file_path):
-            self.set_clean()
-            if self.label_file_format == LabelFileFormat.COCO:
-                # save_labels redirected the write to the dataset json; report
-                # where the data actually landed, not the path passed in.
-                annotation_file_path = self.coco_dataset_target() or annotation_file_path
-            self.statusBar().showMessage('Saved to  %s' % annotation_file_path)
-            self.statusBar().show()
+        if not annotation_file_path or not self.save_labels(annotation_file_path):
+            return False
+        self.set_clean()
+        self.statusBar().showMessage('Saved to  %s' % self.annotation_save_target(annotation_file_path))
+        self.statusBar().show()
+        return True
 
     def close_file(self, _value=False):
         if not self.may_continue():
@@ -1843,11 +1931,9 @@ class MainWindow(QMainWindow, WindowMixin):
                     pass
 
         src_image = self.file_path
-        # cur_img_idx는 Open File 경로에서 0으로 강제될 수 있어(1484행) 목록 기준으로 재계산.
+        # cur_img_idx는 Open File 경로에서 0으로 강제될 수 있어 목록 기준으로 재계산.
         # 위 가드가 file_path in m_img_list 를 보장하므로 index()는 실패하지 않는다.
         idx = self.m_img_list.index(self.file_path)
-        # 라벨 위치: default_save_dir가 있으면 거기, 없으면 이미지 옆.
-        label_dir = self.default_save_dir if self.default_save_dir else os.path.dirname(src_image)
         stem, img_ext = os.path.splitext(os.path.basename(src_image))
 
         # 대상 폴더에서 이미지/라벨 어느 것과도 충돌하지 않는 새 stem 계산
@@ -1877,6 +1963,30 @@ class MainWindow(QMainWindow, WindowMixin):
                         ok = False
             return ok
 
+        sidecar = resolve_annotation_sidecar(src_image, self.m_img_list, self.dir_name, self.default_save_dir)
+        primary, legacy = annotation_stems(src_image, self.dir_name, self.default_save_dir)
+        # The dataset JSON stays in place even if its stem matches this image.
+        coco_target = (self.coco_dataset_target()
+                       if self.label_file_format == LabelFileFormat.COCO else None)
+        labels_to_move = []
+        if sidecar and sidecar[0] == 'primary':
+            for ext in SIDECAR_EXTENSIONS.values():
+                path = primary + ext
+                if os.path.isfile(path) and not (coco_target and self.is_same_path(path, coco_target)):
+                    labels_to_move.append((path, ext))
+        elif sidecar == ('legacy', LabelFileFormat.PASCAL_VOC):
+            xml_path = legacy + XML_EXT
+            valid, path = read_legacy_voc_path(xml_path)
+            if valid and path is not None and self.is_same_path(path, src_image):
+                labels_to_move.append((xml_path, XML_EXT))
+
+        retained_paths = []
+        if legacy is not None:
+            for ext in SIDECAR_EXTENSIONS.values():
+                path = legacy + ext
+                if (path, ext) not in labels_to_move and os.path.isfile(path):
+                    retained_paths.append(path)
+
         # 이미지 이동
         dest_image = os.path.join(dest_dir, new_stem + img_ext)
         try:
@@ -1896,45 +2006,31 @@ class MainWindow(QMainWindow, WindowMixin):
         # 대응 라벨 파일(.xml/.txt/.json) 함께 이동 — 같은 new_stem으로 짝 유지.
         # 라벨 이동이 하나라도 실패하면 이미 옮긴 이미지/라벨을 모두 되돌려(원자성)
         # 이미지만 옮겨지고 라벨이 원래 폴더에 남는 어긋남을 방지한다.
-        image_dir = os.path.dirname(src_image)
-        # COCO의 데이터셋 json은 '이 이미지의 사이드카'가 아니라 여러 이미지가 공유하는
-        # 파일이다. stem이 우연히 일치하면(예: Export COCO로 0001.json 지정) 아래 루프가
-        # 데이터셋 전체를 _good/_bad 폴더로 옮겨 다른 이미지들의 박스까지 끌고 간다 — 제외.
-        coco_target = (self.coco_dataset_target()
-                       if self.label_file_format == LabelFileFormat.COCO else None)
-        for ext in (XML_EXT, TXT_EXT, JSON_EXT):
-            # default_save_dir 우선, 없으면 이미지 옆에서도 찾는다 — 하위 폴더까지
-            # 재귀 스캔된 이미지는 라벨이 이미지 옆에만 있을 수 있다.
-            label_src = next((p for p in (os.path.join(label_dir, stem + ext),
-                                          os.path.join(image_dir, stem + ext))
-                              if os.path.isfile(p)), None)
-            if label_src and coco_target and self.is_same_path(label_src, coco_target):
-                label_src = None
-            if label_src:
-                dest_label = os.path.join(dest_dir, new_stem + ext)
-                try:
-                    shutil.move(label_src, dest_label)
-                    moves.append((dest_label, label_src))
-                except Exception as e:
-                    # 실패한 이동이 대상에 남겼을 수 있는 부분 파일 제거(크로스-FS copy 중단 등)
-                    if os.path.isfile(dest_label):
-                        try:
-                            os.remove(dest_label)
-                        except OSError:
-                            pass
-                    reverted = _rollback()
-                    _cleanup_dest_dir()
-                    if reverted:
-                        message = ('Could not move label "%s": %s\n'
-                                   'Reverted — image and labels were left in place.'
-                                   % (os.path.basename(label_src), e))
-                    else:
-                        message = ('Could not move label "%s": %s\n'
-                                   'Revert also failed — some files may remain in "%s". '
-                                   'Please check before continuing.'
-                                   % (os.path.basename(label_src), e, dest_dir))
-                    self.error_message('Classify failed', message)
-                    return
+        for label_src, ext in labels_to_move:
+            dest_label = os.path.join(dest_dir, new_stem + ext)
+            try:
+                shutil.move(label_src, dest_label)
+                moves.append((dest_label, label_src))
+            except Exception as e:
+                # 실패한 이동이 대상에 남겼을 수 있는 부분 파일 제거(크로스-FS copy 중단 등)
+                if os.path.isfile(dest_label):
+                    try:
+                        os.remove(dest_label)
+                    except OSError:
+                        pass
+                reverted = _rollback()
+                _cleanup_dest_dir()
+                if reverted:
+                    message = ('Could not move label "%s": %s\n'
+                               'Reverted — image and labels were left in place.'
+                               % (os.path.basename(label_src), e))
+                else:
+                    message = ('Could not move label "%s": %s\n'
+                               'Revert also failed — some files may remain in "%s". '
+                               'Please check before continuing.'
+                               % (os.path.basename(label_src), e, dest_dir))
+                self.error_message('Classify failed', message)
+                return
 
         self.classify_history.append(moves)
         if coco_target:
@@ -1942,10 +2038,12 @@ class MainWindow(QMainWindow, WindowMixin):
             # 않는 경로를 가리키는 images[]/annotations[] 항목이 남는다 — 침묵보다 공지.
             note = ('Moved to %s — COCO dataset entry left in place; '
                     'boxes were not moved (Ctrl+Z to undo)' % dest_dir)
-        elif len(moves) > 1:
+        elif len(moves) > 1 or retained_paths:
             note = 'Moved to %s  (Ctrl+Z to undo)' % dest_dir
         else:
             note = 'Moved to %s — no label file found to move (Ctrl+Z to undo)' % dest_dir
+        for path in retained_paths:
+            note += ' — label left at %s' % path
         self.status(note)
 
         # 목록 새로고침 + 다음 이미지 (delete_image 패턴)
@@ -2095,17 +2193,12 @@ class MainWindow(QMainWindow, WindowMixin):
         process.startDetached(os.path.abspath(__file__))
 
     def may_continue(self):
-        if not self.dirty:
+        if not self.dirty or self.file_path is None:
             return True
-        else:
-            discard_changes = self.discard_changes_dialog()
-            if discard_changes == QMessageBox.No:
-                return True
-            elif discard_changes == QMessageBox.Yes:
-                self.save_file()
-                return True
-            else:
-                return False
+        discard_changes = self.discard_changes_dialog()
+        if discard_changes == QMessageBox.Yes:
+            return self.save_file()
+        return discard_changes == QMessageBox.No
 
     def discard_changes_dialog(self):
         yes, no, cancel = QMessageBox.Yes, QMessageBox.No, QMessageBox.Cancel

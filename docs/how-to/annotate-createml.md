@@ -6,14 +6,14 @@
 
 CreateML 포맷은 Apple CreateML 객체 검출 학습용이다. JSON 최상위가 **이미지 객체들의 리스트**라는 점이 특징이다.
 
-> ⚠️ **기본 저장 단위**: 앱의 일반 저장(`Ctrl+S`)은 다른 포맷과 똑같이 **이미지마다 `<이미지이름>.json`** 을 만든다(`save_file`→`save_labels`가 이미지 stem에 `.json`을 붙임, `labelImg.py:1067-1069`). 따라서 기본적으로는 각 JSON이 **이미지 1개짜리 리스트**다. `CreateMLWriter` 자체는 같은 출력 파일을 재사용하면 여러 이미지를 한 파일에 누적(같은 `image`는 교체, 없으면 append)할 수 있지만, 그건 같은 `output_file`을 반복 지정할 때만이고 기본 `Ctrl+S` 경로는 그렇게 하지 않는다.
+> **기본 저장 단위**는 이미지당 JSON 한 개다. `R/train/img001.jpg`를 `Ctrl+S`로 저장하면 `S/train/img001.json`이 생긴다(`save_file`, `labelImg.py:1813-1830`). 같은 출력 파일을 명시적으로 재사용하면 `CreateMLWriter`가 여러 이미지 항목을 누적할 수 있다.
 
 ## 절차
 
 1. 앱을 실행한다.
 2. 툴바 포맷 버튼을 눌러 **CreateML**로 바꾼다(VOC→YOLO→CreateML→COCO→VOC 순환).
 3. `Open`/`Open Dir`로 이미지를 열고 박스를 그린다.
-4. `Ctrl+s`로 저장한다.
+4. `Ctrl+s`로 저장한다. 기본값에서는 이미지 옆에 쓰고, `Change Save Dir`로 별도 루트를 지정한 경우에는 해당 루트 아래 같은 상대 경로에 쓴다.
 
 ## 출력
 
@@ -41,6 +41,8 @@ CreateML 포맷은 Apple CreateML 객체 검출 학습용이다. JSON 최상위�
 - Reader는 JSON 안에서 `"image"`가 현재 이미지 **basename과 일치하는 항목**의 `verified`를 읽는다(`output_list[0]`이 아니다) — 다중 이미지 JSON에서도 해당 이미지의 verified 플래그를 정확히 찾는다(`libs/create_ml_io.py:114-123`).
 - Reader는 JSON 안에서 `image` 값이 현재 이미지 **basename과 정확히 일치**하는 항목만 로드한다(`libs/create_ml_io.py:120`). 이미지 파일명을 바꾸면 기존 JSON의 박스가 로드되지 않는다.
 - `CreateMLWriter`는 `verified=False`로 시작하지만 저장 경로(`LabelFile.save_create_ml_format`)가 `writer.verified = self.verified`로 덮어쓰므로 verify 상태는 보존된다.
+
+자동 로드에서는 기본 위치의 XML → TXT → JSON을 먼저 찾는다. 기본 파일이 없으면 스캔 목록에서 stem의 소유자가 유일할 때 플랫 CreateML JSON을 열 수 있다. 새로 저장해도 이전 플랫 JSON은 그대로 남는다. [탐색 규칙](../reference/formats.md#저장-경로와-자동-탐색)
 
 정확한 구조·좌표식은 [../reference/formats.md](../reference/formats.md#3-createml-json).
 

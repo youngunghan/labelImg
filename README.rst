@@ -79,10 +79,9 @@ What this fork adds on top of upstream ``b33f965``:
   ``.json`` (``annotations.json`` in the save directory by default), preserving
   other images' entries. Import/Export COCO... selects the dataset target;
   saving does not create an individual JSON sidecar for each image.
-- **Good/Bad image triage** — press ``g``/``b`` to move the current image *and*
-  its label file into a ``<folder>_good`` / ``<folder>_bad`` sibling folder and
-  advance to the next image. Moves are atomic (rolled back if a label move
-  fails) and undoable with ``Ctrl+Z``.
+- **Good/Bad image triage** — ``g`` / ``b``로 현재 이미지와 이동할 라벨을
+  형제 폴더 ``<folder>_good`` / ``<folder>_bad``로 옮긴다. 남겨 둔 별도
+  플랫 파일은 상태바에 표시하며 ``Ctrl+Z``로 이동을 되돌릴 수 있다.
 - **Edit Default Classes in-app** (``Ctrl+Shift+E``) — edit the predefined
   class list from the File menu; changes persist (written back to the class
   file, or stored next to the executable for the packaged exe).
@@ -277,20 +276,40 @@ Steps (PascalVOC)
 ~~~~~~~~~~~~~~~~~
 
 1. Build and launch using the instructions above.
-2. Click 'Open Dir'. The annotation save folder is automatically set to
-   the opened image folder.
-3. (Optional) Click 'Change default saved annotation folder' in Menu/File
-   to save annotations elsewhere. Do this *after* 'Open Dir' — opening a
-   directory always resets the save folder to that directory. Exception:
-   a save dir passed on the command line (3rd argument) is kept when the
-   image dir is opened at startup.
+2. 'Open Dir'에서 이미지 폴더를 선택한다. 미저장 편집은 선택 후 한 번 확인한다.
+   Yes로 저장을 마쳐야 새 폴더가 열리고, No를 누르면 편집을 버리고 첫 이미지를 연다.
+   폴더 선택이나 저장을 취소했거나 저장이 실패하면 현재 이미지와 편집을 유지한다.
+3. 다른 저장 폴더가 필요하면 'Open Dir' 이후 File 메뉴에서
+   'Change default saved annotation folder'를 선택한다. 폴더 열기에 성공하면
+   기본 저장 폴더가 새 이미지 루트가 된다. 시작할 때는 명령줄 세 번째 인자로
+   지정한 저장 폴더가 우선한다.
 4. Click 'Create RectBox'
 5. Click and release left mouse to select a region to annotate the rect
    box
 6. You can use right mouse to drag the rect box to copy or move it
 
-The annotation will be saved to the folder you specify (by default, next
-to the images).
+이미지 루트가 ``R``, 저장 루트가 ``S``일 때 VOC, YOLO, CreateML은 이미지의
+상대 경로를 보존한다.
+
+- ``R/train/0001.png`` → ``S/train/0001.xml``, ``S/train/0001.txt``, ``S/train/0001.json``
+- ``R/val/0001.png`` → ``S/val/0001.xml``, ``S/val/0001.txt``, ``S/val/0001.json``
+- ``R/0001.png`` → ``S/0001.xml``, ``S/0001.txt``, ``S/0001.json``
+
+기본값 ``S = R``에서는 이미지 옆에 저장한다. 루트 밖 이미지에는 저장 폴더의
+플랫 경로를 사용한다. 저장 폴더 없이 단일 이미지를 열면 첫 Save에서 경로를
+고르고, 이후 기본 Save는 이미지 옆에 쓴다. Save As는 선택한 경로를 사용한다.
+COCO는 지정한 데이터셋 JSON 또는 기본 ``<save dir>/annotations.json``에 쓴다.
+
+자동 로드는 미러링 경로에서 XML → TXT → JSON 순으로 찾고, 그 위치에 파일이
+없을 때만 조건에 맞는 별도 플랫 파일을 확인한다. VOC의 절대 ``<path>``가 현재
+이미지와 일치하면 그 XML을 열 수 있다. 경로 없는 VOC와 YOLO·CreateML은 스캔
+목록에서 같은 stem의 이미지가 유일할 때 열 수 있다. 이미지 위치를 옮겨 경로가
+달라진 플랫 VOC는 File → Open Annotation으로 직접 열 수 있다.
+
+미러링 경로에 새로 저장해도 기존 플랫 파일은 그대로 남는다. 그 경로를 직접
+읽거나 저장 트리를 glob하는 학습 파이프라인에는 기존 라벨도 계속 보인다.
+분류에서 선택된 절대 경로 일치 VOC는 이미지와 함께 옮길 수 있다. 최상위
+이미지처럼 기본 경로와 플랫 경로가 같으면 해당 파일은 기본 사이드카로 취급한다.
 
 You can refer to the below hotkeys to speed up your workflow.
 
@@ -305,15 +324,21 @@ Steps (YOLO)
 
 4. You may use Open/OpenDIR to process single or multiple images. When finished with a single image, click save.
 
-A txt file of YOLO format will be saved in the same folder as your image with same name. A file named "classes.txt" is saved to that folder too. "classes.txt" defines the list of class names that your YOLO label refers to.
+YOLO는 라벨 TXT 바로 옆의 ``classes.txt``를 읽는다. 이미지 루트를 열어서
+저장할 때는 저장 루트의 ``classes.txt``도 공통 ID 할당에 사용한다. 기존 사전의
+인덱스는 그대로 두고 새 이름만 끝에 추가한다. 읽은 클래스 순서가 같으면 기존
+사전의 바이트도 유지한다. 새 사전과 기존 사전의 확장분은 라벨 TXT보다 먼저
+반영된다. 빈 사전, 읽을 수 없는 사전, 충돌하는 클래스 순서, 읽기 형식으로
+되돌릴 수 없는 이름, 사전 없는 기존 라벨이 있으면 저장을 거부한다.
 
-Note:
+하위 폴더를 직접 열면 해당 폴더의 사전만으로 작업할 수 있다. 루트에서 다시
+열었을 때 하위 사전이 기존 순서의 호환 확장이면 채택한다. 순서가 다르면
+수동으로 정리해야 한다. 저장 트리마다 YOLO 쓰기 세션을 하나만 사용한다.
+루트 사전이 없는 경우, 예를 들어 ``R/train/notes.png``와 같은 stem을 가진 무관한
+``R/notes.txt``도 ``S = R``에서는 사전 없는 기존 라벨로 간주한다. 오류를
+표시하고 저장을 거부하며 라벨이나 사전을 쓰지 않는다.
 
-- Your label list shall not change in the middle of processing a list of images. When you save an image, classes.txt will also get updated, while previous annotations will not be updated.
-
-- You shouldn't use "default class" function when saving to YOLO format, it will not be referred.
-
-- When saving as YOLO format, "difficult" flag is discarded.
+- YOLO의 ``difficult`` 플래그는 저장 시 사라진다.
 
 Create pre-defined classes
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -391,10 +416,11 @@ Hotkeys
 | Ctrl + Backspace   | Reject all AI suggestions (fork)           |
 +--------------------+--------------------------------------------+
 
-g / b / Ctrl+Z are fork-specific classify hotkeys: the current image and its
-label file (.xml / .txt / .json) are moved to a sibling ``<folder>_good`` /
-``<folder>_bad`` directory, then the next image is loaded; Ctrl+Z undoes the
-last move.
+``g`` / ``b``는 현재 이미지와 기본 위치의 사이드카를 형제 폴더
+``<folder>_good`` / ``<folder>_bad``로 옮긴다. 기본 사이드카가 없고 절대 경로가
+일치하는 플랫 VOC가 선택됐다면 그 XML만 함께 옮긴다. 나머지 별도 플랫 파일은
+그대로 두고 상태바에 ``label left at <path>``로 경로를 표시한다. COCO 데이터셋
+파일은 기존 위치에 유지된다. ``Ctrl+Z``로 분류 이동을 되돌린다.
 
 Ctrl+I / Ctrl+Return / Ctrl+Backspace are fork-specific AI-assist hotkeys: run
 the model on the current image, accept every suggestion it made, or reject

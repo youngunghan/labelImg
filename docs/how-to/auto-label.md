@@ -100,7 +100,7 @@ settings.save()
 키는 `model/backend` / `model/path` / `model/confThreshold`(`libs/constants.py:24-26`)다. 이후 앱을
 실행하면 `AssistController`가 시작할 때 이 설정을 읽어 백엔드를 구성한다
 (`AssistController.__init__`, `libs/assist/controller.py:90-303`). 신뢰도 임계값은 메뉴의 슬라이더로도
-바로 조절되고, 앱 종료 시 그 값이 같은 설정에 다시 저장된다(`labelImg.py:1486`).
+바로 조절되고, 앱 종료 시 그 값이 같은 설정에 다시 저장된다(`labelImg.py:1589`).
 
 ### 지원하는 모델 출력 형식
 
@@ -147,13 +147,13 @@ settings.save()
 
 ## 사용 흐름
 
-1. **AI 메뉴**(`&AI`, `labelImg.py:478`·`504`)에서 **Confidence Threshold** 슬라이더로 원하는 신뢰도
+1. **AI 메뉴**(`&AI`, `labelImg.py:568, 594`)에서 **Confidence Threshold** 슬라이더로 원하는 신뢰도
    임계값을 미리 맞춰도 되고, 나중에 결과를 보면서 조절해도 된다(0~100%, 기본 50%).
 2. **`Ctrl+I`** (`Auto-label Image`) — 현재 이미지에 모델을 돌려 박스를 **제안**으로 올린다
    (`SHORTCUT_AUTO_LABEL`, `libs/assist/controller.py:64`). 이미지가 열려 있고 백엔드가 사용 가능할 때만
    활성화된다. 다시 누르면 이전 라운드의 제안을 지우고 새로 돌린다(`auto_label_image`,
    `libs/assist/controller.py:729-754`).
-   **D8** — 새 요청은 같은 이미지의 이전 대화형 요청 결과와 실패를 무시하고, 새 제안을 표시하기 전에 캔버스에 남은 제안도 지운다.
+   더 최근의 Auto-label 요청이 들어오거나 모델이 바뀌면 이미지에 관계없이 이전 대화형 요청의 결과와 실패를 무시한다. 새 제안을 표시하기 전에 캔버스에 남은 제안도 지운다.
 3. 제안 박스는 **점선 + 반투명**으로 그려져 실제 박스와 한눈에 구별된다(`Shape.provisional`,
    `libs/shape.py:62`,`110`,`132`,`159-162`). 각 제안에는 모델이 매긴 신뢰도(`Shape.confidence`)가 함께
    붙는다.
@@ -177,7 +177,7 @@ settings.save()
 ```python
 shapes = [format_shape(shape) for shape in self.canvas.shapes if not shape.provisional]
 ```
-(`labelImg.py:1054`)
+(`labelImg.py:1188`)
 
 그래서 저장 직전에 `Ctrl+I`로 제안만 띄워 놓고 파일을 닫아도, 받아들이지 않은 박스는 디스크에 한 번도
 쓰이지 않는다. `Ctrl+Return`으로 승격해야 비로소 다른 박스들과 똑같이 저장 대상이 된다. 이 규칙은
