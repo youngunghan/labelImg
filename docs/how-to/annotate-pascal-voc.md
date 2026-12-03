@@ -40,7 +40,7 @@ PASCAL VOC는 labelImg의 **기본 포맷**이다(ImageNet에서 쓰는 형식).
 ```
 
 - 좌표는 **절대 픽셀**(정수). 정규화 없음.
-- 저장 시 xmin/ymin은 최소 1로 클램프되며(`libs/labelFile.py:168-172`), 박스가 이미지 경계에 닿으면 `truncated`가 자동으로 1로 기록된다(`libs/pascal_voc_io.py:94-99`).
+- 저장 시 xmin/ymin은 최소 1로 클램프되며(`libs/labelFile.py:204-208`), 박스가 이미지 경계에 닿으면 `truncated`가 자동으로 1로 기록된다(`libs/pascal_voc_io.py:94-99`).
 - `difficult`는 보존된다(아래 참고).
 - `verified` 플래그를 켜면 루트에 `verified="yes"`가 붙는다 → [verify-and-difficult.md](verify-and-difficult.md).
 

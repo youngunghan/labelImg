@@ -328,7 +328,7 @@ Phase 1이 `Shape.shape_type`(`libs/shape.py:64`)과 기하 종류 상수(`libs/
 | `Canvas.move_one_pixel` (`libs/canvas.py:647-672`) | `points[0]`~`points[3]`을 **직접 4개 다** 이동 |
 | `Canvas.move_out_of_bound` (`libs/canvas.py:676-678`) | `zip(points, [step] * 4)` — **4점 하드코딩** |
 | 상태바 크기 표시 (`libs/canvas.py:186-187`, `244-245`) | `h_shape[1]` / `h_shape[3]`을 **인덱스로** 집어 폭·높이 계산 |
-| 모든 박스 writer | 점들을 bbox로 **환원** — `LabelFile.convert_points_to_bnd_box`(`libs/labelFile.py:182-205`), CreateML은 `points[0][0]`/`points[1][0]`/`points[2][1]`을 직접 인덱싱(`libs/create_ml_io.py:42-45`) |
+| 모든 박스 writer | 점들을 bbox로 **환원** — `LabelFile.convert_points_to_bnd_box`(`libs/labelFile.py:187-210`), CreateML은 `points[0][0]`/`points[1][0]`/`points[2][1]`을 직접 인덱싱(`libs/create_ml_io.py:42-45`) |
 | COCO writer (신규) | 같은 환원을 거친다 — `save_coco_format`(`libs/labelFile.py:79`)도 `convert_points_to_bnd_box`를 호출한다 |
 
 `detection_to_shape`(`libs/assist/suggestion.py:42-58`)도 네 모서리를 만들어 `Shape.RECT`로 닫는다. 따라서 **Phase 1~4는 사각형 전용으로 남는다.** 이 일반화는 **Phase 5/6의 몫**이며, 그 자체로 큰 작업이다. 이걸 "필드 하나"로 착각하고 일정을 잡는 것이 이 로드맵에서 가장 비싼 실수다 — 그리고 Phase 1이 끝난 지금도 **그 벽은 한 뼘도 낮아지지 않았다.**

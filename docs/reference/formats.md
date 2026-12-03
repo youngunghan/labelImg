@@ -6,7 +6,7 @@
 
 네 출력 포맷의 **정확한 구조**다. 배경·설계 의도는 [../explanation/annotation-formats.md](../explanation/annotation-formats.md).
 
-공통 전제: **VOC·YOLO·COCO는** 저장 직전 박스가 `(x_min, y_min, x_max, y_max)` 절대 픽셀 정수로 환원되며(`LabelFile.convert_points_to_bnd_box`, `libs/labelFile.py:182-205`, 호출부는 `labelFile.py:79`(COCO)`, 109`(VOC)`, 139`(YOLO)), `x_min`/`y_min`은 1 미만이면 1로 클램프된다. **CreateML은 이 변환을 거치지 않는다** — 캔버스의 float 좌표가 가공 없이 사용되어 저장값(중심 `x`/`y`, `width`/`height`)에 소수점(예: 297.5)이 나올 수 있고 1-클램프도 적용되지 않는다(`labelFile.py:41-53`, `create_ml_io.py:42-47, 73-93`). 이미지 크기는 `[height, width, depth]` 순서(`depth`=grayscale 1, 그 외 3).
+공통 전제: **VOC·YOLO·COCO는** 저장 직전 박스가 `(x_min, y_min, x_max, y_max)` 절대 픽셀 정수로 환원되며(`LabelFile.convert_points_to_bnd_box`, `libs/labelFile.py:187-210`, 호출부는 `labelFile.py:79`(COCO)`, 109`(VOC)`, 140`(YOLO)), `x_min`/`y_min`은 1 미만이면 1로 클램프된다. **CreateML은 이 변환을 거치지 않는다** — 캔버스의 float 좌표가 가공 없이 사용되어 저장값(중심 `x`/`y`, `width`/`height`)에 소수점(예: 297.5)이 나올 수 있고 1-클램프도 적용되지 않는다(`labelFile.py:41-53`, `create_ml_io.py:42-47, 73-93`). 이미지 크기는 `[height, width, depth]` 순서(`depth`=grayscale 1, 그 외 3).
 
 ---
 
@@ -64,13 +64,13 @@
 <class_index> <x_center> <y_center> <width> <height>
 ```
 
-- 출력 포맷 `"%d %.6f %.6f %.6f %.6f\n"` (`yolo_io.py:74`).
+- 출력 포맷 `"%d %.6f %.6f %.6f %.6f\n"` (`yolo_io.py:203`).
 - 모두 **0~1 정규화**:
   - `x_center = (x_min + x_max) / 2 / img_size[1]`
   - `y_center = (y_min + y_max) / 2 / img_size[0]`
   - `w = (x_max - x_min) / img_size[1]`
-  - `h = (y_max - y_min) / img_size[0]` (`yolo_io.py:39-43`)
-- 역변환(읽기): `cx ± w/2`, `cy ± h/2`를 `[0,1]`로 클램프 후 너비·높이를 곱하고 `round` (`yolo_io.py:135-143`).
+  - `h = (y_max - y_min) / img_size[0]` (`yolo_io.py:134-138`)
+- 역변환(읽기): `cx ± w/2`, `cy ± h/2`를 `[0,1]`로 클램프 후 너비·높이를 곱하고 `round` (`yolo_io.py:257-265`).
 
 사이드카 `classes.txt` — 라벨 txt와 **같은 디렉터리**에 저장:
 
@@ -81,13 +81,13 @@ dog
 ```
 
 - 한 줄당 클래스명, **줄 번호(0부터) = `class_index`**.
-- 저장 시 처음 보는 라벨은 `class_list`에 append되어 인덱스를 부여받는다(`yolo_io.py:47-50`).
-- 읽기 시 `classes.txt`를 `strip('\n').split('\n')`로 로드해 `self.classes[int(class_index)]`로 라벨 조회(`yolo_io.py:111,135`).
+- 저장 시 처음 보는 라벨은 `class_list`에 append되어 인덱스를 부여받는다(`yolo_io.py:173-178`).
+- 읽기 시 `classes.txt`를 `strip('\n').split('\n')`로 로드해 `self.classes[int(class_index)]`로 라벨 조회(`yolo_io.py:24,233,257`).
 
 주의:
-- **difficult는 저장되지 않으며 읽을 때 항상 `False`** (`yolo_io.py:172-173`).
-- (2026-07-08 통일) 저장(`yolo_io.py:60-68`)은 라벨 txt와 `classes.txt` 모두 `DEFAULT_ENCODING`(utf-8)으로 고정됐다 — 비ASCII 클래스명이 플랫폼과 무관하게 라운드트립된다. (이전에는 `classes.txt`와 읽기 경로가 OS 로케일을 따라 한국어 Windows(cp949)에서 mojibake/크래시 위험이 있었다.) 읽기는 둘로 나뉜다: 라벨 txt는 `ENCODE_METHOD`(=`DEFAULT_ENCODING`)으로 읽고(`yolo_io.py:150`), `classes.txt`는 하드코딩된 `utf-8-sig`로 읽어(`yolo_io.py:110`) 첫 클래스명 앞의 Windows/Notepad BOM을 제거한다.
-- `parse_yolo_format`은 공백 분리 5필드를 검증하고 **불량 라인(필드 수·숫자 변환·NaN/inf·클래스 인덱스 범위 오류)은 건너뛰며** `skipped_lines`로 집계한다(`yolo_io.py:149-173`, 포크 견고화 2026-07-07 — 상류는 단일 공백 5필드 강제 언패킹이라 한 줄만 틀려도 크래시). `classes.txt` 부재 시 `YoloParseError`를 던지며(`yolo_io.py:104-107`), 호출부는 이를 에러 대화상자로 보여준다(`labelImg.py:2255-2259`).
+- **difficult는 저장되지 않으며 읽을 때 항상 `False`** (`yolo_io.py:294-295`).
+- (2026-07-08 통일) 저장(`yolo_io.py:183,204`)은 라벨 txt와 `classes.txt` 모두 `DEFAULT_ENCODING`(utf-8)으로 고정됐다 — 비ASCII 클래스명이 플랫폼과 무관하게 라운드트립된다. (이전에는 `classes.txt`와 읽기 경로가 OS 로케일을 따라 한국어 Windows(cp949)에서 mojibake/크래시 위험이 있었다.) 읽기는 둘로 나뉜다: 라벨 txt는 `ENCODE_METHOD`(=`DEFAULT_ENCODING`)으로 읽고(`yolo_io.py:272`), `classes.txt`는 하드코딩된 `utf-8-sig`로 읽어(`yolo_io.py:232`) 첫 클래스명 앞의 Windows/Notepad BOM을 제거한다.
+- `parse_yolo_format`은 공백 분리 5필드를 검증하고 **불량 라인(필드 수·숫자 변환·NaN/inf·클래스 인덱스 범위 오류)은 건너뛰며** `skipped_lines`로 집계한다(`yolo_io.py:271-295`, 포크 견고화 2026-07-07 — 상류는 단일 공백 5필드 강제 언패킹이라 한 줄만 틀려도 크래시). `classes.txt` 부재 시 `YoloParseError`를 던지며(`yolo_io.py:226-229`), 호출부는 이를 에러 대화상자로 보여준다(`labelImg.py:2255-2259`).
 
 ---
 
@@ -120,7 +120,7 @@ dog
 주의:
 - Reader는 현재 이미지와 **매칭되는 항목**의 `verified`를 읽는다(`create_ml_io.py:119-123`; 2026-07-08 수정 — 이전에는 첫 항목에서 읽어 다중 이미지 파일에서 오표시).
 - **Reader가 만드는 모든 shape의 difficult가 `True`로 하드코딩**돼 있다(5-튜플 마지막 원소, `create_ml_io.py:133`) — 다른 포맷과 다른 동작이니 주의.
-- writer `__init__`은 `verified=False`지만(`create_ml_io.py:21`) 저장 경로 `LabelFile.save_create_ml_format`이 `writer.verified=self.verified`로 덮어쓴다(`labelFile.py:49`) → verified는 보존됨.
+- writer `__init__`은 `verified=False`지만(`create_ml_io.py:21`) 저장 경로 `LabelFile.save_create_ml_format`이 `writer.verified=self.verified`로 덮어쓴다(`labelFile.py:51`) → verified는 보존됨.
 - Reader는 `ValueError`만 잡아 출력하고(빈 결과) 그 외 예외는 전파한다(`create_ml_io.py:102-105`) — VOC reader의 전부-삼킴과 다름.
 - (2026-07-08 통일) 저장(`create_ml_io.py:71`)·병합 읽기(`create_ml_io.py:27`)·Reader 파싱(`create_ml_io.py:108`) 모두 utf-8로 고정 — 비ASCII 라벨이 안전하게 라운드트립된다.
 

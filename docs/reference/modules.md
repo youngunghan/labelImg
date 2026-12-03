@@ -64,7 +64,7 @@
 
 메서드: `add_point`(`:89`)·`pop_point`(`:93`)·`close`(`:81`)·`is_closed`(`:98`)·`set_open`(`:101`)·`reach_max_points`(`:84`, `len>=4`)·`paint`(`:104`)·`draw_vertex`(`:166`)·`nearest_vertex`(`:184`)·`contains_point`(`:193`)·`make_path`(`:196`)·`bounding_rect`(`:202`)·`move_by`(`:205`)·`move_vertex_by`(`:208`)·`highlight_vertex`/`highlight_clear`(`:211`)·`copy`(`:218`)·`__len__/__getitem__/__setitem__`(`:239`).
 
-## `libs/labelFile.py` (205줄)
+## `libs/labelFile.py` (210줄)
 
 | 심볼 | 위치 | 역할 |
 |---|---|---|
@@ -75,16 +75,16 @@
 | `LabelFile.save_coco_format` | `:56` | (포크) `COCOWriter` 위임 — `filename`은 **데이터셋 json**(이미지별 사이드카 아님). `convert_points_to_bnd_box`로 정수 클램프 후 `writer.save(target_file=filename, class_list=class_list)`로 read-modify-write 병합(`:82`) → [formats.md](formats.md) |
 | `LabelFile.save_pascal_voc_format` | `:85` | `PascalVocWriter` 위임 |
 | `LabelFile.save_yolo_format` | `:115` | `YOLOWriter` 위임(+`class_list`) |
-| `LabelFile.toggle_verify` | `:145` | `verified` 반전 |
-| `LabelFile.is_label_file` | `:178` | 확장자 == `suffix` 판별(staticmethod) |
-| `LabelFile.convert_points_to_bnd_box` | `:183` | points → `(xmin,ymin,xmax,ymax)` 정수, min좌표 1 클램프(staticmethod). 호출부: COCO(`:79`)·VOC(`:109`)·YOLO(`:139`) — CreateML만 호출하지 않는다 |
+| `LabelFile.toggle_verify` | `:150` | `verified` 반전 |
+| `LabelFile.is_label_file` | `:183` | 확장자 == `suffix` 판별(staticmethod) |
+| `LabelFile.convert_points_to_bnd_box` | `:188` | points → `(xmin,ymin,xmax,ymax)` 정수, min좌표 1 클램프(staticmethod). 호출부: COCO(`:79`)·VOC(`:109`)·YOLO(`:140`) — CreateML만 호출하지 않는다 |
 
 ## I/O 모듈
 
 | 파일 | 클래스 | 위치 |
 |---|---|---|
 | `libs/pascal_voc_io.py` (171줄) | `PascalVocWriter` / `PascalVocReader` | `:15` / `:127` |
-| `libs/yolo_io.py` (173줄) | `YoloParseError` / `YOLOWriter` / `YoloReader` | `:12` / `:16` / `:86` |
+| `libs/yolo_io.py` (295줄) | `YoloParseError` / `YOLOWriter` / `YoloReader` | `:15` / `:111` / `:208` |
 | `libs/create_ml_io.py` (136줄) | `CreateMLWriter` / `CreateMLReader` | `:13` / `:96` |
 | `libs/coco_io.py` (339줄, 포크) | `COCOParseError` / `COCOWriter` / `COCOReader` | `:20` / `:120` / `:259` |
 

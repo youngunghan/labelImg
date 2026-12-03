@@ -192,7 +192,7 @@ Effort: **S** small / **M** medium / **L** large.
 
 1. ~~**[M] YOLO reader crash-safety**~~ — **done (2026-07-07)**: missing `classes.txt`
    raises `YoloParseError` → error dialog; malformed lines are skipped and counted
-   (`libs/yolo_io.py:104-168`, `labelImg.py:2244-2265`), with regression tests.
+   (`libs/yolo_io.py:226-295`, `labelImg.py:2244-2265`), with regression tests.
 2. ~~**[S] Consistent text encodings**~~ — **done (2026-07-08)**: all YOLO and
    CreateML I/O call sites now read/write UTF-8; non-ASCII labels round-trip
    (regression-tested with Korean labels).
@@ -203,7 +203,7 @@ Effort: **S** small / **M** medium / **L** large.
 5. **[S] Working *Reset All* restart** — `QProcess.startDetached(__file__)` can't work on
    Windows or in the frozen exe; use `sys.executable`.
 6. **[S] Revisit the 1-px minimum-coordinate clamp** — boxes drawn at the image edge are
-   silently shifted from 0 to 1 on save (VOC/YOLO path, `libs/labelFile.py:196-203`), a
+   silently shifted from 0 to 1 on save (VOC/YOLO path, `libs/labelFile.py:201-208`), a
    2015-era faster-rcnn workaround that degrades edge annotations.
 
 ### Triage workflow

@@ -13,7 +13,7 @@ from libs.coco_io import COCOWriter
 from libs.create_ml_io import CreateMLWriter
 from libs.pascal_voc_io import PascalVocWriter
 from libs.pascal_voc_io import XML_EXT
-from libs.yolo_io import YOLOWriter
+from libs.yolo_io import YOLOWriter, YoloSaveError
 
 
 class LabelFileFormat(Enum):
@@ -113,7 +113,8 @@ class LabelFile(object):
         return
 
     def save_yolo_format(self, filename, shapes, image_path, image_data, class_list,
-                         line_color=None, fill_color=None, database_src=None):
+                         line_color=None, fill_color=None, database_src=None, *,
+                         dataset_classes_paths=(), root_classes_path=None, orphan_annotation_paths=()):
         img_folder_path = os.path.dirname(image_path)
         img_folder_name = os.path.split(img_folder_path)[-1]
         img_file_name = os.path.basename(image_path)
@@ -139,7 +140,11 @@ class LabelFile(object):
             bnd_box = LabelFile.convert_points_to_bnd_box(points)
             writer.add_bnd_box(bnd_box[0], bnd_box[1], bnd_box[2], bnd_box[3], label, difficult)
 
-        writer.save(target_file=filename, class_list=class_list)
+        try:
+            writer.save(target_file=filename, class_list=class_list, dataset_classes_paths=dataset_classes_paths,
+                        root_classes_path=root_classes_path, orphan_annotation_paths=orphan_annotation_paths)
+        except YoloSaveError as error:
+            raise LabelFileError(str(error)) from error
         return
 
     def toggle_verify(self):

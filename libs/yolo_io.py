@@ -1,7 +1,10 @@
 #!/usr/bin/env python
 # -*- coding: utf8 -*-
-import codecs
+import io
 import os
+import stat
+import tempfile
+from itertools import chain
 
 from libs.constants import DEFAULT_ENCODING
 
@@ -11,6 +14,98 @@ ENCODE_METHOD = DEFAULT_ENCODING
 
 class YoloParseError(Exception):
     """Raised when a YOLO annotation cannot be loaded (e.g. classes.txt missing)."""
+
+
+class YoloSaveError(Exception):
+    """Raised when a YOLO save cannot safely publish its output."""
+
+
+def parse_yolo_classes(text):
+    return text.strip('\n').split('\n')
+
+
+def _path_key(path):
+    return os.path.normcase(os.path.abspath(path))
+
+
+def _classes_path(annotation_path):
+    return os.path.join(os.path.dirname(os.path.abspath(annotation_path)), 'classes.txt')
+
+
+def _read_classes(path):
+    try:
+        with open(path, 'r', encoding='utf-8-sig', newline=None) as classes_file:
+            entries = parse_yolo_classes(classes_file.read())
+    except FileNotFoundError:
+        return None
+    if not any(entry.strip() for entry in entries):
+        raise YoloSaveError(
+            'Cannot save YOLO: "%s" has no non-whitespace class names. '
+            'Existing class indices may be in use.' % path)
+    return entries
+
+
+def _class_seed(dictionaries, existing):
+    if not existing:
+        return []
+
+    # existing is in normalized path order, so the first longest sequence wins.
+    seed_key = max(existing, key=lambda key: len(existing[key]))
+    seed = existing[seed_key]
+    for key, entries in existing.items():
+        if entries != seed[:len(entries)]:
+            index = next(i for i, (left, right) in enumerate(zip(entries, seed)) if left != right)
+            raise YoloSaveError(
+                'Cannot save YOLO: incompatible class order in "%s" and "%s" at ID %d. '
+                'Existing annotations were left in place. A session opened on a sub-folder '
+                'still works with its local dictionary and does not check the parent mapping. '
+                'Reconcile the dictionaries manually before saving from the dataset root.'
+                % (dictionaries[key], dictionaries[seed_key], index))
+    return seed.copy()
+
+
+def _check_orphan_annotations(annotation_paths, missing_dictionaries):
+    for path in annotation_paths:
+        key = _path_key(_classes_path(path))
+        if key not in missing_dictionaries or _path_key(path) == key:
+            continue
+        try:
+            mode = os.stat(path).st_mode
+        except FileNotFoundError:
+            continue
+        if stat.S_ISREG(mode):
+            raise YoloSaveError(
+                'Cannot seed "%s": existing YOLO annotation "%s" has no class dictionary.'
+                % (missing_dictionaries[key], path))
+
+
+def _publish_outputs(outputs):
+    staged = {}
+    failure = None
+    try:
+        for destination, data in outputs:
+            directory = os.path.dirname(os.path.abspath(destination))
+            with tempfile.NamedTemporaryFile(mode='wb', dir=directory, suffix='.tmp',
+                                             delete=False) as temporary:
+                staged[destination] = temporary.name
+                temporary.write(data)
+        for destination, _ in outputs:
+            os.replace(staged[destination], destination)
+            del staged[destination]
+    except BaseException as error:
+        failure = error
+        raise
+    finally:
+        cleanup_errors = []
+        for path in staged.values():
+            try:
+                os.unlink(path)
+            except FileNotFoundError:
+                pass
+            except OSError as error:
+                cleanup_errors.append('Cannot remove YOLO temporary file "%s": %s' % (path, error))
+        if cleanup_errors:
+            raise YoloSaveError('\n'.join([str(failure), *cleanup_errors])) from failure
 
 
 class YOLOWriter:
@@ -30,7 +125,7 @@ class YOLOWriter:
         bnd_box['difficult'] = difficult
         self.box_list.append(bnd_box)
 
-    def bnd_box_to_yolo_line(self, box, class_list=[]):
+    def bnd_box_to_yolo_line(self, box, class_list):
         x_min = box['xmin']
         x_max = box['xmax']
         y_min = box['ymin']
@@ -42,45 +137,72 @@ class YOLOWriter:
         w = float((x_max - x_min)) / self.img_size[1]
         h = float((y_max - y_min)) / self.img_size[0]
 
-        # PR387
-        box_name = box['name']
-        if box_name not in class_list:
-            class_list.append(box_name)
-
-        class_index = class_list.index(box_name)
+        class_index = class_list.index(box['name'])
 
         return class_index, x_center, y_center, w, h
 
-    def save(self, class_list=[], target_file=None):
-
-        out_file = None  # Update yolo .txt
-        out_class_file = None   # Update class list .txt
-
+    def save(self, class_list=None, target_file=None, *, dataset_classes_paths=(),
+             root_classes_path=None, orphan_annotation_paths=()):
+        """Publish an annotation with its adjacent dictionary and optional root allocator."""
         if target_file is None:
-            out_file = open(
-            self.filename + TXT_EXT, 'w', encoding=ENCODE_METHOD)
-            classes_file = os.path.join(os.path.dirname(os.path.abspath(self.filename)), "classes.txt")
-            out_class_file = open(classes_file, 'w', encoding=ENCODE_METHOD)
+            target_file = self.filename + TXT_EXT
+        local_classes_path = _classes_path(target_file)
+        publish_paths = {}
+        if root_classes_path is not None:
+            publish_paths[_path_key(root_classes_path)] = root_classes_path
+        publish_paths[_path_key(local_classes_path)] = local_classes_path
+        target_key = _path_key(target_file)
+        if target_key in publish_paths:
+            raise YoloSaveError(
+                'Cannot save YOLO annotation "%s": that path is reserved for classes.txt.'
+                % target_file)
 
-        else:
-            out_file = codecs.open(target_file, 'w', encoding=ENCODE_METHOD)
-            classes_file = os.path.join(os.path.dirname(os.path.abspath(target_file)), "classes.txt")
-            out_class_file = open(classes_file, 'w', encoding=ENCODE_METHOD)
+        dictionaries = publish_paths.copy()
+        for path in dataset_classes_paths:
+            dictionaries.setdefault(_path_key(path), path)
+        existing = {}
+        for key in sorted(dictionaries):
+            entries = _read_classes(dictionaries[key])
+            if entries is not None:
+                existing[key] = entries
 
+        classes = _class_seed(dictionaries, existing)
+        missing = {key: path for key, path in publish_paths.items() if key not in existing}
+        _check_orphan_annotations(chain((target_file,), orphan_annotation_paths), missing)
 
+        seen = set(classes)
+        history = () if class_list is None else class_list
+        for name in chain(history, (box['name'] for box in self.box_list)):
+            if name not in seen:
+                classes.append(name)
+                seen.add(name)
+
+        invalid_classes = ('Cannot save YOLO: the proposed class list for "%s" does not '
+                           'round-trip through the YOLO reader.' % local_classes_path)
+        try:
+            class_bytes = ''.join(name + '\n' for name in classes).encode(ENCODE_METHOD)
+        except UnicodeEncodeError as error:
+            raise YoloSaveError(invalid_classes) from error
+        with io.TextIOWrapper(io.BytesIO(class_bytes), encoding='utf-8-sig', newline=None) as reader:
+            proposed = parse_yolo_classes(reader.read())
+        if proposed != classes or not any(entry.strip() for entry in proposed):
+            raise YoloSaveError(invalid_classes)
+
+        outputs = []
+        for key, path in publish_paths.items():
+            old = existing.get(key)
+            if old is not None and old != proposed[:len(old)]:
+                raise YoloSaveError('Cannot save YOLO: the proposed class list would change '
+                                    'existing class indices in "%s".' % path)
+            if old != proposed:
+                outputs.append((path, class_bytes))
+
+        rows = []
         for box in self.box_list:
-            class_index, x_center, y_center, w, h = self.bnd_box_to_yolo_line(box, class_list)
-            # print (classIndex, x_center, y_center, w, h)
-            out_file.write("%d %.6f %.6f %.6f %.6f\n" % (class_index, x_center, y_center, w, h))
-
-        # print (classList)
-        # print (out_class_file)
-        for c in class_list:
-            out_class_file.write(c+'\n')
-
-        out_class_file.close()
-        out_file.close()
-
+            row = self.bnd_box_to_yolo_line(box, classes)
+            rows.append("%d %.6f %.6f %.6f %.6f\n" % row)
+        outputs.append((target_file, ''.join(rows).encode(ENCODE_METHOD)))
+        _publish_outputs(outputs)
 
 
 class YoloReader:
@@ -108,7 +230,7 @@ class YoloReader:
         # utf-8-sig: a BOM (e.g. from Windows Notepad) must not become part
         # of the first class name.
         with open(self.class_list_path, 'r', encoding='utf-8-sig') as classes_file:
-            self.classes = classes_file.read().strip('\n').split('\n')
+            self.classes = parse_yolo_classes(classes_file.read())
 
         # print (self.classes)
 
