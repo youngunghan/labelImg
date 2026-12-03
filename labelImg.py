@@ -7,6 +7,7 @@ import platform
 import shutil
 import sys
 import webbrowser as wb
+from collections import namedtuple
 from functools import partial
 
 from lxml import etree
@@ -61,6 +62,8 @@ SIDECAR_EXTENSIONS = {
     LabelFileFormat.CREATE_ML: JSON_EXT,
 }
 
+_AnnotationScan = namedtuple('_AnnotationScan', 'image_keys stem_index dictionaries orphans governed_orphans')
+
 
 def _path_key(path):
     return os.path.normcase(os.path.abspath(ustr(path)))
@@ -98,12 +101,16 @@ def _image_extensions():
                  for fmt in QImageReader.supportedImageFormats())
 
 
+def _is_annotation_sidecar(path):
+    return os.path.normcase(os.path.basename(path)) != 'classes.txt' and os.path.isfile(path)
+
+
 def read_legacy_voc_path(xml_path):
     """Return (valid, path), with (True, None) for a missing <path>."""
     parser = etree.XMLParser(resolve_entities=False, load_dtd=False, no_network=True)
     try:
         root = etree.parse(xml_path, parser).getroot()
-    except (OSError, etree.XMLSyntaxError):
+    except (OSError, etree.LxmlError, ValueError):
         return False, None
     if root.tag != 'annotation':
         return False, None
@@ -116,31 +123,48 @@ def read_legacy_voc_path(xml_path):
     return (True, path) if path and os.path.isabs(path) else (False, None)
 
 
-def resolve_annotation_sidecar(image_path, scanned_images, image_root, save_dir):
+def resolve_annotation_sidecar(image_path, scanned_images, image_root, save_dir, *,
+                               stem_index=None, report_skip=None):
     """Choose a sidecar by location, format priority and legacy ownership."""
     if image_path is None:
         return None
     primary, legacy = annotation_stems(image_path, image_root, save_dir)
     for format_, ext in SIDECAR_EXTENSIONS.items():
-        if os.path.isfile(primary + ext):
+        if _is_annotation_sidecar(primary + ext):
             return 'primary', format_
     if legacy is None:
         return None
 
     stem = os.path.normcase(os.path.basename(legacy))
-    owners = {_path_key(path) for path in scanned_images
-              if os.path.normcase(os.path.splitext(os.path.basename(ustr(path)))[0]) == stem}
+    if stem_index is None:
+        owners = {_path_key(path) for path in scanned_images
+                  if os.path.normcase(os.path.splitext(os.path.basename(ustr(path)))[0]) == stem}
+    else:
+        owners = stem_index.get(stem, set())
     unique_owner = owners == {_path_key(image_path)}
+    if len(owners) > 1:
+        ownership_reason = '%s is shared by %d images and the file has no image path' % (stem, len(owners))
+    else:
+        ownership_reason = 'the scan does not establish ownership of %s' % stem
     for format_, ext in SIDECAR_EXTENSIONS.items():
         candidate = legacy + ext
-        if not os.path.isfile(candidate):
+        if not _is_annotation_sidecar(candidate):
             continue
+        reason = ownership_reason
         if format_ == LabelFileFormat.PASCAL_VOC:
             valid, path = read_legacy_voc_path(candidate)
-            if valid and (unique_owner if path is None else MainWindow.is_same_path(path, image_path)):
+            if not valid:
+                reason = 'it has invalid VOC image provenance'
+            elif path is not None:
+                if MainWindow.is_same_path(path, image_path):
+                    return 'legacy', format_
+                reason = 'it records another image path (%s)' % path
+            elif unique_owner:
                 return 'legacy', format_
         elif unique_owner:
             return 'legacy', format_
+        if report_skip is not None:
+            report_skip('Flat label %s not loaded: %s' % (candidate, reason))
     return None
 
 
@@ -199,6 +223,7 @@ class MainWindow(QMainWindow, WindowMixin):
         # For loading all image under a directory
         self.m_img_list = []
         self.dir_name = None
+        self._annotation_scan_cache = None
         self.label_hist = []
         self.last_open_dir = None
         self.cur_img_idx = 0
@@ -763,42 +788,72 @@ class MainWindow(QMainWindow, WindowMixin):
         # C:\dir\annotations.json and c:\dir\Annotations.json as two datasets.
         return _path_key(left) == _path_key(right)
 
+    def _annotation_scan(self):
+        """Index image ownership and YOLO output candidates for this scan."""
+        save_root = self.default_save_dir or self.dir_name
+        if save_root:
+            save_root = os.path.abspath(ustr(save_root))
+        roots = (self.dir_name, self.default_save_dir)
+        cached = self._annotation_scan_cache
+        if cached is not None and cached[0] is self.m_img_list and cached[1] == roots:
+            return cached[2]
+
+        image_keys = set()
+        stem_index = {}
+        dictionaries = {}
+        orphans = {}
+        flat_paths = []
+        for path in self.m_img_list or ():
+            image_key = _path_key(path)
+            image_keys.add(image_key)
+            name = os.path.splitext(os.path.basename(ustr(path)))[0]
+            stem_index.setdefault(os.path.normcase(name), set()).add(image_key)
+            stem, _ = annotation_stems(path, *roots)
+            dictionary = os.path.join(os.path.dirname(stem), 'classes.txt')
+            key = _path_key(dictionary)
+            dictionaries[key] = dictionary
+            orphans.setdefault(key, {})[stem + TXT_EXT] = None
+            if save_root:
+                flat_paths.append(os.path.join(save_root, name + TXT_EXT))
+        governed_orphans = orphans.copy()
+        if flat_paths:
+            root_key = _path_key(os.path.join(save_root, 'classes.txt'))
+            governed_orphans[root_key] = dict.fromkeys((*orphans.get(root_key, ()), *flat_paths))
+
+        scan = _AnnotationScan(image_keys, stem_index, tuple(dictionaries.values()), orphans, governed_orphans)
+        self._annotation_scan_cache = self.m_img_list, roots, scan
+        return scan
+
     def yolo_dataset_classes_context(self, image_path, annotation_path):
         """Supply dictionary locations and potential orphans for a YOLO save."""
         annotation_dir = os.path.dirname(os.path.abspath(ustr(annotation_path)))
         save_root = self.default_save_dir or self.dir_name
-        scanned_images = self.m_img_list or ()
-        governed = (self.dir_name and _path_key(image_path) in map(_path_key, scanned_images)
+        scan = self._annotation_scan()
+        governed = (self.dir_name and _path_key(image_path) in scan.image_keys
                     and _path_is_within(image_path, self.dir_name)
                     and _path_is_within(annotation_path, save_root))
-
-        mapped_stems = [annotation_stems(path, self.dir_name, self.default_save_dir)[0]
-                        for path in scanned_images]
         if governed:
             root = os.path.abspath(ustr(save_root))
-            root_classes_path = os.path.join(root, 'classes.txt')
-            directories = (root, annotation_dir, *(os.path.dirname(stem) for stem in mapped_stems))
-            dictionaries = {_path_key(directory): os.path.join(directory, 'classes.txt')
-                            for directory in directories}
-            orphan_paths = [stem + TXT_EXT for stem in mapped_stems]
-            orphan_paths.extend(os.path.join(root, os.path.basename(stem) + TXT_EXT)
-                                for stem in mapped_stems)
-        else:
-            root_classes_path = None
-            dictionaries = {}
-            orphan_paths = [stem + TXT_EXT for stem in mapped_stems
-                            if self.is_same_path(os.path.dirname(stem), annotation_dir)]
+            return dict(dataset_classes_paths=scan.dictionaries,
+                        root_classes_path=os.path.join(root, 'classes.txt'),
+                        orphan_annotation_paths=scan.governed_orphans)
+
+        # A local save only checks mapped and adjacent images in its own folder.
+        # Defer the directory read until the writer needs to seed its dictionary.
+        key = _path_key(os.path.join(annotation_dir, 'classes.txt'))
+
+        def local_orphans():
+            yield from scan.orphans.get(key, ())
             try:
                 names = os.listdir(annotation_dir)
             except FileNotFoundError:
                 names = ()
             extensions = _image_extensions()
-            orphan_paths.extend(os.path.join(annotation_dir, os.path.splitext(name)[0] + TXT_EXT)
-                                for name in sorted(names) if name.lower().endswith(extensions)
-                                and os.path.isfile(os.path.join(annotation_dir, name)))
+            for name in sorted(names):
+                if name.lower().endswith(extensions) and os.path.isfile(os.path.join(annotation_dir, name)):
+                    yield os.path.join(annotation_dir, os.path.splitext(name)[0] + TXT_EXT)
 
-        return dict(dataset_classes_paths=tuple(dictionaries.values()), root_classes_path=root_classes_path,
-                    orphan_annotation_paths=tuple(dict.fromkeys([annotation_path, *orphan_paths])))
+        return dict(orphan_annotation_paths={key: local_orphans()})
 
     def coco_dataset_target(self, file_path=None):
         """Path of the single COCO dataset json this session writes into.
@@ -1207,15 +1262,20 @@ class MainWindow(QMainWindow, WindowMixin):
                                             self.label_hist, *colors)
             else:
                 raise LabelFileError('Unsupported label file format: %s' % self.label_file_format)
-            self.label_file = label_file
-            print('Image:{0} -> Annotation:{1}'.format(self.file_path, annotation_file_path))
-            return True
         # ValueError covers a corrupt/mis-encoded existing CreateML JSON that
         # the writer merge-reads (incl. UnicodeDecodeError); EnvironmentError
         # covers unwritable paths. Neither may crash the app mid-save.
         except (LabelFileError, EnvironmentError, ValueError) as e:
             self.error_message(u'Error saving label data', u'<b>%s</b>' % e)
             return False
+
+        self.label_file = label_file
+        try:
+            print('Image:{0} -> Annotation:{1}'.format(self.file_path, annotation_file_path))
+        except Exception:
+            # Console output is best effort once the annotation has been written.
+            pass
+        return True
 
     def copy_selected_shape(self):
         self.add_label(self.canvas.copy_selected_shape())
@@ -1412,6 +1472,7 @@ class MainWindow(QMainWindow, WindowMixin):
             else:
                 self.file_list_widget.clear()
                 self.m_img_list.clear()
+                self._annotation_scan_cache = None
 
         if unicode_file_path and os.path.exists(unicode_file_path):
             if LabelFile.is_label_file(unicode_file_path):
@@ -1478,7 +1539,10 @@ class MainWindow(QMainWindow, WindowMixin):
         return '[{} / {}]'.format(self.cur_img_idx + 1, self.img_count)
 
     def show_bounding_box_from_annotation_file(self, file_path):
-        sidecar = resolve_annotation_sidecar(file_path, self.m_img_list, self.dir_name, self.default_save_dir)
+        skipped = []
+        sidecar = resolve_annotation_sidecar(file_path, self.m_img_list, self.dir_name, self.default_save_dir,
+                                             stem_index=self._annotation_scan().stem_index,
+                                             report_skip=skipped.append)
         if sidecar is not None:
             location, format_ = sidecar
             primary, legacy = annotation_stems(file_path, self.dir_name, self.default_save_dir)
@@ -1490,11 +1554,13 @@ class MainWindow(QMainWindow, WindowMixin):
                 self.load_yolo_txt_by_filename(path)
             else:
                 self.load_json_by_filename(path, file_path)
-            return
-
-        coco_path = self.coco_dataset_target(file_path)
-        if coco_path is not None and os.path.isfile(coco_path):
-            self.load_coco_json_by_filename(coco_path, file_path)
+        else:
+            coco_path = self.coco_dataset_target(file_path)
+            if coco_path is not None and os.path.isfile(coco_path):
+                self.load_coco_json_by_filename(coco_path, file_path)
+        if skipped:
+            self.status(' — '.join(skipped))
+        return bool(skipped)
 
     def resizeEvent(self, event):
         if self.canvas and not self.image.isNull()\
@@ -1619,11 +1685,13 @@ class MainWindow(QMainWindow, WindowMixin):
         if not dir_path:
             return False
         self.default_save_dir = dir_path
+        self._annotation_scan_cache = None
+        skipped = False
         if reload_annotations and self.file_path is not None:
-            self.show_bounding_box_from_annotation_file(self.file_path)
-
-        self.statusBar().showMessage('%s . Annotation will be saved to %s' %
-                                     ('Change saved folder', self.default_save_dir))
+            skipped = self.show_bounding_box_from_annotation_file(self.file_path)
+        if not skipped:
+            self.statusBar().showMessage('%s . Annotation will be saved to %s' %
+                                         ('Change saved folder', self.default_save_dir))
         self.statusBar().show()
         return True
 
@@ -1683,6 +1751,7 @@ class MainWindow(QMainWindow, WindowMixin):
             self.default_save_dir = self._cli_save_dir
         else:
             self.default_save_dir = target_dir_path
+        self._annotation_scan_cache = None
         self.import_dir_images(target_dir_path, already_confirmed=True)
 
     def import_dir_images(self, dir_path, reset_active_learning=True, *, already_confirmed=False):
@@ -1707,6 +1776,7 @@ class MainWindow(QMainWindow, WindowMixin):
         self.file_list_widget.clear()
         self.set_clean()
         self.m_img_list = self.scan_all_images(dir_path)
+        self._annotation_scan_cache = None
         self.img_count = len(self.m_img_list)
         if reset_active_learning:
             self.assist.on_directory_scanned()
@@ -1963,7 +2033,8 @@ class MainWindow(QMainWindow, WindowMixin):
                         ok = False
             return ok
 
-        sidecar = resolve_annotation_sidecar(src_image, self.m_img_list, self.dir_name, self.default_save_dir)
+        sidecar = resolve_annotation_sidecar(src_image, self.m_img_list, self.dir_name, self.default_save_dir,
+                                             stem_index=self._annotation_scan().stem_index)
         primary, legacy = annotation_stems(src_image, self.dir_name, self.default_save_dir)
         # The dataset JSON stays in place even if its stem matches this image.
         coco_target = (self.coco_dataset_target()
@@ -1972,7 +2043,7 @@ class MainWindow(QMainWindow, WindowMixin):
         if sidecar and sidecar[0] == 'primary':
             for ext in SIDECAR_EXTENSIONS.values():
                 path = primary + ext
-                if os.path.isfile(path) and not (coco_target and self.is_same_path(path, coco_target)):
+                if _is_annotation_sidecar(path) and not (coco_target and self.is_same_path(path, coco_target)):
                     labels_to_move.append((path, ext))
         elif sidecar == ('legacy', LabelFileFormat.PASCAL_VOC):
             xml_path = legacy + XML_EXT
@@ -1984,7 +2055,7 @@ class MainWindow(QMainWindow, WindowMixin):
         if legacy is not None:
             for ext in SIDECAR_EXTENSIONS.values():
                 path = legacy + ext
-                if (path, ext) not in labels_to_move and os.path.isfile(path):
+                if (path, ext) not in labels_to_move and _is_annotation_sidecar(path):
                     retained_paths.append(path)
 
         # 이미지 이동

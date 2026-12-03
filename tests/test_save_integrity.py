@@ -1,18 +1,23 @@
+import io
 import os
+import stat
+import sys
 import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from lxml import etree
 from PyQt5.QtCore import QPointF
 from PyQt5.QtGui import QImage
 from PyQt5.QtWidgets import QApplication
 
+import labelImg as labelimg
 from labelImg import get_main_app
 from libs.constants import FORMAT_YOLO
 from libs.labelFile import LabelFile
 from libs.shape import Shape
-from libs.yolo_io import YoloReader
+from libs.yolo_io import YoloParseError, YoloReader
 
 
 ROW = b'0.500000 0.500000 0.500000 0.500000\n'
@@ -254,8 +259,8 @@ def test_yolo_accepts_boundary_blank_lines_without_shifting_ids(yolo_session, pa
     assert s.dictionary.read_bytes() == (b'one\ntwo\nthree\n' if extension else padded)
 
 
-@pytest.mark.parametrize('history', [('a\rb',), ('a\nb',), ('\ufeffname',), ()],
-                         ids=['cr', 'lf', 'leading-bom', 'empty-list'])
+@pytest.mark.parametrize('history', [('a\rb',), ('a\nb',), ('\ufeffname',), ('',)],
+                         ids=['cr', 'lf', 'leading-bom', 'empty-name'])
 def test_yolo_rejects_candidate_that_does_not_round_trip(yolo_session, record_publication, history):
     """[must-fail-on-base] The save refuses unrepresentable class lists before staging."""
     s = yolo_session
@@ -265,7 +270,9 @@ def test_yolo_rejects_candidate_that_does_not_round_trip(yolo_session, record_pu
     s.window.save_file()
 
     _assert_save_error(s, 'Cannot save YOLO: the proposed class list for "%s" does not '
-                          'round-trip through the YOLO reader.' % s.dictionary)
+                          'round-trip through the YOLO reader. To keep working, choose No to '
+                          'discard changes at the save prompt, turn off Auto Save, or switch '
+                          'annotation format.' % s.dictionary)
     assert calls == staged == []
     assert list(s.target.parent.iterdir()) == []
 
@@ -1364,3 +1371,312 @@ def test_docs_record_mirrored_sidecars_and_retained_legacy_files():
     assert '학습 파이프라인' in readme
     assert '<path>' in reference and '절대 경로가 일치' in reference
     assert '스캔 목록' in reference and '유일' in reference
+
+
+# Fix round 1: keep the windows hidden and use only fixture-local UI spies.
+@pytest.fixture
+def open_hidden_session(open_session, monkeypatch):
+    monkeypatch.setattr(labelimg.MainWindow, 'show', lambda window: None)
+    sessions = []
+
+    def open_window(*args, **kwargs):
+        session = open_session(*args, **kwargs)
+        sessions.append(session)
+        return session
+
+    yield open_window
+    for session in reversed(sessions):
+        session.window.set_clean()
+        session.window.close()
+
+
+def test_save_succeeds_when_cp949_stdout_cannot_log_path(dataset, open_hidden_session, monkeypatch):
+    """[must-fail-on-base] A legacy console cannot turn a published save into a failure."""
+    root, output = dataset
+    [image] = _make_images(root, '🦊/sample.png')
+    s = open_hidden_session(root, output, format_=FORMAT_YOLO)
+    _edit(s, ['bus'], 'bus')
+
+    with io.TextIOWrapper(io.BytesIO(), encoding='cp949', errors='strict') as console:
+        with pytest.raises(UnicodeEncodeError):
+            console.write(str(image))
+        with monkeypatch.context() as patch:
+            patch.setattr(sys, 'stdout', console)
+            result = s.window.save_file()
+
+    assert result is True and not s.window.dirty and not s.errors
+    assert (output / '🦊/sample.txt').read_bytes() == OLD_ANNOTATION
+
+
+@pytest.mark.parametrize('folder', ['train', ''], ids=['nested', 'top-level'])
+def test_classes_image_load_and_classify_leave_yolo_dictionaries(dataset, open_hidden_session, folder):
+    """[must-fail-on-base] The reserved dictionary is never loaded or moved as a sidecar."""
+    root, _ = dataset
+    image, reserved = _make_images(root, str(Path(folder) / 'a.png'), str(Path(folder) / 'classes.png'))
+    s = open_hidden_session(root, root, format_=FORMAT_YOLO)
+    _select(s.window, image, FORMAT_YOLO)
+    _edit(s, ['bus'], 'bus')
+    assert s.window.save_file() is True
+    dictionaries = {root / 'classes.txt', image.parent / 'classes.txt'}
+    assert all(path.read_bytes() == b'bus\n' for path in dictionaries)
+
+    _select(s.window, reserved)
+    assert _canvas_labels(s.window) == [] and not s.errors
+    assert s.window.statusBar().currentMessage() == 'Loaded ' + reserved.name
+    s.window.classify_current_image('good')
+
+    assert sorted(p.name for p in _classify_destination(root).iterdir()) == ['classes.png']
+    assert not reserved.exists()
+    assert all(path.read_bytes() == b'bus\n' for path in dictionaries)
+    assert 'label left at' not in s.window.statusBar().currentMessage()
+    _select(s.window, image)
+    assert _canvas_labels(s.window) == ['bus'] and not s.errors
+
+
+def test_classify_classes_image_with_primary_voc_leaves_both_yolo_dictionaries(dataset, open_hidden_session):
+    """[must-fail-on-base] Selecting a real primary sidecar still excludes both dictionaries."""
+    root, output = dataset
+    [image] = _make_images(root, 'train/classes.png')
+    xml = output / 'train/classes.xml'
+    original = _legacy_file(xml, image)
+    dictionaries = [output / 'classes.txt', xml.parent / 'classes.txt']
+    for dictionary in dictionaries:
+        dictionary.write_bytes(b'bus\n')
+    s = open_hidden_session(root, output)
+    assert _canvas_labels(s.window) == ['legacy'] and not s.errors
+
+    s.window.classify_current_image('good')
+
+    destination = _classify_destination(root)
+    assert (destination / 'classes.png').is_file()
+    assert (destination / 'classes.xml').read_bytes() == original
+    assert all(path.read_bytes() == b'bus\n' for path in dictionaries)
+    assert not (destination / 'classes.txt').exists()
+    assert 'label left at' not in s.window.statusBar().currentMessage()
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='requires POSIX permissions and umask')
+def test_yolo_publish_preserves_dictionary_mode_and_uses_umask_for_new_label(dataset, open_hidden_session):
+    """[must-fail-on-base] Replacements preserve mode and new files inherit the umask."""
+    root, output = dataset
+    _make_images(root, 'sample.png')
+    dictionary = output / 'classes.txt'
+    dictionary.write_bytes(b'bus\n')
+    dictionary.chmod(0o664)
+    target = output / 'sample.txt'
+    s = open_hidden_session(root, output, format_=FORMAT_YOLO)
+    _edit(s, ['bus'], 'bike')
+
+    previous_mask = os.umask(0o027)
+    try:
+        result = s.window.save_file()
+    finally:
+        os.umask(previous_mask)
+
+    assert result is True and not s.errors
+    assert dictionary.read_bytes() == b'bus\nbike\n'
+    assert stat.S_IMODE(dictionary.stat().st_mode) == 0o664
+    assert stat.S_IMODE(target.stat().st_mode) == (0o666 & ~0o027)
+
+
+def test_yolo_unreadable_sibling_dictionary_error_names_path_and_encoding(dataset, open_hidden_session):
+    """[must-fail-on-base] One diagnostic identifies the undecodable sibling dictionary."""
+    root, output = dataset
+    train, _ = _make_images(root, 'train/a.png', 'val/b.png')
+    dictionary = output / 'val/classes.txt'
+    dictionary.parent.mkdir()
+    contents = '버스\n'.encode('cp949')
+    dictionary.write_bytes(contents)
+    s = open_hidden_session(root, output, format_=FORMAT_YOLO)
+    _select(s.window, train, FORMAT_YOLO)
+    _edit(s, [], 'bus')
+
+    assert s.window.save_file() is False
+
+    [(title, message)] = s.errors
+    assert title == 'Error saving label data'
+    assert 'cannot read class dictionary "%s":' % dictionary in message
+    assert 'Save it as UTF-8 (labelImg reads class lists as UTF-8).' in message
+    assert s.window.dirty and dictionary.read_bytes() == contents
+    assert list(output.rglob('*.txt')) == [dictionary]
+
+
+def test_yolo_saves_reuse_scan_mapping_until_rescan(dataset, open_hidden_session, monkeypatch):
+    """[must-fail-on-base] Per-image mapping work happens once per scan."""
+    root, output = dataset
+    count = 32
+    images = _make_images(root, *('train/image-%02d.png' % index for index in range(count)))
+    real_stems = labelimg.annotation_stems
+    calls = []
+
+    def record_stems(path, *args):
+        calls.append(path)
+        return real_stems(path, *args)
+
+    monkeypatch.setattr(labelimg, 'annotation_stems', record_stems)
+    s = open_hidden_session(root, output, format_=FORMAT_YOLO)
+    assert s.window.file_path == str(images[0])
+    for label in ('bus', 'bike'):
+        _edit(s, [], label)
+        calls.clear()
+        assert s.window.save_file() is True
+        assert len(calls) <= 2, 'Unexpected remapping during save for %s' % label
+
+    [new_image] = _make_images(root, 'val/new.png')
+    calls.clear()
+    s.window.import_dir_images(str(root))
+    assert str(new_image) in calls
+    assert set(map(str, images)) <= set(calls)
+    _select(s.window, new_image, FORMAT_YOLO)
+    _edit(s, [], 'bike')
+    calls.clear()
+    assert s.window.save_file() is True and not s.errors
+    assert len(calls) <= 2
+    assert (output / 'val/classes.txt').read_bytes() == b'bus\nbike\n'
+
+
+@pytest.mark.parametrize('kind', ['mismatched', 'ambiguous'])
+def test_skipped_flat_sidecar_status_names_path_and_reason(dataset, open_hidden_session, kind):
+    """[must-fail-on-base] The status bar explains a rejected existing flat label."""
+    root, output = dataset
+    train, val = _make_images(root, *SAME_STEM_IMAGES[:2])
+    flat = output / '0001.xml'
+    if kind == 'mismatched':
+        _legacy_file(flat, train, provenance=str(val))
+        reason = 'it records another image path (%s)' % val
+    else:
+        _legacy_file(flat, train)
+        reason = '0001 is shared by 2 images and the file has no image path'
+    s = open_hidden_session(root, output)
+    _select(s.window, train)
+
+    assert _canvas_labels(s.window) == [] and not s.errors
+    assert s.window.statusBar().currentMessage() == 'Flat label %s not loaded: %s' % (flat, reason)
+
+
+def test_no_skipped_flat_sidecar_status_when_none_exists(dataset, open_hidden_session):
+    """[regression-guard] With no flat file the ordinary image status stays visible."""
+    root, output = dataset
+    train, _ = _make_images(root, *SAME_STEM_IMAGES[:2])
+    s = open_hidden_session(root, output)
+    _select(s.window, train)
+
+    assert s.window.statusBar().currentMessage() == 'Loaded ' + train.name
+    assert not s.errors
+
+
+@pytest.mark.parametrize('refusal', ['incompatible', 'orphan', 'unreadable', 'non-round-trip'])
+def test_persistent_yolo_refusal_keeps_guidance_and_offers_escape(dataset, open_hidden_session, refusal):
+    """[must-fail-on-base] A persistent refusal tells the user how to continue working."""
+    root, output = dataset
+    train, _ = _make_images(root, 'train/a.png', 'val/b.png')
+    if refusal == 'incompatible':
+        (output / 'classes.txt').write_bytes(b'bus\ncar\n')
+        _yolo_files(output / 'val/b.txt', b'car\nbus\n')
+        guidance = 'Reconcile the dictionaries manually'
+    elif refusal == 'orphan':
+        guidance = 'has no class dictionary'
+    elif refusal == 'unreadable':
+        (output / 'classes.txt').write_bytes(b'\xff')
+        guidance = 'Save it as UTF-8'
+    else:
+        guidance = 'does not round-trip through the YOLO reader'
+    s = open_hidden_session(root, output, format_=FORMAT_YOLO)
+    _select(s.window, train, FORMAT_YOLO)
+    if refusal == 'orphan':
+        (output / 'a.txt').write_bytes(OLD_ANNOTATION)
+    _edit(s, ['bad\nname'] if refusal == 'non-round-trip' else [], 'bus')
+
+    assert s.window.save_file() is False
+
+    [(title, message)] = s.errors
+    assert title == 'Error saving label data'
+    assert 'choose No to discard changes at the save prompt' in message
+    assert 'turn off Auto Save, or switch annotation format.' in message
+    assert guidance in message and s.window.dirty
+
+
+def test_non_xml_legacy_sidecar_is_excluded_before_loading(dataset, open_hidden_session):
+    """[regression-guard] Real non-XML bytes cannot be interpreted as legacy VOC."""
+    root, output = dataset
+    [image] = _make_images(root, 'train/a.png')
+    (output / 'a.xml').write_bytes(b'\xff\x00not XML')
+    _yolo_files(output / 'a.txt', b'bus\n')
+    s = open_hidden_session(root, output)
+    _select(s.window, image)
+
+    assert _canvas_labels(s.window) == ['bus'] and not s.errors
+
+
+@pytest.mark.parametrize('exception', [etree.LxmlError, ValueError], ids=['lxml-error', 'value-error'])
+def test_legacy_voc_parse_exceptions_do_not_escape_image_load(dataset, open_hidden_session, monkeypatch,
+                                                              exception):
+    """[must-fail-on-base] Non-syntax lxml failures and ValueError exclude legacy XML."""
+    root, output = dataset
+    [image] = _make_images(root, 'train/a.png')
+    flat = output / 'a.xml'
+    flat.write_bytes(b'\xff\x00not XML')
+    _yolo_files(output / 'a.txt', b'bus\n')
+    s = open_hidden_session(save_dir=output)
+    parse = etree.parse
+
+    def fail_legacy(path, *args, **kwargs):
+        if Path(path) == flat:
+            raise exception('injected legacy parse failure')
+        return parse(path, *args, **kwargs)
+
+    monkeypatch.setattr(etree, 'parse', fail_legacy)
+    s.window.import_dir_images(str(root))
+
+    assert s.window.file_path == str(image)
+    assert _canvas_labels(s.window) == ['bus'] and not s.errors
+
+
+def test_yolo_negative_image_saves_and_reloads_without_dictionary(dataset, open_hidden_session):
+    """[must-fail-on-base] A fresh negative image needs an annotation but no classes.txt."""
+    root, output = dataset
+    [image] = _make_images(root, 'train/background.png')
+    s = open_hidden_session(root, output, format_=FORMAT_YOLO)
+    _edit(s, [])
+
+    assert s.window.save_file() is True
+    target = output / 'train/background.txt'
+    assert target.read_bytes() == b''
+    assert list(output.rglob('*.txt')) == [target]
+    assert not s.window.dirty and not s.errors
+    _select(s.window, image)
+    assert _canvas_labels(s.window) == [] and not s.errors
+    _edit(s, [])
+    assert s.window.save_file() is True and not s.window.dirty and not s.errors
+    assert target.read_bytes() == b'' and list(output.rglob('*.txt')) == [target]
+
+
+def test_yolo_blank_lines_load_without_dictionary(dataset, open_hidden_session):
+    """[must-fail-on-base] Whitespace-only annotations need no dictionary either."""
+    root, output = dataset
+    [image] = _make_images(root, 'background.png')
+    (output / 'background.txt').write_bytes(b'\n \t\r\n')
+    s = open_hidden_session(root, output)
+    _select(s.window, image)
+
+    assert _canvas_labels(s.window) == [] and not s.errors
+
+
+def test_yolo_nonempty_annotation_still_requires_dictionary(tmp_path):
+    """[regression-guard] A nonempty annotation needs its class index mapping."""
+    target = tmp_path / 'sample.txt'
+    target.write_bytes(OLD_ANNOTATION)
+
+    with pytest.raises(YoloParseError, match='classes.txt not found'):
+        YoloReader(str(target), QImage(16, 16, QImage.Format_RGB32))
+
+
+def test_docs_disclose_save_and_flat_voc_residuals():
+    """[must-fail-on-base] User docs and release notes describe the four residuals."""
+    repository = Path(__file__).resolve().parents[1]
+    reference = (repository / 'docs/reference/formats.md').read_text(encoding='utf-8')
+    notes = (repository / 'FORK_CHANGES.md').read_text(encoding='utf-8')
+    assert all(term in reference for term in ('os.replace', '심볼릭 링크', '일반 파일',
+                                              'MAX_PATH', '편집을 유지'))
+    assert all(term in notes for term in ('이동하거나 복사', '빈 캔버스', 'Flat label',
+                                         '더블 클릭', '저장 여부를 묻지'))

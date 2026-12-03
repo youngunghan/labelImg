@@ -4,12 +4,15 @@ import io
 import os
 import stat
 import tempfile
+from collections.abc import Mapping
 from itertools import chain
 
 from libs.constants import DEFAULT_ENCODING
 
 TXT_EXT = '.txt'
 ENCODE_METHOD = DEFAULT_ENCODING
+SAVE_REFUSAL_HINT = (' To keep working, choose No to discard changes at the save prompt, '
+                     'turn off Auto Save, or switch annotation format.')
 
 
 class YoloParseError(Exception):
@@ -38,6 +41,11 @@ def _read_classes(path):
             entries = parse_yolo_classes(classes_file.read())
     except FileNotFoundError:
         return None
+    except (UnicodeDecodeError, OSError) as error:
+        raise YoloSaveError(
+            ('Cannot save YOLO: cannot read class dictionary "%s": %s. '
+             'Save it as UTF-8 (labelImg reads class lists as UTF-8).') % (path, error)
+            + SAVE_REFUSAL_HINT) from error
     if not any(entry.strip() for entry in entries):
         raise YoloSaveError(
             'Cannot save YOLO: "%s" has no non-whitespace class names. '
@@ -60,12 +68,22 @@ def _class_seed(dictionaries, existing):
                 'Existing annotations were left in place. A session opened on a sub-folder '
                 'still works with its local dictionary and does not check the parent mapping. '
                 'Reconcile the dictionaries manually before saving from the dataset root.'
-                % (dictionaries[key], dictionaries[seed_key], index))
+                % (dictionaries[key], dictionaries[seed_key], index) + SAVE_REFUSAL_HINT)
     return seed.copy()
 
 
-def _check_orphan_annotations(annotation_paths, missing_dictionaries):
-    for path in annotation_paths:
+def _check_orphan_annotations(target_file, annotation_paths, missing_dictionaries):
+    if not missing_dictionaries:
+        return
+    if isinstance(annotation_paths, Mapping):
+        by_dictionary = annotation_paths
+        annotation_paths = chain.from_iterable(by_dictionary.get(key, ())
+                                               for key in missing_dictionaries)
+    seen = set()
+    for path in chain((target_file,), annotation_paths):
+        if path in seen:
+            continue
+        seen.add(path)
         key = _path_key(_classes_path(path))
         if key not in missing_dictionaries or _path_key(path) == key:
             continue
@@ -76,7 +94,7 @@ def _check_orphan_annotations(annotation_paths, missing_dictionaries):
         if stat.S_ISREG(mode):
             raise YoloSaveError(
                 'Cannot seed "%s": existing YOLO annotation "%s" has no class dictionary.'
-                % (missing_dictionaries[key], path))
+                % (missing_dictionaries[key], path) + SAVE_REFUSAL_HINT)
 
 
 def _publish_outputs(outputs):
@@ -89,7 +107,16 @@ def _publish_outputs(outputs):
                                              delete=False) as temporary:
                 staged[destination] = temporary.name
                 temporary.write(data)
+        if os.name != 'nt':
+            umask = os.umask(0)
+            os.umask(umask)
         for destination, _ in outputs:
+            if os.name != 'nt':
+                try:
+                    mode = stat.S_IMODE(os.stat(destination).st_mode)
+                except FileNotFoundError:
+                    mode = 0o666 & ~umask
+                os.chmod(staged[destination], mode)
             os.replace(staged[destination], destination)
             del staged[destination]
     except BaseException as error:
@@ -143,7 +170,10 @@ class YOLOWriter:
 
     def save(self, class_list=None, target_file=None, *, dataset_classes_paths=(),
              root_classes_path=None, orphan_annotation_paths=()):
-        """Publish an annotation with its adjacent dictionary and optional root allocator."""
+        """Publish an annotation with its adjacent dictionary and optional root allocator.
+
+        Orphan candidates can be a flat iterable or grouped by normalized dictionary path.
+        """
         if target_file is None:
             target_file = self.filename + TXT_EXT
         local_classes_path = _classes_path(target_file)
@@ -167,9 +197,6 @@ class YOLOWriter:
                 existing[key] = entries
 
         classes = _class_seed(dictionaries, existing)
-        missing = {key: path for key, path in publish_paths.items() if key not in existing}
-        _check_orphan_annotations(chain((target_file,), orphan_annotation_paths), missing)
-
         seen = set(classes)
         history = () if class_list is None else class_list
         for name in chain(history, (box['name'] for box in self.box_list)):
@@ -177,8 +204,16 @@ class YOLOWriter:
                 classes.append(name)
                 seen.add(name)
 
+        if not classes and not self.box_list:
+            _publish_outputs([(target_file, b'')])
+            return
+
+        missing = {key: path for key, path in publish_paths.items() if key not in existing}
+        _check_orphan_annotations(target_file, orphan_annotation_paths, missing)
+
         invalid_classes = ('Cannot save YOLO: the proposed class list for "%s" does not '
-                           'round-trip through the YOLO reader.' % local_classes_path)
+                           'round-trip through the YOLO reader.' % local_classes_path
+                           + SAVE_REFUSAL_HINT)
         try:
             class_bytes = ''.join(name + '\n' for name in classes).encode(ENCODE_METHOD)
         except UnicodeEncodeError as error:
@@ -219,11 +254,20 @@ class YoloReader:
         else:
             self.class_list_path = class_list_path
 
-        # print (file_path, self.class_list_path)
+        self.img_size = [image.height(), image.width(), 1 if image.isGrayscale() else 3]
+        self.verified = False
+        # Count malformed lines so the caller can report a partial read.
+        self.skipped_lines = 0
 
-        # Without classes.txt the numeric class indices cannot be mapped to
-        # names — fail with a clear error instead of an unhandled crash.
         if not os.path.isfile(self.class_list_path):
+            try:
+                with open(self.file_path, 'r', encoding=ENCODE_METHOD) as bnd_box_file:
+                    if not any(line.strip() for line in bnd_box_file):
+                        self.classes = []
+                        return
+            except (OSError, UnicodeDecodeError):
+                pass
+            # Numeric class indices still need a dictionary.
             raise YoloParseError(
                 'classes.txt not found at "%s" — required to map YOLO class '
                 'indices to label names.' % self.class_list_path)
@@ -232,17 +276,6 @@ class YoloReader:
         with open(self.class_list_path, 'r', encoding='utf-8-sig') as classes_file:
             self.classes = parse_yolo_classes(classes_file.read())
 
-        # print (self.classes)
-
-        img_size = [image.height(), image.width(),
-                    1 if image.isGrayscale() else 3]
-
-        self.img_size = img_size
-
-        self.verified = False
-        # Count of malformed annotation lines skipped by parse_yolo_format,
-        # so the caller can tell the user the file was only partially read.
-        self.skipped_lines = 0
         self.parse_yolo_format()
 
     def get_shapes(self):

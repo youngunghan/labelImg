@@ -100,7 +100,7 @@ settings.save()
 키는 `model/backend` / `model/path` / `model/confThreshold`(`libs/constants.py:24-26`)다. 이후 앱을
 실행하면 `AssistController`가 시작할 때 이 설정을 읽어 백엔드를 구성한다
 (`AssistController.__init__`, `libs/assist/controller.py:90-303`). 신뢰도 임계값은 메뉴의 슬라이더로도
-바로 조절되고, 앱 종료 시 그 값이 같은 설정에 다시 저장된다(`labelImg.py:1589`).
+바로 조절되고, 앱 종료 시 그 값이 같은 설정에 다시 저장된다(`labelImg.py:1655`).
 
 ### 지원하는 모델 출력 형식
 
@@ -147,7 +147,7 @@ settings.save()
 
 ## 사용 흐름
 
-1. **AI 메뉴**(`&AI`, `labelImg.py:568, 594`)에서 **Confidence Threshold** 슬라이더로 원하는 신뢰도
+1. **AI 메뉴**(`&AI`, `labelImg.py:593, 619`)에서 **Confidence Threshold** 슬라이더로 원하는 신뢰도
    임계값을 미리 맞춰도 되고, 나중에 결과를 보면서 조절해도 된다(0~100%, 기본 50%).
 2. **`Ctrl+I`** (`Auto-label Image`) — 현재 이미지에 모델을 돌려 박스를 **제안**으로 올린다
    (`SHORTCUT_AUTO_LABEL`, `libs/assist/controller.py:64`). 이미지가 열려 있고 백엔드가 사용 가능할 때만
@@ -177,7 +177,7 @@ settings.save()
 ```python
 shapes = [format_shape(shape) for shape in self.canvas.shapes if not shape.provisional]
 ```
-(`labelImg.py:1188`)
+(`labelImg.py:1243`)
 
 그래서 저장 직전에 `Ctrl+I`로 제안만 띄워 놓고 파일을 닫아도, 받아들이지 않은 박스는 디스크에 한 번도
 쓰이지 않는다. `Ctrl+Return`으로 승격해야 비로소 다른 박스들과 똑같이 저장 대상이 된다. 이 규칙은

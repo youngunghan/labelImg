@@ -53,7 +53,7 @@ plus capability flags):
   pure display filter).
 - **`libs/shape.py`** gained `provisional` / `confidence` / `shape_type`. A
   model's guess is drawn dashed and translucent and is **never written to disk** — one
-  filter at the single save choke point (`save_labels`, `labelImg.py:1188`) drops every
+  filter at the single save choke point (`save_labels`, `labelImg.py:1243`) drops every
   provisional shape, so accepting one is exactly "clear the flag" and every existing
   VOC/YOLO/CreateML/COCO writer stays byte-for-byte the same for real annotations.
 - **No model weights ship with this fork.** Ultralytics YOLOv5/v8 weights are
@@ -154,8 +154,11 @@ Single Class Mode moved from `Ctrl+Shift+S` — which upstream double-bound to
 
 - VOC·YOLO·CreateML은 이미지 루트 기준 상대 경로를 저장 폴더에서 보존한다. Save As는 지정한 경로를 사용하며, COCO는 계속 데이터셋 JSON으로 저장한다. 저장이 실패하거나 취소되면 편집을 유지하고, 저장에 동의했던 화면 전환이나 창 닫기를 중단한다. 닫기 요청이 거부돼도 창 설정은 기록한다.
 - YOLO는 라벨 TXT 옆의 사전을 읽고, 루트에서 연 데이터셋은 저장 루트 사전에서 ID를 함께 할당한다. 매 저장 시 호환 접두사를 확인해 새 이름만 추가하고, 사전 교체를 TXT보다 먼저 수행한다. 같은 클래스 목록의 사전은 원래 바이트를 보존한다. 호환되지 않는 사전은 수동 조정이 필요하며 하위 폴더를 직접 열어 그 사전으로 작업할 수 있다. 저장 트리당 YOLO 쓰기 세션 하나를 전제로 한다.
-- 루트 `classes.txt`가 없을 때, 하위 폴더에 `notes.png`가 있으면 루트의 무관한 문서 `R/notes.txt`도 사전 없는 기존 YOLO 어노테이션으로 간주한다(`S = R` 예시). 앱은 고아 어노테이션 오류를 표시하고 저장을 거부한다. 어노테이션과 클래스 사전은 쓰지 않는다.
-- 자동 로드는 기본 위치를 먼저 검사한다. 별도 플랫 위치의 VOC는 일치하는 절대 경로 또는 경로가 없을 때 유일한 스캔 stem으로 식별한다. YOLO·CreateML도 유일한 스캔 stem이 필요하다. 재스캔하면 유일성이 달라질 수 있다. 일반 저장 후에도 기존 플랫 파일이 남아 해당 경로 또는 glob을 사용하는 학습 파이프라인에 보인다. 분류 시 선택된 경로 일치 VOC는 옮길 수 있고, 남은 플랫 파일은 경로를 표시한다. 플랫 위치와 기본 위치가 같은 최상위 파일은 일반 기본 사이드카 규칙을 따른다.
+- 루트 `classes.txt`를 새로 만들 때, 하위 폴더에 `notes.png`가 있으면 루트의 무관한 문서 `R/notes.txt`도 사전 없는 기존 YOLO 어노테이션으로 간주한다(`S = R` 예시). 앱은 고아 어노테이션 오류를 표시하고 저장을 거부한다. 어노테이션과 클래스 사전은 쓰지 않는다.
+- 자동 로드는 기본 위치를 먼저 검사한다. 별도 플랫 위치의 VOC는 일치하는 절대 경로 또는 경로가 없을 때 유일한 스캔 stem으로 식별한다. YOLO·CreateML도 유일한 스캔 stem이 필요하다. 재스캔하면 유일성이 달라질 수 있다. 일반 저장 후에도 기존 플랫 파일이 남아 해당 경로 또는 glob을 사용하는 학습 파이프라인에 보인다. 분류 시 선택된 경로 일치 VOC는 옮길 수 있고, 남은 플랫 파일은 경로를 표시한다. 플랫 위치와 기본 위치가 같은 최상위 파일은 일반 기본 사이드카 규칙을 따른다. `classes.txt`는 사전 전용이며, `classes.png`를 열거나 분류할 때도 라벨로 사용하지 않는다.
+- 플랫 VOC를 작성한 뒤 데이터셋을 이동하거나 복사해 저장된 절대 경로가 달라지면 해당 XML은 자동 로드에서 제외된다. 다른 라벨이 없으면 빈 캔버스를 열고 상태바에 `Flat label <path> not loaded: …`로 사유를 표시한다.
+- 클래스와 박스가 모두 없는 YOLO 저장은 사전 없이 빈 TXT를 쓴다. YOLO를 저장할 때 교체 대상이 심볼릭 링크라면 `os.replace`는 링크 자체를 일반 파일로 바꾼다. Windows에서는 더 깊은 미러링 경로가 `MAX_PATH` 한도를 넘기 쉽다. 경로 길이로 저장이 실패하면 오류를 표시하고 편집을 유지한다.
+- 기존 동작으로 파일 목록의 더블 클릭은 현재 편집의 저장 여부를 묻지 않고 선택한 이미지를 연다.
 
 ## Defects caught by cross-engine review before merge
 
@@ -201,7 +204,7 @@ Effort: **S** small / **M** medium / **L** large.
 
 1. ~~**[M] YOLO reader crash-safety**~~ — **done (2026-07-07)**: missing `classes.txt`
    raises `YoloParseError` → error dialog; malformed lines are skipped and counted
-   (`libs/yolo_io.py:226-295`, `labelImg.py:2337-2358`), with regression tests.
+   (`libs/yolo_io.py:262-328`, `labelImg.py:2408-2429`), with regression tests.
 2. ~~**[S] Consistent text encodings**~~ — **done (2026-07-08)**: all YOLO and
    CreateML I/O call sites now read/write UTF-8; non-ASCII labels round-trip
    (regression-tested with Korean labels).
