@@ -48,6 +48,10 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_CONF_THRESHOLD = 0.5
 
+# Batch uncertainty only drops the backend's score < 0.1 noise tail.
+# It is still 1 - mean over kept boxes, or 1.0 if nothing is kept ("nothing found").
+UNCERTAINTY_MIN_SCORE = 0.1
+
 # Checked against every shortcut the app actually binds at runtime (dump of
 # QAction.shortcut() over MainWindow.findChildren(QAction)), not against a
 # guess: this fork has already shipped one bug caused by a double-bound key
@@ -219,9 +223,9 @@ class AssistController(QObject):
         self._actions = []
 
         # -- active-learning triage (Phase 4) -------------------------------
-        # image_path -> uncertainty (0..1, least_confidence of that image's
-        # detections). Populated by a batch scan (score_folder), consumed by
-        # sort_by_uncertainty; belongs to the CURRENTLY SCANNED folder, so a
+        # image_path -> uncertainty (0..1, least_confidence of detections at
+        # or above the batch score floor). Populated by score_folder and used by
+        # sort_by_uncertainty. It belongs to the CURRENTLY SCANNED folder, so a
         # fresh directory scan clears it (on_directory_scanned) but a
         # same-directory refresh after a classify/delete/undo move does not
         # (see import_dir_images' reset_active_learning parameter) -- that
@@ -261,16 +265,9 @@ class AssistController(QObject):
         # detectable -- see on_prediction_ready/on_prediction_failed.
         self._batch_generation = 0
 
-        # Bumped every time set_backend() actually swaps the model -- the
-        # INTERACTIVE-flow counterpart to _batch_generation above. Tags every
-        # interactive dispatch (_dispatch_request) so a request submitted
-        # under the OLD backend that resolves only after a swap is dropped
-        # instead of being injected as if it were the NEW backend's output:
-        # unlike a stale-image drop (_is_current), the image can easily still
-        # be the current one (the user did not navigate, they just reopened
-        # Model Settings), so path/image identity alone cannot tell an old
-        # backend's answer apart from the new one's -- only order can. See
-        # on_prediction_ready/on_prediction_failed and set_backend.
+        # Bumped for each interactive request and backend swap. Each dispatch
+        # carries its generation so a superseded result or failure is dropped
+        # even if it still targets the current image.
         self._interactive_generation = 0
 
         # FIFO of (kind, generation) tags, one appended per predict_async
@@ -741,6 +738,7 @@ class AssistController(QObject):
         # Re-running replaces the previous round rather than stacking a second
         # set of boxes on top of it.
         self.clear_suggestions()
+        self._interactive_generation += 1
 
         # UI thread: the QImage is converted to plain data here, so the worker
         # thread never touches a Qt object the UI may repaint or free under it.
@@ -750,11 +748,8 @@ class AssistController(QObject):
             return False
 
         self.app.status('Running the model on %s...' % file_path)
-        # Tagged with the CURRENT interactive generation, exactly like
-        # _batch_step tags a batch dispatch with self._batch_generation --
-        # see _interactive_generation's own comment in __init__ and
-        # set_backend for why this is what lets a late result from a
-        # since-superseded backend be dropped.
+        # Tag this dispatch with its new generation so it supersedes any
+        # outstanding interactive request, including one for the same image.
         return self._dispatch_request('interactive', file_path, image,
                                       self._interactive_generation)
 
@@ -786,13 +781,9 @@ class AssistController(QObject):
         on_prediction_ready/on_prediction_failed to pop, however this call
         resolves.
 
-        ``generation`` (batch dispatches only -- _batch_step passes
-        ``self._batch_generation``; interactive dispatches leave it ``None``)
-        is the BATCH-vs-BATCH half of the fix: kind alone tells an
-        interactive result apart from a batch one, but not one batch RUN's
-        result apart from a DIFFERENT batch run's, once the first run was
-        cancelled and a second one started before its stale result arrived
-        -- see on_prediction_ready/on_prediction_failed.
+        ``generation`` identifies the batch run or interactive request within
+        its flow. The result handlers compare it with the current generation
+        to drop outstanding results from a superseded run or request.
         """
         self._pending_requests.append((kind, generation))
         return self.service.predict_async(path, image)
@@ -824,28 +815,24 @@ class AssistController(QObject):
         kind, generation = self._pop_request_kind()
         if kind == 'batch':
             if self._batch_active and generation == self._batch_generation:
-                self._advance_batch(image_path, least_confidence(detections))
+                self._advance_batch(image_path, least_confidence(
+                    [d for d in detections if d.score >= UNCERTAINTY_MIN_SCORE]))
             else:
                 logger.info('Dropping late batch result for %r (batch already '
                             'finished/was cancelled, or superseded by a newer '
                             'run)', image_path)
             return
         if generation is not None and generation != self._interactive_generation:
-            # The backend was swapped (set_backend) while this request was
-            # still outstanding -- see _interactive_generation's comment in
-            # __init__. Dropped even if `image_path` is still the CURRENT
-            # image: _is_current alone cannot tell an old backend's answer
-            # apart from the new one's when the user did not navigate away,
-            # they just changed the model. `generation is None` (the
-            # empty-queue fallback in _pop_request_kind -- real dispatches
-            # always tag an int) means "unknown", not "stale": judged by
-            # _is_current alone instead, same as before this guard existed.
+            # A newer request or backend swap superseded this request.
+            # The empty-queue fallback (generation=None) uses _is_current alone.
             logger.info('Dropping interactive result from a superseded '
-                        'backend generation for %r (backend was swapped '
-                        'while this request was outstanding)', image_path)
+                        'generation for %r', image_path)
             return
         if not self._is_current(image_path):
             return
+
+        for shape in self.provisional_shapes():
+            self._remove_shape(shape, mark_dirty=False)
 
         self._detections = list(detections)
         self._shapes = {}
@@ -874,8 +861,7 @@ class AssistController(QObject):
             # See the identical check (and the `generation is None` carve-out
             # for the empty-queue fallback) in on_prediction_ready.
             logger.info('Dropping interactive failure from a superseded '
-                        'backend generation for %r (backend was swapped '
-                        'while this request was outstanding)', image_path)
+                        'generation for %r', image_path)
             return
         if not self._is_current(image_path):
             return
