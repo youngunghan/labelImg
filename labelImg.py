@@ -106,7 +106,7 @@ def _is_annotation_sidecar(path):
 
 
 def read_legacy_voc_path(xml_path):
-    """Return (valid, path), with (True, None) for a missing <path>."""
+    """Return (valid, path), retaining non-absolute paths for diagnostics."""
     parser = etree.XMLParser(resolve_entities=False, load_dtd=False, no_network=True)
     try:
         root = etree.parse(xml_path, parser).getroot()
@@ -120,7 +120,7 @@ def read_legacy_voc_path(xml_path):
     if len(paths) != 1 or len(paths[0]):
         return False, None
     path = paths[0].text
-    return (True, path) if path and os.path.isabs(path) else (False, None)
+    return bool(path and os.path.isabs(path)), path
 
 
 def resolve_annotation_sidecar(image_path, scanned_images, image_root, save_dir, *,
@@ -154,7 +154,11 @@ def resolve_annotation_sidecar(image_path, scanned_images, image_root, save_dir,
         if format_ == LabelFileFormat.PASCAL_VOC:
             valid, path = read_legacy_voc_path(candidate)
             if not valid:
-                reason = 'it has invalid VOC image provenance'
+                if path:
+                    reason = ('its recorded image path (%s) is not a path on this system '
+                              '(written on another computer or OS?)') % path
+                else:
+                    reason = 'it has invalid VOC image provenance'
             elif path is not None:
                 if MainWindow.is_same_path(path, image_path):
                     return 'legacy', format_

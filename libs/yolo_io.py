@@ -49,7 +49,7 @@ def _read_classes(path):
     if not any(entry.strip() for entry in entries):
         raise YoloSaveError(
             'Cannot save YOLO: "%s" has no non-whitespace class names. '
-            'Existing class indices may be in use.' % path)
+            'Existing class indices may be in use.' % path + SAVE_REFUSAL_HINT)
     return entries
 
 
@@ -91,10 +91,20 @@ def _check_orphan_annotations(target_file, annotation_paths, missing_dictionarie
             mode = os.stat(path).st_mode
         except FileNotFoundError:
             continue
-        if stat.S_ISREG(mode):
-            raise YoloSaveError(
-                'Cannot seed "%s": existing YOLO annotation "%s" has no class dictionary.'
-                % (missing_dictionaries[key], path) + SAVE_REFUSAL_HINT)
+        except OSError:
+            pass
+        else:
+            if not stat.S_ISREG(mode):
+                continue
+            try:
+                with open(path, 'r', encoding=ENCODE_METHOD) as annotation:
+                    if not any(line.strip() for line in annotation):
+                        continue
+            except (OSError, UnicodeDecodeError):
+                pass
+        raise YoloSaveError(
+            'Cannot seed "%s": existing YOLO annotation "%s" has no class dictionary.'
+            % (missing_dictionaries[key], path) + SAVE_REFUSAL_HINT)
 
 
 def _publish_outputs(outputs):
@@ -116,7 +126,10 @@ def _publish_outputs(outputs):
                     mode = stat.S_IMODE(os.stat(destination).st_mode)
                 except FileNotFoundError:
                     mode = 0o666 & ~umask
-                os.chmod(staged[destination], mode)
+                try:
+                    os.chmod(staged[destination], mode)
+                except OSError:
+                    pass
             os.replace(staged[destination], destination)
             del staged[destination]
     except BaseException as error:
@@ -185,7 +198,7 @@ class YOLOWriter:
         if target_key in publish_paths:
             raise YoloSaveError(
                 'Cannot save YOLO annotation "%s": that path is reserved for classes.txt.'
-                % target_file)
+                % target_file + SAVE_REFUSAL_HINT)
 
         dictionaries = publish_paths.copy()
         for path in dataset_classes_paths:

@@ -15,7 +15,7 @@
    del %USERPROFILE%\.labelImgSettings.pkl   # Windows
    ```
 
-`make clean`도 이 파일을 지운다. 내부적으로 `Reset All`은 `Settings.reset()`(파일 삭제 + 메모리 초기화) 후 창을 닫고 `QProcess.startDetached`로 앱을 재시작한다(`labelImg.py:2260-2264`). 단, 재시작은 `os.path.abspath(__file__)`(파이썬 스크립트 경로)를 직접 실행하는 방식이라 Windows나 빌드된 exe에서는 자동 재시작이 안 될 수 있다 — 그 경우 창이 닫힌 뒤 수동으로 다시 실행하면 된다(설정 초기화 자체는 완료된 상태).
+`make clean`도 이 파일을 지운다. 내부적으로 `Reset All`은 `Settings.reset()`(파일 삭제 + 메모리 초기화) 후 창을 닫고 `QProcess.startDetached`로 앱을 재시작한다(`labelImg.py:2264-2268`). 단, 재시작은 `os.path.abspath(__file__)`(파이썬 스크립트 경로)를 직접 실행하는 방식이라 Windows나 빌드된 exe에서는 자동 재시작이 안 될 수 있다 — 그 경우 창이 닫힌 뒤 수동으로 다시 실행하면 된다(설정 초기화 자체는 완료된 상태).
 
 > 설정 로더(`Settings.load`)는 손상된 pkl을 무시하고 빈 설정으로 동작한다(GUI에는 에러가 뜨지 않고, 콘솔 실행 시에만 `Loading setting failed`가 출력된다 — `libs/settings.py:37`). "왜 설정이 안 먹지" 싶으면 파일 삭제가 가장 확실하다.
 
@@ -23,7 +23,7 @@
 
 ### 클래스 목록이 안 뜨거나 이상하다
 
-클래스 목록은 설정 pkl이 아니라 `predefined_classes.txt`에서 읽는다(소스 실행: `data/predefined_classes.txt`, exe 실행: exe 옆 `predefined_classes.txt` — `get_persistent_classes_file`, `labelImg.py:2341`). pkl을 지우거나 `Reset All`을 해도 클래스는 바뀌지 않는다. 메뉴 `File → Edit Default Classes`(Ctrl+Shift+E)로 수정하거나 해당 txt 파일을 직접 편집하라(한 줄에 한 클래스).
+클래스 목록은 설정 pkl이 아니라 `predefined_classes.txt`에서 읽는다(소스 실행: `data/predefined_classes.txt`, exe 실행: exe 옆 `predefined_classes.txt` — `get_persistent_classes_file`, `labelImg.py:2345`). pkl을 지우거나 `Reset All`을 해도 클래스는 바뀌지 않는다. 메뉴 `File → Edit Default Classes`(Ctrl+Shift+E)로 수정하거나 해당 txt 파일을 직접 편집하라(한 줄에 한 클래스).
 
 ### 아이콘/문자열이 안 보이거나 import 에러
 
@@ -35,7 +35,7 @@ PyQt5는 `pyrcc5`, 구버전 PyQt4는 `pyrcc4`다. 섞으면 안 된다. → [in
 
 ### YOLO 라벨 인덱스가 어긋난다
 
-기존 라벨을 만든 `classes.txt`가 그 라벨 TXT 옆에 있는지 확인하라. 이 버전은 기존 ID 순서를 유지하고 새 이름만 추가한다. 루트 세션에서 사전 간 순서 충돌이 발견되면 오류에 표시된 사전 경로와 첫 불일치 ID를 기준으로 수동 조정한다. 하위 폴더는 그 인접 사전으로 따로 열 수 있다. 빈 사전이나 사전 없는 기존 TXT도 안전하게 저장을 거부한다. [YOLO 사전과 거부 조건](../reference/formats.md#2-yolo-txt--classestxt)
+기존 라벨을 만든 `classes.txt`가 그 라벨 TXT 옆에 있는지 확인하라. 이 버전은 기존 ID 순서를 유지하고 새 이름만 추가한다. 루트 세션에서 사전 간 순서 충돌이 발견되면 오류에 표시된 사전 경로와 첫 불일치 ID를 기준으로 수동 조정한다. 하위 폴더는 그 인접 사전으로 따로 열 수 있다. 빈 사전은 저장을 거부한다. 사전 없는 기존 TXT는 공백 이외의 내용이 있거나 읽기 또는 UTF-8 디코딩에 실패하면 저장을 거부한다. [YOLO 사전과 거부 조건](../reference/formats.md#2-yolo-txt--classestxt)
 
 ### difficult/verify가 사라진다
 
@@ -49,7 +49,7 @@ PyQt5는 `pyrcc5`, 구버전 PyQt4는 `pyrcc4`다. 섞으면 안 된다. → [in
 
 ### Open으로 단일 파일을 열었더니 File List가 사라짐
 
-`load_file`은 열려는 파일이 현재 이미지 목록(`m_img_list`)에 없으면 File List를 비운다(`labelImg.py:1472-1474`). 폴더 단위로 작업하려면 `Open Dir`을 쓰라.
+`load_file`은 열려는 파일이 현재 이미지 목록(`m_img_list`)에 없으면 File List를 비운다(`labelImg.py:1476-1478`). 폴더 단위로 작업하려면 `Open Dir`을 쓰라.
 
 ### 한글(비ASCII) 클래스명이 깨진다
 

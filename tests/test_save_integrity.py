@@ -17,7 +17,7 @@ from labelImg import get_main_app
 from libs.constants import FORMAT_YOLO
 from libs.labelFile import LabelFile
 from libs.shape import Shape
-from libs.yolo_io import YoloParseError, YoloReader
+from libs.yolo_io import SAVE_REFUSAL_HINT, YoloParseError, YoloReader
 
 
 ROW = b'0.500000 0.500000 0.500000 0.500000\n'
@@ -218,7 +218,8 @@ def test_yolo_classes_stem_is_reserved(yolo_session):
 
     s.window.save_file()
 
-    _assert_save_error(s, 'Cannot save YOLO annotation "%s": that path is reserved for classes.txt.' % s.target)
+    _assert_save_error(s, 'Cannot save YOLO annotation "%s": that path is reserved for classes.txt.'
+                          % s.target + SAVE_REFUSAL_HINT)
     assert s.dictionary.read_bytes() == b'old\n'
 
 
@@ -234,7 +235,7 @@ def test_yolo_refuses_unsafe_existing_class_files(yolo_session, unsafe):
     s.window.save_file()
 
     _assert_save_error(s, 'Cannot save YOLO: "%s" has no non-whitespace class names. '
-                          'Existing class indices may be in use.' % s.dictionary)
+                          'Existing class indices may be in use.' % s.dictionary + SAVE_REFUSAL_HINT)
     assert s.dictionary.read_bytes() == unsafe
     assert s.sibling.read_bytes() == OLD_ANNOTATION
     assert not s.target.exists()
@@ -1680,3 +1681,108 @@ def test_docs_disclose_save_and_flat_voc_residuals():
                                               'MAX_PATH', '편집을 유지'))
     assert all(term in notes for term in ('이동하거나 복사', '빈 캔버스', 'Flat label',
                                          '더블 클릭', '저장 여부를 묻지'))
+
+
+@pytest.mark.parametrize('folder', ['', 'train'], ids=['root', 'subfolder'])
+def test_yolo_negative_then_positive_save_seeds_dictionary(dataset, open_hidden_session, folder):
+    """[must-fail-on-base] A saved negative image does not block the first positive save."""
+    root, _ = dataset
+    negative, positive = _make_images(root, Path(folder) / 'negative.png', Path(folder) / 'positive.png')
+    s = open_hidden_session(root, root, format_=FORMAT_YOLO)
+    _select(s.window, negative)
+    _edit(s, [])
+
+    assert s.window.save_file() is True
+    negative_txt = negative.with_suffix('.txt')
+    original = negative_txt.read_bytes()
+    assert original == b''
+    assert list(root.rglob('*.txt')) == [negative_txt]
+
+    _select(s.window, positive)
+    _edit(s, [], 'bus')
+
+    assert s.window.save_file() is True, s.errors
+    assert not s.errors
+    assert (root / 'classes.txt').read_bytes() == b'bus\n'
+    assert (positive.parent / 'classes.txt').read_bytes() == b'bus\n'
+    _assert_saved_yolo(s, positive.with_suffix('.txt'), ['bus'], [0], ['bus'])
+    assert negative_txt.read_bytes() == original
+    _select(s.window, negative)
+    assert _canvas_labels(s.window) == [] and not s.errors
+
+
+@pytest.mark.parametrize('folder', ['', 'train'], ids=['root', 'subfolder'])
+def test_yolo_whitespace_annotation_allows_dictionary_seed(dataset, open_hidden_session, folder):
+    """[must-fail-on-base] Legacy whitespace-only annotations hold no class IDs."""
+    root, _ = dataset
+    background, positive = _make_images(root, Path(folder) / 'background.png', Path(folder) / 'positive.png')
+    background_txt = background.with_suffix('.txt')
+    original = b'\n \t\r\n'
+    background_txt.write_bytes(original)
+    s = open_hidden_session(root, root, format_=FORMAT_YOLO)
+    _select(s.window, positive)
+    _edit(s, [], 'bus')
+
+    assert s.window.save_file() is True, s.errors
+    assert not s.errors
+    assert (root / 'classes.txt').read_bytes() == b'bus\n'
+    assert (positive.parent / 'classes.txt').read_bytes() == b'bus\n'
+    _assert_saved_yolo(s, positive.with_suffix('.txt'), ['bus'], [0], ['bus'])
+    assert background_txt.read_bytes() == original
+    _select(s.window, background)
+    assert _canvas_labels(s.window) == [] and not s.errors
+
+
+@pytest.mark.parametrize('folder', ['', 'train'], ids=['root', 'subfolder'])
+@pytest.mark.parametrize('original', [OLD_ANNOTATION, b'\xff'], ids=['nonempty', 'undecodable'])
+def test_yolo_orphan_annotation_still_blocks_dictionary_seed(dataset, open_hidden_session, folder, original):
+    """[regression-guard] An orphan with class IDs or invalid UTF-8 still refuses a save."""
+    root, _ = dataset
+    positive, sibling = _make_images(root, Path(folder) / 'positive.png', Path(folder) / 'sibling.png')
+    s = open_hidden_session(root, root, format_=FORMAT_YOLO)
+    s.target = positive.with_suffix('.txt')
+    _select(s.window, positive)
+    orphan = sibling.with_suffix('.txt')
+    orphan.write_bytes(original)
+    _edit(s, [], 'bus')
+
+    assert s.window.save_file() is False
+    _assert_save_error(s, 'Cannot seed "%s": existing YOLO annotation "%s" has no class dictionary.'
+                          % (orphan.parent / 'classes.txt', orphan) + SAVE_REFUSAL_HINT)
+    assert list(root.rglob('*.txt')) == [orphan]
+    assert orphan.read_bytes() == original
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='requires POSIX mode preservation')
+def test_yolo_save_succeeds_when_chmod_fails(yolo_session, monkeypatch):
+    """[must-fail-on-base] A filesystem that rejects chmod still receives the annotation."""
+    s = yolo_session
+    _edit(s, [], 'bus')
+
+    def reject_chmod(*args):
+        raise OSError('injected chmod failure')
+
+    with monkeypatch.context() as chmod_patch:
+        chmod_patch.setattr(os, 'chmod', reject_chmod)
+        result = s.window.save_file()
+
+    assert result is True, s.errors
+    assert not s.errors
+    assert s.dictionary.read_bytes() == b'bus\n'
+    _assert_saved_yolo(s, s.target, ['bus'], [0], ['bus'])
+
+
+def test_skipped_flat_voc_status_reports_nonabsolute_path(dataset, open_hidden_session):
+    """[must-fail-on-base] A non-absolute VOC path is reported with its recorded value."""
+    root, output = dataset
+    [image] = _make_images(root, 'train/0001.png')
+    flat = output / '0001.xml'
+    recorded = 'other-machine/0001.png'
+    _legacy_file(flat, image, provenance=recorded)
+    s = open_hidden_session(root, output)
+    _select(s.window, image)
+
+    assert _canvas_labels(s.window) == [] and not s.errors
+    assert s.window.statusBar().currentMessage() == (
+        'Flat label %s not loaded: its recorded image path (%s) is not a path on this system '
+        '(written on another computer or OS?)' % (flat, recorded))
