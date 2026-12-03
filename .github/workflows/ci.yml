@@ -34,17 +34,16 @@ jobs:
             libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 \
             libxcb-render-util0 libxcb-shape0 libxcb-xinerama0
       - name: Install dependencies
-        run: pip install pyqt5 lxml
+        run: pip install pyqt5 lxml pytest
       - name: Build Qt resources
         run: pyrcc5 -o libs/resources.py resources.qrc
       - name: Run tests
         env:
           QT_QPA_PLATFORM: offscreen
-        run: python -m unittest discover tests -v
+        run: python -m pytest tests -v
 
-  # The core matrix above installs pyqt5+lxml ONLY: that is the base install, and
-  # it is what proves the suite (and the app) still runs with no numpy and no
-  # onnxruntime. This job is the other half of that claim -- with the [ai] extra
+  # The core matrix above installs the base runtime (pyqt5+lxml) plus pytest only;
+  # it still has no numpy or onnxruntime. This job is the other half of that claim -- with the [ai] extra
   # installed, the tests that are skipped up there (the ONNX-dependent ones in
   # tests/test_yolo_onnx.py) actually execute. Neither job is redundant: one
   # guards the degradation path, the other guards the model path.
@@ -66,13 +65,13 @@ jobs:
       # (rather than `pip install .[ai]`) so the tests still run against the repo
       # tree, exactly like the core matrix. Quoted: `>` is a shell redirect.
       - name: Install dependencies (base + [ai] extra)
-        run: pip install pyqt5 lxml 'onnxruntime>=1.15' numpy
+        run: pip install pyqt5 lxml 'onnxruntime>=1.15' numpy pytest
       - name: Build Qt resources
         run: pyrcc5 -o libs/resources.py resources.qrc
       - name: Run tests
         env:
           QT_QPA_PLATFORM: offscreen
-        run: python -m unittest discover tests -v
+        run: python -m pytest tests -v
 
   lint:
     runs-on: ubuntu-latest

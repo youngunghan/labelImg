@@ -5,10 +5,10 @@ all: qt5 test
 test: testpy3
 
 testpy2:
-	python -m unittest discover tests
+	python -m pytest tests
 
 testpy3:
-	python3 -m unittest discover tests
+	python3 -m pytest tests
 
 qt4: qt4py2
 

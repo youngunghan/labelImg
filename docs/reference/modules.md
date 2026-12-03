@@ -143,7 +143,7 @@
 | 파일 | 내용 |
 |---|---|
 | `tools/label_to_csv.py` (216줄) | `txt2csv`(`:18`)/`xml2csv`(`:70`)/CLI(`:132`) — VOC/YOLO → AutoML CSV. → [../how-to/export-to-csv.md](../how-to/export-to-csv.md) |
-| `Makefile` | `qt5py3`(pyrcc5 컴파일)·`testpy3`(unittest)·`clean`·`pip_upload` |
+| `Makefile` | `qt5py3`(pyrcc5 컴파일)·`testpy3`(pytest)·`clean`·`pip_upload` |
 | `setup.py` | PyPI 패키징. `REQUIRES_PYTHON='>=3.7'`(포크에서 상향 — `libs.inference`/`libs.assist`가 `from __future__ import annotations`·dataclasses를 쓰므로 3.6 이하는 임포트 자체가 실패, `setup.py:12-17`). 필수 deps `pyqt5`,`lxml`(그대로); 선택 익스트라 `EXTRA_DEP={'ai': ['onnxruntime>=1.15', 'numpy']}` → 이 이름이 `pip install labelImg[ai]`로 매핑되는 것은 PyPI에 배포된 패키지 기준이며, 이 포크는 그 이름으로 배포되어 있지 **않으므로** 로컬 체크아웃에서 `pip install -e ".[ai]"`로 설치해야 한다(`setup.py:19-28`). 진입점 `labelImg.labelImg:main` |
 | `resources.qrc` | 아이콘 + `strings*.properties`(en/zh-TW/zh-CN/ja-JP) 매니페스트 |
 | `libs/__init__.py` | 버전 `1.8.6` |

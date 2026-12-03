@@ -85,7 +85,7 @@ labelImg[ai]`(A절)를 실행하면 이 저장소와 무관한 업스트림 패�
 | 타겟 | 동작 |
 |---|---|
 | `make qt5py3` (= `qt5`) | `pyrcc5`로 리소스 컴파일 |
-| `make testpy3` | `python3 -m unittest discover tests` |
+| `make testpy3` | `python3 -m pytest tests` |
 | `make all` | `qt5` + `test` |
 | `make clean` | `~/.labelImgSettings.pkl`, `*.pyc`, `dist`, `labelImg.egg-info`, `__pycache__`, `build` 삭제 |
 | `make qt4py2` / `qt4py3` | (구) PyQt4용 `pyrcc4` — 레거시 |
@@ -132,8 +132,9 @@ code 3). 이 포크는 순수 CPU 추론만 쓰고 학습/양자화/변환기-�
 ## E. 테스트
 
 ```shell
-python -m unittest discover tests      # 또는 make testpy3
+python -m pytest tests      # 또는 make testpy3
 ```
+pytest를 먼저 설치해야 한다(`pip install pytest`).
 
 테스트 범위: `test_io`(VOC/CreateML 라운드트립)·`test_settings`(설정 영속화)·`test_stringBundle`(i18n 폴백)·`test_utils`(색상/정렬)·`test_qt`(앱 부팅)·`test_classify`(포크 분류의 원자적 이동·실패 주입 롤백·undo — 실제 `MainWindow` 구동)·`test_yolo_reader`(YOLO 견고성: classes.txt 부재·불량 라인)·`test_create_ml_reader`(CreateML 리더: verified 매칭·utf-8). 총 30개(8개 파일).
 
