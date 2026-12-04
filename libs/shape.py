@@ -60,6 +60,7 @@ class Shape(object):
         # file until the user accepts them. Confidence is kept alongside so the
         # AI layer can re-filter what is on screen without re-running the model.
         self.provisional = False
+        self.coco_crowd = False
         self.confidence = None
         self.shape_type = shape_type or Shape.RECT
 
@@ -107,9 +108,7 @@ class Shape(object):
             pen = QPen(color)
             # Try using integer sizes for smoother drawing(?)
             pen.setWidth(max(1, int(round(2.0 / self.scale))))
-            if self.provisional:
-                # A suggestion must never be mistakable for a committed box: it
-                # is not in the label file and will not be saved unless accepted.
+            if self.provisional or self.coco_crowd:
                 pen.setStyle(Qt.DashLine)
             painter.setPen(pen)
 
@@ -124,7 +123,8 @@ class Shape(object):
 
             for i, p in enumerate(self.points):
                 line_path.lineTo(p)
-                self.draw_vertex(vertex_path, i)
+                if not self.coco_crowd:
+                    self.draw_vertex(vertex_path, i)
             if self.is_closed():
                 line_path.lineTo(self.points[0])
 
@@ -232,6 +232,7 @@ class Shape(object):
             shape.fill_color = self.fill_color
         shape.difficult = self.difficult
         shape.provisional = self.provisional
+        shape.coco_crowd = self.coco_crowd
         shape.confidence = self.confidence
         shape.shape_type = self.shape_type
         return shape

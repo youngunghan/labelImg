@@ -1,0 +1,885 @@
+import json
+import os
+from copy import deepcopy
+from types import SimpleNamespace
+
+import pytest
+from PyQt5.QtCore import QEvent, QPointF, Qt
+from PyQt5.QtGui import QImage, QKeyEvent, QMouseEvent, QPainter
+from PyQt5.QtWidgets import QFileDialog, QMessageBox
+
+import labelImg as labelimg
+from libs import coco_io
+from libs.coco_io import dataset_relative_name
+from libs.constants import FORMAT_COCO, FORMAT_CREATEML, FORMAT_PASCALVOC, FORMAT_YOLO
+from libs.inference.types import Detection
+from libs.labelFile import LabelFile, LabelFileFormat
+from libs.yolo_io import YoloReader
+from test_save_integrity import _make_images, _select, _voc_file, dataset, open_session, qt_app
+from test_sidecar_priority import _confirm, _dir_picker, _no_prompt, _open_picker
+
+
+BASE_PAIRS = [(10, 7), (90, 8), (11, 7), (12, 7), (13, 7), (14, 7), (101, 7)]
+SPATIAL_KEYS = {'segmentation', 'keypoints', 'num_keypoints', 'score'}
+
+
+def _write(path, value):
+    path.write_text(json.dumps(value, separators=(',', ':'), ensure_ascii=False), encoding='utf-8')
+
+
+def _read(path):
+    return json.loads(path.read_bytes())
+
+
+def _structural(value):
+    # A separate oracle for ordered arrays, unordered object keys, and JSON scalar types.
+    return json.dumps(value, sort_keys=True, ensure_ascii=False)
+
+
+def _pairs(data):
+    return [(row.get('id'), row.get('image_id')) for row in data['annotations']]
+
+
+def _bbox(window, shape):
+    x1, y1, x2, y2 = LabelFile.convert_points_to_bnd_box([(p.x(), p.y()) for p in shape.points])
+    return [x1, y1, x2 - x1, y2 - y1]
+
+
+def _fresh(annotation_id, image_id, category_id, bbox):
+    return dict(id=annotation_id, image_id=image_id, category_id=category_id,
+                bbox=bbox, area=bbox[2] * bbox[3], iscrowd=0)
+
+
+def _expected_patch(row, bbox):
+    patched = {key: value for key, value in row.items() if key not in SPATIAL_KEYS}
+    patched.update(bbox=bbox, area=bbox[2] * bbox[3], iscrowd=0)
+    return patched
+
+
+def _assert_output(case, path, expected, pairs, counts):
+    actual = _read(path)
+    assert _pairs(actual) == pairs
+    assert _structural(actual) == _structural(expected)
+    assert case.results[-1].records_written == counts
+
+
+@pytest.fixture
+def corpus(dataset, open_session, monkeypatch):
+    root, output = dataset
+
+    def make(*, names=('a.png', 'b.png'), change=None):
+        first, second = _make_images(root, *names)
+        target = output / 'annotations.json'
+        data = {
+            'info': {'description': '보존', 'schema': [1, True, 1.0]},
+            'images': [
+                {'id': 7, 'file_name': dataset_relative_name(first, target), 'width': 16, 'height': 16,
+                 'license': 3, 'coco_url': 'https://example.invalid/a', 'date_captured': '2020-01-02'},
+                {'id': 8, 'file_name': dataset_relative_name(second, target), 'width': 16, 'height': 16},
+            ],
+            'categories': [{'id': 1, 'name': 'person', 'aliases': ['사람'], 'custom': {'priority': 1}},
+                           {'id': 2, 'name': 'vehicle'}, {'id': 3, 'name': 42}],
+            'annotations': [
+                {'id': 10, 'image_id': 7, 'category_id': 1, 'bbox': [-0.25, 1.25, 8.5, 6.75],
+                 'segmentation': [[0, 2, 7, 2, 7, 8]], 'keypoints': [2, 4, 2], 'num_keypoints': 1,
+                 'area': 23.5, 'score': 0.9, 'attributes': {'reviewed': True, 'values': [1, 1.0]}},
+                {'id': 90, 'image_id': 8, 'category_id': 2, 'bbox': [3, 4, 6, 6], 'extra': 'image b'},
+                {'id': 11, 'image_id': 7, 'category_id': 1, 'bbox': [9, 9, 5, 5], 'iscrowd': 1,
+                 'segmentation': {'size': [16, 16], 'counts': [5, 10, 241]}, 'extra': 'locked'},
+                {'id': 12, 'image_id': 7, 'category_id': 1, 'segmentation': [[1, 1, 2, 2, 3, 3]], 'area': 2},
+                {'id': 13, 'image_id': 7, 'category_id': 4, 'bbox': [0, 2, 3, 4]},
+                {'id': 14, 'image_id': 7, 'category_id': 3, 'bbox': [0, 3, 4, 4]},
+                {'id': 101, 'image_id': 7, 'category_id': 1, 'bbox': [-0.25, 1.25, 8.5, 6.75],
+                 'score': 0.42, 'attributes': {'distinct': True}},
+            ],
+        }
+        if change is not None:
+            change(data)
+        _write(target, data)
+        session = open_session(root, output, format_=FORMAT_COCO)
+        window = session.window
+        window.label_hist = ['person', 'predefined']
+        writes = []
+        save_coco = LabelFile.save_coco_format
+
+        def observe_write(label_file, *args, **kwargs):
+            result = save_coco(label_file, *args, **kwargs)
+            writes.append(result)
+            return result
+
+        monkeypatch.setattr(LabelFile, 'save_coco_format', observe_write)
+        return SimpleNamespace(window=window, errors=session.errors, target=target, data=data,
+                               first=first, second=second, output=output, results=writes)
+
+    return make
+
+
+def _ordinary(window):
+    return [shape for shape in window.canvas.shapes if not shape.coco_crowd]
+
+
+def _crowd(window):
+    return next(shape for shape in window.canvas.shapes if shape.coco_crowd)
+
+
+def _save_picker(monkeypatch, target):
+    monkeypatch.setattr(QFileDialog, 'getSaveFileName', lambda *args: (str(target), ''))
+
+
+def _cursor_event(canvas, x, y, buttons=Qt.NoButton):
+    position = (QPointF(x, y) + canvas.offset_to_center()) * canvas.scale
+    return QMouseEvent(QEvent.MouseMove, position, Qt.NoButton, buttons, Qt.NoModifier)
+
+
+def _draw(window, label):
+    window.use_default_label_checkbox.setChecked(True)
+    window.default_label = label
+    canvas = window.canvas
+    canvas.set_editing(False)
+    canvas.handle_drawing(QPointF(3, 4))
+    canvas.line[1] = QPointF(7, 8)
+    canvas.handle_drawing(QPointF(7, 8))
+    return canvas.shapes[-1]
+
+
+def _fresh_dataset(case, target, labels, *, predefined=False):
+    categories = [{'id': 1, 'name': 'person', 'supercategory': ''}]
+    if predefined:
+        categories.append({'id': 2, 'name': 'predefined', 'supercategory': ''})
+    return {
+        'images': [dict(id=1, file_name=dataset_relative_name(case.first, target), width=16, height=16)],
+        'annotations': [_fresh(i, 1, 1, box) for i, box in enumerate(labels, 1)],
+        'categories': categories,
+    }
+
+
+@pytest.mark.parametrize('load_via', ['automatic', 'import'])
+def test_corpus_no_edit_and_repeat_save(corpus, monkeypatch, load_via):
+    c = corpus()
+    w = c.window
+    if load_via == 'import':
+        _open_picker(monkeypatch, c.target)
+        assert w.import_coco_dialog()
+    else:
+        w.set_format(FORMAT_PASCALVOC)
+        _select(w, c.first)
+        assert w.label_file_format == LabelFileFormat.COCO
+    assert len(_ordinary(w)) == 2 and w.label_list.count() == 3
+    assert _crowd(w).label == 'person' and '3 COCO annotations' in w.statusBar().currentMessage()
+    assert c.target.read_bytes() != json.dumps(c.data, indent=2, ensure_ascii=False).encode()
+    ordinary = _ordinary(w)[0]
+    w.shapes_to_items[ordinary].setCheckState(Qt.Unchecked)
+    w.canvas.select_shape(ordinary)
+    ordinary.difficult = True
+    _no_prompt(w, monkeypatch)
+    w.set_clean()
+    for _ in range(2):
+        assert w.save_file()
+        _assert_output(c, c.target, c.data, BASE_PAIRS, (2, 7, 3))
+    assert not c.errors and 'segmentation/keypoint' not in w.statusBar().currentMessage()
+
+
+@pytest.mark.parametrize('scenario', ['move-relabel', 'delete-copy-draw', 'delete-both', 'duplicate-id',
+                                      'missing-id', 'global-id', 'new-category', 'orphan'])
+def test_corpus_key_conservation(corpus, monkeypatch, scenario):
+    def change(data):
+        if scenario == 'duplicate-id':
+            data['annotations'][-1]['id'] = 10
+        elif scenario == 'missing-id':
+            del data['annotations'][-1]['id']
+        elif scenario == 'global-id':
+            data['annotations'][1]['id'] = 120
+        elif scenario == 'orphan':
+            data['annotations'].append(dict(id=110, image_id=9, category_id=4, bbox=[2, 3, 4, 5]))
+
+    c = corpus(change=change)
+    w = c.window
+    first, last = _ordinary(w)
+    crowd = _crowd(w)
+    expected = deepcopy(c.data)
+    rows = expected['annotations']
+    counts = (2, 7, 3)
+    _no_prompt(w, monkeypatch)
+    if scenario == 'move-relabel':
+        w.canvas.select_shape(first)
+        w.canvas.keyPressEvent(QKeyEvent(QEvent.KeyPress, Qt.Key_Right, Qt.NoModifier))
+        w.shapes_to_items[last].setText('vehicle')
+        rows[0] = _expected_patch(rows[0], _bbox(w, first))
+        rows[-1]['category_id'] = 2
+    elif scenario in ('delete-copy-draw', 'global-id'):
+        w.canvas.select_shape(last)
+        w.delete_selected_shape()
+        w.canvas.select_shape(first)
+        w.set_clean()
+        w.copy_selected_shape()
+        assert not w.dirty
+        clone = w.canvas.shapes[-1]
+        drawn = _draw(w, 'person')
+        rows.pop()
+        next_id = 121 if scenario == 'global-id' else 102
+        rows.extend([_fresh(next_id, 7, 1, _bbox(w, clone)), _fresh(next_id + 1, 7, 1, _bbox(w, drawn))])
+        counts = (2, 8, 3)
+    elif scenario == 'delete-both':
+        for shape in (first, last):
+            w.canvas.select_shape(shape)
+            w.delete_selected_shape()
+        rows[:] = rows[1:-1]
+        counts = (2, 5, 3)
+    elif scenario == 'duplicate-id':
+        w.canvas.select_shape(first)
+        w.delete_selected_shape()
+        rows.pop(0)
+        counts = (2, 6, 3)
+    elif scenario == 'new-category':
+        drawn = _draw(w, '새 라벨')
+        expected['categories'].append(dict(id=5, name='새 라벨', supercategory=''))
+        rows.append(_fresh(102, 7, 5, _bbox(w, drawn)))
+        counts = (2, 8, 4)
+    elif scenario == 'orphan':
+        [new] = _make_images(c.first.parent, 'c.png')
+        assert w.load_file(str(new))
+        drawn = _draw(w, 'person')
+        expected['images'].append(dict(id=10, file_name=dataset_relative_name(new, c.target), width=16, height=16))
+        expected['categories'].append(dict(id=5, name='predefined', supercategory=''))
+        rows.append(_fresh(111, 10, 1, _bbox(w, drawn)))
+        counts = (3, 9, 4)
+
+    assert w.save_file()
+    _assert_output(c, c.target, expected, _pairs(expected), counts)
+    if scenario == 'move-relabel':
+        assert '1 edited boxes lost their segmentation/keypoint data' in w.statusBar().currentMessage()
+    if scenario == 'delete-both':
+        assert w._coco_context.records[crowd].ordinal == 0
+    assert w.save_file()
+    _assert_output(c, c.target, expected, _pairs(expected), counts)
+    assert 'segmentation/keypoint' not in w.statusBar().currentMessage()
+
+
+def test_corpus_relative_names_with_shared_basename(corpus, monkeypatch):
+    c = corpus(names=('train/0001.png', 'val/0001.png'))
+    w = c.window
+    expected = deepcopy(c.data)
+    _no_prompt(w, monkeypatch)
+    points = []
+    for index, image in enumerate((c.first, c.second)):
+        _select(w, image)
+        shape = _ordinary(w)[0]
+        w.canvas.select_shape(shape)
+        w.canvas.move_one_pixel('Right')
+        points.append([(p.x(), p.y()) for p in shape.points])
+        expected['annotations'][index] = _expected_patch(expected['annotations'][index], _bbox(w, shape))
+        assert w.save_file()
+        _assert_output(c, c.target, expected, BASE_PAIRS, (2, 7, 3))
+    for image, edited_points in zip((c.first, c.second), points):
+        _select(w, image)
+        expected_bbox = LabelFile.convert_points_to_bnd_box(edited_points)
+        actual_bbox = _bbox(w, _ordinary(w)[0])
+        assert actual_bbox == [expected_bbox[0], expected_bbox[1],
+                               expected_bbox[2] - expected_bbox[0], expected_bbox[3] - expected_bbox[1]]
+
+
+@pytest.mark.parametrize('route', ['save-dir', 'autosave', 'import-absent', 'export-empty', 'format-toggle', 'verify'])
+def test_unbound_destination_omits_displayed_crowd(corpus, monkeypatch, route):
+    c = corpus()
+    w = c.window
+    original = c.target.read_bytes()
+    target = c.output.parent / 'other-labels' / 'annotations.json'
+    target.parent.mkdir()
+    bounds = [_bbox(w, shape) for shape in _ordinary(w)]
+    crowd = _crowd(w)
+    item = w.shapes_to_items[crowd]
+    w.label_list.setCurrentItem(item)
+    item.setCheckState(Qt.Unchecked)
+    backup = w._coco_context
+    _no_prompt(w, monkeypatch)
+    expected = _fresh_dataset(c, target, bounds, predefined=route != 'export-empty')
+    if route == 'import-absent':
+        _write(target, {'images': [], 'annotations': [], 'categories': []})
+        _open_picker(monkeypatch, target)
+        assert w.import_coco_dialog()
+    elif route != 'export-empty':
+        _dir_picker(monkeypatch, target.parent)
+        assert w.change_save_dir_dialog()
+    assert w._coco_context is backup and w.shapes_to_items[crowd] is item
+    if route == 'export-empty':
+        w.label_hist = ['person']
+        _save_picker(monkeypatch, target)
+        assert w.export_coco_dialog()
+    elif route == 'autosave':
+        w.auto_saving.setChecked(True)
+        w.set_dirty()
+        w.open_next_image()
+        assert w.file_path == str(c.second)
+    elif route == 'verify':
+        assert w.label_file is None
+        assert w.verify_image()
+        assert len(c.results) == 1 and w.canvas.verified
+        assert 'COCO stores no verified/difficult flag' in w.statusBar().currentMessage()
+    else:
+        if route == 'format-toggle':
+            w.set_format(FORMAT_CREATEML)
+            w.set_format(FORMAT_COCO)
+            assert w._coco_context is backup
+        assert w.save_file()
+    assert c.target.read_bytes() == original
+    assert crowd not in w.canvas.shapes and crowd not in w.shapes_to_items and item not in w.items_to_shapes
+    assert crowd not in w.canvas.visible and w.canvas.selected_shape is not crowd and w.canvas.h_shape is not crowd
+    assert f'1 crowd annotations from {c.target} were not written to {target}' in w.statusBar().currentMessage()
+    counts = (1, 2, 1 if route == 'export-empty' else 2)
+    _assert_output(c, target, expected, [(1, 1), (2, 1)], counts)
+    if route == 'autosave':
+        _select(w, c.first)
+    assert w.save_file()
+    _assert_output(c, target, expected, [(1, 1), (2, 1)], counts)
+
+
+def test_reader_only_basename_fallback_appends_without_touching_source(corpus, monkeypatch):
+    c = corpus(change=lambda data: data['images'][0].update(file_name='other-root/a.png'))
+    w = c.window
+    assert w._coco_context is None and len(_ordinary(w)) == 2 and _crowd(w)
+    _no_prompt(w, monkeypatch)
+    expected = deepcopy(c.data)
+    expected['images'].append(dict(id=9, file_name=dataset_relative_name(c.first, c.target), width=16, height=16))
+    expected['categories'].append(dict(id=5, name='predefined', supercategory=''))
+    for i, shape in enumerate(_ordinary(w), 102):
+        expected['annotations'].append(_fresh(i, 9, 1, _bbox(w, shape)))
+    assert w.save_file()
+    _assert_output(c, c.target, expected, BASE_PAIRS + [(102, 9), (103, 9)], (3, 9, 4))
+    assert f'from {c.target} were not written to {c.target}' in w.statusBar().currentMessage()
+
+
+def test_export_same_entry_then_confirm_existing_destination(corpus, monkeypatch):
+    c = corpus()
+    w = c.window
+    _save_picker(monkeypatch, c.target)
+    _no_prompt(w, monkeypatch)
+    assert w.save_file_as()
+    _assert_output(c, c.target, c.data, BASE_PAIRS, (2, 7, 3))
+    target = c.output / 'other.json'
+    destination = deepcopy(c.data)
+    destination['annotations'][2]['extra'] = 'destination crowd'
+    _write(target, destination)
+    original = target.read_bytes()
+    source = c.target.read_bytes()
+    _save_picker(monkeypatch, target)
+    messages = []
+    buttons = []
+
+    def dialog_action(dialog):
+        messages.append(dialog.text())
+        button = (next(b for b in dialog.buttons() if b.text() == 'Overwrite')
+                  if buttons else dialog.button(QMessageBox.Cancel))
+        buttons.append(button)
+        return 0
+
+    # Restore the real method after the bound Save As.
+    monkeypatch.setattr(w, '_confirm_overwrite', labelimg.MainWindow._confirm_overwrite.__get__(w))
+    monkeypatch.setattr(QMessageBox, 'exec_', dialog_action)
+    monkeypatch.setattr(QMessageBox, 'clickedButton', lambda _: buttons[-1])
+    w.set_dirty()
+    assert w.export_coco_dialog() is False
+    assert target.read_bytes() == original and w.dirty and len(c.results) == 1
+    assert w.coco_dataset_path == str(c.target) and _crowd(w)
+    assert str(target) in messages[-1] and str(c.first) in messages[-1]
+    assert 'This replaces the image entry’s editable rows and retains its protected rows.' in messages[-1]
+    boxes = [_bbox(w, shape) for shape in _ordinary(w)]
+    expected = deepcopy(destination)
+    expected['annotations'] = expected['annotations'][1:-1] + [_fresh(i, 7, 1, bb) for i, bb in enumerate(boxes, 102)]
+    expected['categories'].append(dict(id=5, name='predefined', supercategory=''))
+    assert w.export_coco_dialog()
+    assert c.target.read_bytes() == source and not any(shape.coco_crowd for shape in w.canvas.shapes)
+    _assert_output(c, target, expected, [(90, 8), (11, 7), (12, 7), (13, 7), (14, 7), (102, 7), (103, 7)], (2, 7, 4))
+    _no_prompt(w, monkeypatch)
+    assert w.save_file()
+    _assert_output(c, target, expected, _pairs(expected), (2, 7, 4))
+
+
+@pytest.mark.parametrize('operation', ['subpixel', 'slight-drag', 'vertex', 'move-here', 'copy-here',
+                                       'accepted', 'round-trip', 'score-only'])
+def test_canvas_geometry_operations(corpus, monkeypatch, operation):
+    def integer_bbox(data):
+        if operation == 'subpixel':
+            data['annotations'][0]['bbox'] = [2, 2, 6, 6]
+        if operation == 'slight-drag':
+            data['annotations'][0]['bbox'] = [0, 2, 8, 6]
+        if operation == 'round-trip':
+            data['annotations'][0]['bbox'] = [0.1, 2.3, 7.4, 5.8]
+
+    c = corpus(change=integer_bbox)
+    w, canvas = c.window, c.window.canvas
+    first, last = _ordinary(w)
+    expected = deepcopy(c.data)
+    rows = expected['annotations']
+    _no_prompt(w, monkeypatch)
+    canvas.scale = 10
+    monkeypatch.setattr(canvas, 'offset_to_center', QPointF)
+    canvas.select_shape(first)
+    if operation == 'subpixel':
+        canvas.prev_point = QPointF(4, 4)
+        canvas.calculate_offsets(first, canvas.prev_point)
+        assert canvas.bounded_move_shape(first, QPointF(4.1, 4))
+        assert w._shape_bounds(first)[0] == pytest.approx(2.1)
+        assert _bbox(w, first) == rows[0]['bbox']
+    elif operation == 'slight-drag':
+        before = _bbox(w, first)
+        canvas.h_shape, canvas.h_vertex = first, 0
+        canvas.mouseMoveEvent(_cursor_event(canvas, 1, 2, Qt.LeftButton))
+        assert w._shape_bounds(first)[0] == 1 and _bbox(w, first) == before
+    elif operation == 'vertex':
+        canvas.h_shape, canvas.h_vertex = first, 2
+        canvas.mouseMoveEvent(_cursor_event(canvas, 12, 10, Qt.LeftButton))
+        assert _bbox(w, first) == [1, 1, 11, 9]
+    elif operation in ('move-here', 'copy-here'):
+        canvas.prev_point = QPointF(4, 4)
+        canvas.calculate_offsets(first, canvas.prev_point)
+        canvas.mouseMoveEvent(_cursor_event(canvas, 4, 4, Qt.RightButton))
+        canvas.mouseMoveEvent(_cursor_event(canvas, 6, 6, Qt.RightButton))
+        if operation == 'move-here':
+            w.move_shape()
+            assert canvas.selected_shape is first
+        else:
+            w.copy_shape()
+            assert canvas.selected_shape is not first
+            rows.append(_fresh(102, 7, 1, _bbox(w, canvas.selected_shape)))
+    elif operation == 'accepted':
+        w.assist._detections = [Detection('person', (2, 4, 8, 10), 1.0)]
+        w.assist._sync_suggestions()
+        assert w.save_file()
+        _assert_output(c, c.target, expected, BASE_PAIRS, (2, 7, 3))
+        assert w.assist.accept_all() == 1
+        rows.append(_fresh(102, 7, 1, [2, 4, 6, 6]))
+    elif operation == 'round-trip':
+        canvas.move_one_pixel('Right')
+        canvas.move_one_pixel('Left')
+        canvas.move_one_pixel('Down')
+        canvas.move_one_pixel('Up')
+    elif operation == 'score-only':
+        canvas.select_shape(last)
+        canvas.move_one_pixel('Right')
+        rows[-1] = _expected_patch(rows[-1], _bbox(w, last))
+
+    loses_data = operation in ('subpixel', 'slight-drag', 'vertex', 'move-here')
+    if loses_data:
+        rows[0] = _expected_patch(rows[0], _bbox(w, first))
+    assert w.save_file()
+    _assert_output(c, c.target, expected, _pairs(expected), (2, len(rows), 3))
+    assert ('1 edited boxes lost their segmentation/keypoint data' in w.statusBar().currentMessage()) == loses_data
+    assert w.save_file()
+    _assert_output(c, c.target, expected, _pairs(expected), (2, len(rows), 3))
+    assert 'segmentation/keypoint' not in w.statusBar().currentMessage()
+
+
+@pytest.mark.parametrize('format_', [FORMAT_PASCALVOC, FORMAT_YOLO, FORMAT_CREATEML])
+def test_crowd_lock_and_sidecar_save(corpus, monkeypatch, format_):
+    c = corpus()
+    w, canvas = c.window, c.window.canvas
+    crowd = _crowd(w)
+    item = w.shapes_to_items[crowd]
+    original = c.target.read_bytes()
+    assert item.text() == 'person' and 'Read-only' in item.toolTip()
+    image = QImage(16, 16, QImage.Format_RGB32)
+    painter = QPainter(image)
+    try:
+        with monkeypatch.context() as paint:
+            paint.setattr(crowd, 'draw_vertex', lambda *args: pytest.fail('Crowd vertex painted'))
+            crowd.paint(painter)
+            style = painter.pen().style()
+    finally:
+        painter.end()
+    assert style == Qt.DashLine
+
+    w.set_clean()
+    canvas.scale = 10
+    canvas.epsilon = 1
+    canvas.mouseMoveEvent(_cursor_event(canvas, 12, 12))
+    assert canvas.h_shape is not crowd
+    assert canvas.select_shape_point(QPointF(12, 12)) is None
+    w.label_list.setCurrentItem(item)
+    assert canvas.selected_shape is crowd
+    assert not any(action.isEnabled() for action in (w.actions.edit, w.actions.copy, w.actions.delete))
+    before = w._shape_bounds(crowd)
+    canvas.prev_point = QPointF(12, 12)
+    canvas.calculate_offsets(crowd, canvas.prev_point)
+    canvas.mouseMoveEvent(_cursor_event(canvas, 13, 13, Qt.LeftButton))
+    canvas.mouseMoveEvent(_cursor_event(canvas, 13, 13, Qt.RightButton))
+    assert canvas.selected_shape_copy is None
+    assert not canvas.bounded_move_shape(crowd, QPointF(13, 13))
+    canvas.h_shape, canvas.h_vertex = crowd, 0
+    canvas.bounded_move_vertex(QPointF(11, 11))
+    canvas.keyPressEvent(QKeyEvent(QEvent.KeyPress, Qt.Key_Left, Qt.NoModifier))
+    canvas.selected_shape_copy = _ordinary(w)[0].copy()
+    w.move_shape()
+    w.copy_shape()
+    w.copy_selected_shape()
+    w.delete_selected_shape()
+    monkeypatch.setattr(w.label_dialog, 'pop_up', lambda *args: pytest.fail('Crowd relabel dialog'))
+    w.edit_label()
+    item.setText('changed')
+    assert crowd.label == item.text() == 'person'
+    assert w._shape_bounds(crowd) == before and not w.dirty
+    assert canvas.shapes[1] is crowd and len(canvas.shapes) == 3
+    item.setCheckState(Qt.Unchecked)
+    assert not canvas.isVisible(crowd)
+    item.setCheckState(Qt.Checked)
+    assert canvas.isVisible(crowd)
+
+    w.set_format(format_)
+    assert w.save_file()
+    sidecar = c.output / (c.first.stem + LabelFile.suffix)
+    if format_ == FORMAT_YOLO:
+        shapes = YoloReader(str(sidecar), w.image).get_shapes()
+        assert len(shapes) == 3
+        assert any(points[0] == (9, 9) for _, points, *_ in shapes)
+    elif format_ == FORMAT_CREATEML:
+        annotations = _read(sidecar)[0]['annotations']
+        assert len(annotations) == 3 and any(row['coordinates']['x'] == 11.5 for row in annotations)
+    else:
+        assert sidecar.read_bytes().count(b'<object>') == 3
+        assert b'<xmin>9</xmin>' in sidecar.read_bytes()
+    assert crowd.coco_crowd and canvas.selected_shape is crowd and c.target.read_bytes() == original
+    assert not canvas.bounded_move_shape(crowd, QPointF(13, 13))
+
+
+def test_protected_rows_survive_when_crowd_is_absent_from_canvas(corpus, monkeypatch):
+    c = corpus()
+    w = c.window
+    crowd = _crowd(w)
+    w.canvas.shapes.remove(crowd)
+    w.remove_label(crowd)
+    _no_prompt(w, monkeypatch)
+    assert w.save_file()
+    _assert_output(c, c.target, c.data, BASE_PAIRS, (2, 7, 3))
+
+
+@pytest.mark.parametrize('source', ['broken', 'mixed', 'protected-only'])
+def test_copy_previous_coco_protects_both_entries(corpus, monkeypatch, source):
+    def change(data):
+        data['annotations'][3]['iscrowd'] = '0'
+        data['annotations'].append(dict(id=150, image_id=8, category_id=2, bbox=[9, 9, 4, 4], iscrowd=True))
+        if source == 'protected-only':
+            data['annotations'][0]['iscrowd'] = 1
+            data['annotations'][-2]['iscrowd'] = 1
+
+    c = corpus(change=change)
+    w = c.window
+    _select(w, c.second)
+    before = (tuple(w.canvas.shapes), w._coco_context, w._annotation_provenance, w.dirty)
+    original = c.target.read_bytes()
+    saves = []
+    save = w.save_file
+
+    def observed_save():
+        saves.append(tuple(w.canvas.shapes))
+        assert w._coco_context is None and w._annotation_provenance is None and w.dirty
+        assert [shape.label for shape in saves[-1]] == ['person', 'person']
+        assert all(not shape.coco_crowd for shape in saves[-1])
+        assert '2 crowd annotations' in w.statusBar().currentMessage()
+        return save()
+
+    monkeypatch.setattr(w, 'save_file', observed_save)
+    if source == 'broken':
+        c.target.write_bytes(b'{"images":null}')
+        assert w.copy_previous_bounding_boxes() is False
+        assert c.target.read_bytes() == b'{"images":null}' and c.errors
+    elif source == 'protected-only':
+        assert w.copy_previous_bounding_boxes() is False
+        assert 'no editable COCO boxes' in w.statusBar().currentMessage()
+        assert c.target.read_bytes() == original
+    else:
+        calls = _confirm(monkeypatch, w, True)
+        assert w.copy_previous_bounding_boxes()
+        assert calls == [(str(c.target), '')] and len(saves) == 1
+        assert '2 crowd annotations' in w.statusBar().currentMessage()
+        expected = deepcopy(c.data)
+        expected['annotations'].pop(1)
+        expected['annotations'].extend(_fresh(i, 8, 1, _bbox(w, shape))
+                                       for i, shape in enumerate(saves[0], 151))
+        expected['categories'].append(dict(id=5, name='predefined', supercategory=''))
+        _assert_output(c, c.target, expected, BASE_PAIRS[:1] + BASE_PAIRS[2:] + [(150, 8), (151, 8), (152, 8)],
+                       (2, 9, 4))
+        return
+    assert not saves and (tuple(w.canvas.shapes), w._coco_context, w._annotation_provenance, w.dirty) == before
+
+
+@pytest.mark.parametrize('format_', [FORMAT_PASCALVOC, FORMAT_YOLO, FORMAT_CREATEML])
+def test_copy_previous_sidecar_clears_coco_context(corpus, monkeypatch, format_):
+    c = corpus()
+    w = c.window
+    _select(w, c.second)
+    original = c.target.read_bytes()
+    assert w._coco_context is not None
+    if format_ == FORMAT_PASCALVOC:
+        _voc_file(c.output / 'a.xml', c.first, label='person')
+    elif format_ == FORMAT_YOLO:
+        (c.output / 'classes.txt').write_text('person\n', encoding='utf-8')
+        (c.output / 'a.txt').write_text('0 0.5 0.5 0.5 0.5\n', encoding='utf-8')
+    else:
+        _write(c.output / 'a.json', [{'image': 'a.png', 'annotations': [
+            {'label': 'person', 'coordinates': {'x': 8, 'y': 8, 'width': 6, 'height': 6}}]}])
+    observations = []
+
+    def observed_save():
+        observations.append((w._coco_context, w._annotation_provenance, w.dirty))
+        return True
+
+    monkeypatch.setattr(w, 'save_file', observed_save)
+    assert w.copy_previous_bounding_boxes()
+    assert observations == [(None, None, True)]
+    assert [shape.label for shape in w.canvas.shapes] == ['person']
+    assert c.target.read_bytes() == original
+
+
+def test_string_image_identity_keeps_single_existing_row(corpus, monkeypatch):
+    def change(data):
+        data['images'][0]['id'] = '7'
+        for row in data['annotations']:
+            if row['image_id'] == 7:
+                row['image_id'] = '7'
+
+    c = corpus(change=change)
+    w = c.window
+    _no_prompt(w, monkeypatch)
+    assert len(_ordinary(w)) == 2 and w._coco_context.entry.id == '7'
+    assert w.save_file()
+    _assert_output(c, c.target, c.data, _pairs(c.data), (2, 7, 3))
+
+
+@pytest.mark.parametrize('change', ['annotation', 'category', 'number-type', 'boolean-type',
+                                   'entry-removed', 'dataset-removed', 'ambiguous-name', 'ambiguous-id'])
+def test_stale_entry_refuses_autosave_and_manual_save(corpus, monkeypatch, change):
+    c = corpus()
+    w = c.window
+    old_context, old_provenance = w._coco_context, w._annotation_provenance
+    external = deepcopy(c.data)
+    if change == 'annotation':
+        external['annotations'][0]['score'] = 0.8
+    elif change == 'category':
+        external['categories'][0]['custom']['priority'] = 2
+    elif change == 'number-type':
+        external['categories'][0]['custom']['priority'] = 1.0
+    elif change == 'boolean-type':
+        external['annotations'][0]['attributes']['reviewed'] = 1
+    elif change == 'entry-removed':
+        external['images'].pop(0)
+    elif change == 'ambiguous-name':
+        external['images'].append(dict(external['images'][0], id=99))
+    elif change == 'ambiguous-id':
+        external['images'].append(dict(external['images'][0], file_name='other.png'))
+    if change == 'dataset-removed':
+        c.target.unlink()
+        original = None
+    else:
+        _write(c.target, external)
+        original = c.target.read_bytes()
+    _no_prompt(w, monkeypatch)
+    w.set_dirty()
+    w.auto_saving.setChecked(True)
+    assert w.open_next_image() is False and w.file_path == str(c.first) and not c.errors
+    assert 'The COCO entry changed after it was loaded.' in w.statusBar().currentMessage()
+    assert w.save_file() is False
+    assert 'Export COCO…' in c.errors[-1][1] and 'reload the image and discard edits' in c.errors[-1][1]
+    assert (c.target.read_bytes() if c.target.exists() else None) == original
+    assert len(c.results) == 0 and w.dirty and len(w.canvas.shapes) == 3
+    assert w._coco_context is old_context and w._annotation_provenance is old_provenance
+
+
+def test_foreign_open_confirmation_keeps_bound_row_identities(corpus, monkeypatch):
+    c = corpus()
+    w = c.window
+    target = c.output / 'foreign.json'
+    _write(target, c.data)
+    _open_picker(monkeypatch, target)
+    assert w.open_annotation_dialog()
+    assert w._annotation_provenance.kind == 'FOREIGN'
+    original = target.read_bytes()
+    w.set_dirty()
+    calls = _confirm(monkeypatch, w)
+    assert w.save_file() is False and calls == [(str(target), '')]
+    assert target.read_bytes() == original and not c.results
+    calls = _confirm(monkeypatch, w, True)
+    assert w.save_file() and calls == [(str(target), '')]
+    _assert_output(c, target, c.data, BASE_PAIRS, (2, 7, 3))
+
+
+def test_fresh_merge_read_leaves_guard_cache_untouched(corpus, monkeypatch):
+    c = corpus()
+    w = c.window
+    external = deepcopy(c.data)
+    other = external['annotations'].pop(1)
+    external['annotations'].insert(0, dict(other, id=93, extra='new other row'))
+    external['annotations'].append(other)
+    external['images'][1]['width'] = 117
+    _write(c.target, external)
+    fresh_reads = []
+    load = coco_io.load_coco_dataset
+
+    def fresh_load(path):
+        cached = w._coco_inspection[1]
+        data = load(path)
+        fresh_reads.append((cached, data, deepcopy(cached)))
+        assert data is not cached and data == cached
+        return data
+
+    monkeypatch.setattr(coco_io, 'load_coco_dataset', fresh_load)
+    _no_prompt(w, monkeypatch)
+    edited = _ordinary(w)[0]
+    w.shapes_to_items[edited].setText('vehicle')
+    assert w.save_file()
+    assert len(fresh_reads) == 1
+    cached, data, snapshot = fresh_reads[0]
+    assert cached == snapshot and data != cached
+    external['annotations'][1]['category_id'] = 2
+    _assert_output(c, c.target, external, _pairs(external), (2, 8, 3))
+
+
+@pytest.mark.parametrize('stage', ['read', 'serialization'])
+def test_destination_change_during_writer_preparation_aborts(corpus, monkeypatch, stage):
+    c = corpus()
+    w = c.window
+    external = deepcopy(c.data)
+    external['images'][1]['width'] = 117
+    body = json.dumps(external).encode()
+    if stage == 'read':
+        load = coco_io.load_coco_dataset
+
+        def race(path):
+            data = load(path)
+            c.target.write_bytes(body)
+            return data
+
+        monkeypatch.setattr(coco_io, 'load_coco_dataset', race)
+    else:
+        serialize = coco_io.json.dumps
+
+        def race(*args, **kwargs):
+            data = serialize(*args, **kwargs)
+            c.target.write_bytes(body)
+            return data
+
+        monkeypatch.setattr(coco_io.json, 'dumps', race)
+    before = w._coco_context
+    w.set_dirty()
+    _no_prompt(w, monkeypatch)
+    monkeypatch.setattr(coco_io, 'atomic_write_bytes', lambda *args: pytest.fail('Publication despite race'))
+    assert w.save_file() is False
+    assert c.target.read_bytes() == body and w._coco_context is before and w.dirty and not c.results
+    assert 'changed while saving' in c.errors[-1][1]
+
+
+@pytest.mark.parametrize('via', ['save', 'verify'])
+def test_atomic_replace_failure_can_retry_same_shape_ids(corpus, monkeypatch, via):
+    c = corpus()
+    w = c.window
+    fresh = _draw(w, 'person')
+    before = (w._coco_context, w._annotation_provenance, tuple(w.canvas.shapes), w.canvas.verified)
+    original = c.target.read_bytes()
+    _no_prompt(w, monkeypatch)
+    entry_point = w.verify_image if via == 'verify' else w.save_file
+    with monkeypatch.context() as patch:
+        def fail(*args):
+            raise PermissionError('injected replace failure')
+
+        patch.setattr(os, 'replace', fail)
+        assert entry_point() is False
+    assert c.target.read_bytes() == original and not c.results and not list(c.output.glob('*.tmp'))
+    assert (w._coco_context, w._annotation_provenance, tuple(w.canvas.shapes), w.canvas.verified) == before
+    assert w.dirty and 'injected replace failure' in c.errors[-1][1]
+    assert entry_point()
+    expected = deepcopy(c.data)
+    expected['annotations'].append(_fresh(102, 7, 1, _bbox(w, fresh)))
+    _assert_output(c, c.target, expected, BASE_PAIRS + [(102, 7)], (2, 8, 3))
+    assert w.save_file()
+    _assert_output(c, c.target, expected, BASE_PAIRS + [(102, 7)], (2, 8, 3))
+
+
+@pytest.mark.parametrize('failure', ['bound-mismatch', 'unbound-read-error'])
+def test_readback_failure_requires_reload_and_keeps_active_state(corpus, monkeypatch, failure):
+    c = corpus()
+    w = c.window
+    target = c.target
+    run = w.save_file
+    if failure == 'unbound-read-error':
+        target = c.output / 'other.json'
+        _save_picker(monkeypatch, target)
+        w.set_format(FORMAT_CREATEML)
+        run = w.export_coco_dialog
+    w.set_dirty()
+    original = (w._coco_context, w._annotation_provenance, tuple(w.canvas.shapes),
+                w.coco_dataset_path, w.label_file_format, LabelFile.suffix, w.actions.save_format.text())
+    _no_prompt(w, monkeypatch)
+    with monkeypatch.context() as patch:
+        load = labelimg.load_coco_dataset
+
+        def fail(path):
+            if failure == 'unbound-read-error':
+                raise OSError('injected readback failure')
+            data = load(path)
+            data['annotations'][0]['area'] = 1
+            return data
+
+        patch.setattr(labelimg, 'load_coco_dataset', fail)
+        assert run() is False
+    assert len(c.results) == 1 and target.exists() and 'written but could not be verified' in c.errors[-1][1]
+    assert (w._coco_context, w._annotation_provenance, tuple(w.canvas.shapes), w.coco_dataset_path,
+            w.label_file_format, LabelFile.suffix, w.actions.save_format.text()) == original
+    published = target.read_bytes()
+    assert run() is False and w.dirty and 'Reload the image' in c.errors[-1][1]
+    assert target.read_bytes() == published and len(c.results) == 1
+    if failure == 'unbound-read-error':
+        _open_picker(monkeypatch, target)
+        assert w.import_coco_dialog()
+    else:
+        assert w.load_file(str(c.first))
+    assert run() and len(c.results) == 2
+
+
+def test_coco_read_refusal_survives_repair_until_reload(dataset, open_session, monkeypatch):
+    root, output = dataset
+    [image] = _make_images(root, 'a.png')
+    target = output / 'annotations.json'
+    target.write_bytes(b'{"images":null}')
+    session = open_session(root, output)
+    w = session.window
+    w.set_format(FORMAT_COCO)
+    _no_prompt(w, monkeypatch)
+    assert session.errors and w.save_file() is False
+    _write(target, {'images': []})
+    repaired = target.read_bytes()
+    assert w.save_file() is False and target.read_bytes() == repaired
+    assert w.load_file(str(image)) and w.save_file()
+    assert len(_read(target)['images']) == 1
+
+
+def test_import_reads_one_observed_parse_and_rejects_racing_version(corpus, monkeypatch):
+    c = corpus()
+    w = c.window
+    target = c.output / 'import.json'
+    _write(target, c.data)
+    _open_picker(monkeypatch, target)
+    calls = []
+    load = labelimg.load_coco_dataset
+
+    def read(path):
+        result = load(path)
+        calls.append(path)
+        return result
+
+    monkeypatch.setattr(labelimg, 'load_coco_dataset', read)
+    monkeypatch.setattr(coco_io, 'load_coco_dataset', lambda *_: pytest.fail('Reader reopened dataset'))
+    assert w.import_coco_dialog() and calls == [str(target)]
+    assert w.coco_dataset_path == str(target) and w._coco_context.entry.id == 7
+    before = (w._coco_context, w._annotation_provenance, tuple(w.canvas.shapes), w.coco_dataset_path, w.dirty)
+
+    racing_target = c.output / 'racing.json'
+    _write(racing_target, c.data)
+    _open_picker(monkeypatch, racing_target)
+
+    def race(path):
+        result = read(path)
+        _write(racing_target, dict(result, info={'external': True}))
+        return result
+
+    monkeypatch.setattr(labelimg, 'load_coco_dataset', race)
+    assert w.import_coco_dialog() is False and calls == [str(target), str(racing_target)]
+    assert 'changed while reading' in c.errors[-1][1]
+    assert (w._coco_context, w._annotation_provenance, tuple(w.canvas.shapes), w.coco_dataset_path, w.dirty) == before

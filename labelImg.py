@@ -2,6 +2,7 @@
 # -*- coding: utf-8 -*-
 import argparse
 import codecs
+import math
 import os.path
 import platform
 import shutil
@@ -55,8 +56,8 @@ from libs.yolo_io import ENCODE_METHOD as YOLO_ENCODING
 from libs.yolo_io import TXT_EXT
 from libs.create_ml_io import CreateMLReader
 from libs.create_ml_io import JSON_EXT
-from libs.coco_io import (COCOReader, COCOWriter, COCO_DEFAULT_DATASET_NAME, _match_key, _to_posix,
-                          dataset_relative_name, is_coco_json, load_coco_dataset)
+from libs.coco_io import (COCOBoxEdit, COCOReader, COCOSaveRequest, COCOWriter, COCO_DEFAULT_DATASET_NAME,
+                          is_coco_json, load_coco_dataset, resolve_coco_output)
 from libs.inference.service import InferenceService
 from libs.assist.controller import AssistController
 from libs.ustr import ustr
@@ -71,12 +72,17 @@ SIDECAR_EXTENSIONS = {
 }
 
 _AnnotationScan = namedtuple('_AnnotationScan', 'image_keys stem_index dictionaries orphans governed_orphans')
-_AnnotationRead = namedtuple('_AnnotationRead', 'shapes verified skipped_lines found_image')
+_AnnotationRead = namedtuple('_AnnotationRead', 'shapes verified skipped_lines found_image coco', defaults=(None,))
 _AnnotationObservation = namedtuple('_AnnotationObservation', 'key version')
 _AnnotationProvenance = namedtuple('_AnnotationProvenance', 'image_key key format kind version entry')
-_COCOEntry = namedtuple('_COCOEntry', 'id snapshot')
+_COCORead = namedtuple('_COCORead', 'source observed entry shape_metadata hidden_rows crowd_rows')
+_COCOApproval = namedtuple('_COCOApproval', 'observed entry')
+_COCOContext = namedtuple('_COCOContext', 'observed image_key entry records')
+_COCOShapeRecord = namedtuple('_COCOShapeRecord', 'ordinal label bounds')
 _COCO_ERRORS = (OSError, TypeError, ValueError, OverflowError)
 _READ_ERRORS = _COCO_ERRORS + (YoloParseError,)
+_COCO_STALE = ('The COCO entry changed after it was loaded. Use Export COCO… to save to a new file, '
+               'or reload the image and discard edits.')
 
 _FORMAT_NAMES = {
     LabelFileFormat.PASCAL_VOC: FORMAT_PASCALVOC,
@@ -327,6 +333,8 @@ class MainWindow(QMainWindow, WindowMixin):
         self.coco_dataset_path = None
         self._clear_annotation_state()
         self._coco_inspection = None
+        self._coco_reload_required = {}
+        self._coco_save_notice = ''
 
         # For loading all image under a directory
         self.m_img_list = []
@@ -1167,7 +1175,7 @@ class MainWindow(QMainWindow, WindowMixin):
         if not self.canvas.editing():
             return
         item = self.current_item()
-        if not item:
+        if not item or self.items_to_shapes[item].coco_crowd:
             return
         text = self.label_dialog.pop_up(item.text())
         if text is not None:
@@ -1228,9 +1236,10 @@ class MainWindow(QMainWindow, WindowMixin):
                 self.shapes_to_items[shape].setSelected(True)
             else:
                 self.label_list.clearSelection()
-        self.actions.delete.setEnabled(selected)
-        self.actions.copy.setEnabled(selected)
-        self.actions.edit.setEnabled(selected)
+        editable = selected and self.canvas.editable_selection()
+        self.actions.delete.setEnabled(editable)
+        self.actions.copy.setEnabled(editable)
+        self.actions.edit.setEnabled(editable)
         self.actions.shapeLineColor.setEnabled(selected)
         self.actions.shapeFillColor.setEnabled(selected)
 
@@ -1239,6 +1248,8 @@ class MainWindow(QMainWindow, WindowMixin):
         item = HashableQListWidgetItem(shape.label)
         item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
         item.setCheckState(Qt.Checked)
+        if shape.coco_crowd:
+            item.setToolTip('Read-only COCO crowd annotation')
         item.setBackground(generate_color_by_text(shape.label))
         self.items_to_shapes[item] = shape
         self.shapes_to_items[shape] = item
@@ -1265,7 +1276,7 @@ class MainWindow(QMainWindow, WindowMixin):
         if getattr(self, 'assist', None) is not None:
             self.assist.discard_shape(shape)
 
-    def load_labels(self, shapes):
+    def load_labels(self, shapes, *, coco=None):
         # REPLACE, never append: canvas.load_shapes() at the end of this method
         # swaps canvas.shapes out wholesale, so the label list has to be swapped
         # too. Appending onto whatever was already there leaves items whose shapes
@@ -1274,6 +1285,12 @@ class MainWindow(QMainWindow, WindowMixin):
         # (ValueError), and a save silently omits them. load_file() resets first,
         # but File > Import COCO... and copy_previous_bounding_boxes do not, which
         # is what made this reachable.
+        self._coco_context = None
+        self._coco_display_path = coco.source if coco is not None else None
+        self.canvas.de_select_shape()
+        self.canvas.un_highlight()
+        self.canvas.selected_shape_copy = None
+        self.canvas.visible.clear()
         self.items_to_shapes.clear()
         self.shapes_to_items.clear()
         self.label_list.clear()
@@ -1282,8 +1299,11 @@ class MainWindow(QMainWindow, WindowMixin):
             self.assist.forget_suggestions()
 
         s = []
-        for label, points, line_color, fill_color, difficult in shapes:
+        records = {}
+        for index, (label, points, line_color, fill_color, difficult) in enumerate(shapes):
             shape = Shape(label=label)
+            if coco is not None:
+                ordinal, shape.coco_crowd = coco.shape_metadata[index]
             for x, y in points:
 
                 # Ensure the labels are within the bounds of the image. If not, fix them.
@@ -1295,6 +1315,8 @@ class MainWindow(QMainWindow, WindowMixin):
             shape.difficult = difficult
             shape.close()
             s.append(shape)
+            if coco is not None and coco.entry is not None:
+                records[shape] = _COCOShapeRecord(ordinal, label, self._shape_bounds(shape))
 
             if line_color:
                 shape.line_color = QColor(*line_color)
@@ -1309,6 +1331,14 @@ class MainWindow(QMainWindow, WindowMixin):
             self.add_label(shape)
         self.update_combo_box()
         self.canvas.load_shapes(s)
+        if coco is not None and coco.entry is not None:
+            self._coco_context = _COCOContext(coco.observed, _annotation_key(self.file_path), coco.entry, records)
+
+    @staticmethod
+    def _shape_bounds(shape):
+        xs = [point.x() for point in shape.points]
+        ys = [point.y() for point in shape.points]
+        return min(xs), min(ys), max(xs), max(ys)
 
     def update_combo_box(self):
         # Get the unique labels and add them to the Combobox.
@@ -1338,6 +1368,7 @@ class MainWindow(QMainWindow, WindowMixin):
     def _confirm_overwrite(self, path, reason):
         if self.label_file_format == LabelFileFormat.COCO:
             message = 'Replace the entry for "%s" in "%s"?' % (self.file_path, path)
+            message += '\nThis replaces the image entry’s editable rows and retains its protected rows.'
         else:
             message = 'Replace the existing annotation at "%s" with the current canvas?' % path
         dialog = QMessageBox(QMessageBox.Warning, 'Overwrite annotation?',
@@ -1349,39 +1380,40 @@ class MainWindow(QMainWindow, WindowMixin):
         dialog.exec_()
         return dialog.clickedButton() is overwrite
 
-    def _coco_data_for_observation(self, path, observed):
+    def _coco_data_for_observation(self, path, observed, *, action='saving'):
         if self._coco_inspection is not None and self._coco_inspection[0] == observed:
             return self._coco_inspection[1]
         data = load_coco_dataset(path)
         if _observe_annotation_target(path) != observed:
-            raise _UninspectableAnnotation('"%s" changed while saving. Review it and try again.' % path)
+            raise _UninspectableAnnotation('"%s" changed while %s. Review it and try again.' % (path, action))
         self._coco_inspection = observed, data
         return data
 
     def _coco_writer_entry(self, path, data):
-        rows = data['images']
-        scratch = {'images': [row.copy() for row in rows]}
-        writer = COCOWriter('', os.path.basename(self.file_path),
-                            (self.image.height(), self.image.width()), local_img_path=self.file_path)
-        entry_id = writer.sync_image(scratch, path)
-        if len(scratch['images']) != len(rows):
-            return None
-        wanted = _match_key(writer.file_name_for(path))
-        image_row = next(original for original, updated in zip(rows, scratch['images'])
-                         if updated.get('id') == entry_id and _match_key(updated.get('file_name', '')) == wanted)
-        annotations = [row for row in data['annotations'] if row.get('image_id') == entry_id]
-        category_ids = [row.get('category_id') for row in annotations]
-        categories = [row for row in data['categories'] if row.get('id') in category_ids]
-        return _COCOEntry(entry_id, (image_row, annotations, categories))
+        scratch = {'images': [row.copy() for row in data['images']], 'annotations': data['annotations']}
+        writer = self._coco_writer(self.file_path)
+        writer.sync_image(scratch, path)
+        return writer.entry_for(data, path)
+
+    def _coco_writer(self, file_path):
+        return COCOWriter('', os.path.basename(file_path), (self.image.height(), self.image.width()),
+                          local_img_path=file_path)
+
+    @staticmethod
+    def _require_annotation_target_current(path, observed):
+        try:
+            if _observe_annotation_target(path) == observed:
+                return
+        except OSError:
+            pass
+        raise _UninspectableAnnotation('"%s" changed while saving. Review it and try again.' % path)
 
     def _annotation_target_current(self, path, observed, autosave):
         try:
-            if _observe_annotation_target(path) == observed:
-                return True
-        except OSError:
-            pass
-        return self._annotation_save_error('"%s" changed while saving. Review it and try again.' % path,
-                                           autosave, bold=False)
+            self._require_annotation_target_current(path, observed)
+        except _UninspectableAnnotation as error:
+            return self._annotation_save_error(str(error), autosave, bold=False)
+        return True
 
     def _guard_annotation_save(self, path, autosave):
         key = _annotation_key(path)
@@ -1397,23 +1429,37 @@ class MainWindow(QMainWindow, WindowMixin):
             self._annotation_save_error(message, autosave, bold=False)
             return None
 
+        coco = self.label_file_format == LabelFileFormat.COCO
+        context = self._coco_context if coco else None
+        compatible = (context is not None and context.observed.key == key
+                      and context.image_key == _annotation_key(self.file_path))
         try:
             observed = _observe_annotation_target(path)
             if observed.key != key:
                 self._annotation_save_error('"%s" changed while saving. Review it and try again.' % path,
                                             autosave, bold=False)
                 return None
-            if observed.version is None or self._is_yolo_dictionary(path):
-                return observed
-            if self.label_file_format == LabelFileFormat.COCO:
-                data = self._coco_data_for_observation(path, observed)
-                entry = self._coco_writer_entry(path, data)
-                if entry is None:
-                    return observed
-            else:
+            if coco:
+                if key in self._coco_reload_required:
+                    self._annotation_save_error('Reload the image before saving again to "%s".' % path,
+                                                autosave, bold=False)
+                    return None
                 entry = None
+                if observed.version is not None:
+                    data = self._coco_data_for_observation(path, observed)
+                    entry = self._coco_writer_entry(path, data)
+                if compatible and context.entry != entry:
+                    self._annotation_save_error(_COCO_STALE, autosave, bold=False)
+                    return None
+                approval = _COCOApproval(observed, entry)
+                if entry is None:
+                    return approval
+            elif observed.version is None or self._is_yolo_dictionary(path):
+                return observed
+            else:
+                approval = observed
         except _COCO_ERRORS as error:
-            self._annotation_save_error(str(error), autosave)
+            self._annotation_save_error(_COCO_STALE if compatible else str(error), autosave, bold=not compatible)
             return None
 
         source = self._annotation_provenance
@@ -1421,33 +1467,32 @@ class MainWindow(QMainWindow, WindowMixin):
                        and source.key == key and source.format == self.label_file_format
                        and source.kind in ('owned read', 'successful write'))
         reasons = []
-        if entry is None:
+        if not coco:
             authorized = same_source and source.version == observed.version and observed.version[3] is not None
             changed = (source is not None and source.key == key and source.version is not None
                        and source.version != observed.version)
         else:
-            authorized = same_source and source.entry == entry
-            changed = (source is not None and source.key == key and source.entry is not None
-                       and source.entry.id == entry.id and source.entry != entry)
+            authorized = compatible and same_source and source.entry == entry
+            changed = False
         if changed:
             reasons.append('This file changed after it was loaded.')
         skipped = self._competing_yolo_skips.get(key) if self.label_file_format == LabelFileFormat.YOLO else None
         if skipped:
             reasons.append('Saving will discard %d malformed YOLO rows.' % skipped)
         if authorized and not skipped:
-            return observed
+            return approval
         if autosave:
             self.status('Auto Save paused: rewriting "%s" requires confirmation. Use Save to review.' % path)
             return None
         if self._confirm_overwrite(path, ' '.join(reasons)) and self._annotation_target_current(path, observed, autosave):
-            return observed
+            return approval
         return None
 
     def _is_yolo_dictionary(self, path):
         return (self.label_file_format == LabelFileFormat.YOLO
                 and os.path.normcase(os.path.basename(path)) == 'classes.txt')
 
-    def _record_annotation_write(self, path, first_save):
+    def _record_annotation_write(self, path, first_save, *, coco_result=None, autosave=False):
         key = _annotation_key(path)
         version, entry = None, None
         authority = False
@@ -1455,10 +1500,11 @@ class MainWindow(QMainWindow, WindowMixin):
             observed = _observe_annotation_target(path)
             key = observed.key
             if observed.version is not None and observed.version[3] is not None:
-                if self.label_file_format == LabelFileFormat.COCO:
+                if coco_result is not None:
                     data = self._coco_data_for_observation(path, observed)
-                    entry = self._coco_writer_entry(path, data)
-                    authority = entry is not None and _observe_annotation_target(path) == observed
+                    image = coco_result.entry.snapshot[0]
+                    entry = resolve_coco_output(data, image['file_name'], coco_result.entry.id)
+                    authority = entry == coco_result.entry and _observe_annotation_target(path) == observed
                 else:
                     stem, _ = annotation_stems(self.file_path, self.dir_name, self.default_save_dir)
                     default = stem + SIDECAR_EXTENSIONS[self.label_file_format]
@@ -1468,19 +1514,82 @@ class MainWindow(QMainWindow, WindowMixin):
                     version = observed.version
         except _COCO_ERRORS:
             authority = False
+        if coco_result is not None and not authority:
+            self._coco_inspection = None
+            self._coco_reload_required[key] = _annotation_key(self.file_path)
+            return self._annotation_save_error('"%s" was written but could not be verified. Reload the image '
+                                               'before saving to this dataset again.' % path, autosave, bold=False)
         self._competing_yolo_skips.pop(key, None)
         kind = 'successful write' if authority else 'FOREIGN'
         self._annotation_provenance = _AnnotationProvenance(
             _annotation_key(self.file_path), key, self.label_file_format, kind, version, entry if authority else None)
+        return observed if authority else None
+
+    def _coco_save_request(self, path, approval, shapes, crowd):
+        context = self._coco_context
+        entry = approval.entry
+        bound = (context is not None and context.observed.key == approval.observed.key
+                 and entry is not None and entry.id == context.entry.id and entry == context.entry)
+        records = context.records if bound else {}
+        edits = []
+        for shape in shapes:
+            record = records.get(shape)
+            if record is None:
+                edits.append(None)
+                continue
+            moved = any(not math.isclose(current, baseline, rel_tol=0, abs_tol=1e-9)
+                        for current, baseline in zip(self._shape_bounds(shape), record.bounds))
+            edits.append(COCOBoxEdit(entry.id, record.ordinal, moved, shape.label != record.label))
+        crowd_ordinals = tuple(records[shape].ordinal for shape in crowd if shape in records)
+        check = partial(self._require_annotation_target_current, path, approval.observed)
+        request = COCOSaveRequest(entry, bound, crowd_ordinals, check, approval.observed.version is not None)
+        return request, edits
+
+    def _install_coco_write(self, path, observed, result, shapes, edits, crowd, bound):
+        old_records = self._coco_context.records if bound else {}
+        records = {}
+        for shape, edit, ordinal in zip(shapes, edits, result.box_ordinals):
+            bounds = (self._shape_bounds(shape) if edit is None or edit.geometry_changed
+                      else old_records[shape].bounds)
+            records[shape] = _COCOShapeRecord(ordinal, shape.label, bounds)
+        notices = []
+        if bound:
+            for shape in crowd:
+                record = old_records.get(shape)
+                if record is not None and record.ordinal in result.crowd_ordinals:
+                    records[shape] = record._replace(ordinal=result.crowd_ordinals[record.ordinal])
+        elif crowd:
+            notices.append('%d crowd annotations from %s were not written to %s'
+                           % (len(crowd), self._coco_display_path, path))
+            for shape in crowd:
+                if self.canvas.selected_shape is shape:
+                    self.canvas.de_select_shape()
+                    self.canvas.selected_shape_copy = None
+                self.canvas.un_highlight(shape)
+                self.canvas.visible.pop(shape, None)
+                self.canvas.shapes.remove(shape)
+                self.remove_label(shape)
+            if self.no_shapes():
+                for action in self.actions.onShapesPresent:
+                    action.setEnabled(False)
+            self.canvas.update()
+        if result.lost_spatial_data:
+            notices.append('%d edited boxes lost their segmentation/keypoint data' % result.lost_spatial_data)
+        self._coco_context = _COCOContext(observed, _annotation_key(self.file_path), result.entry, records)
+        self._coco_display_path = path
+        self._coco_save_notice = ' '.join(notices)
 
     def save_labels(self, annotation_file_path, *, autosave=False, first_save=False):
+        self._coco_save_notice = ''
         annotation_file_path = self.annotation_save_target(annotation_file_path)
         if annotation_file_path is None:
             return self._annotation_save_error('No COCO dataset target — set a save directory '
                                                'or pick one with File > Export COCO...', autosave)
-        observed = self._guard_annotation_save(annotation_file_path, autosave)
-        if observed is None:
+        approval = self._guard_annotation_save(annotation_file_path, autosave)
+        if approval is None:
             return False
+        coco = self.label_file_format == LabelFileFormat.COCO
+        observed = approval.observed if coco else approval
 
         label_file = self.label_file
         if label_file is None:
@@ -1502,7 +1611,12 @@ class MainWindow(QMainWindow, WindowMixin):
         # a model's un-accepted guess out of every annotation file, in every
         # format. A suggestion becomes saveable only when the user accepts it
         # (AssistController.accept_all clears `provisional`).
-        shapes = [format_shape(shape) for shape in self.canvas.shapes if not shape.provisional]
+        canvas_shapes = [shape for shape in self.canvas.shapes if not shape.provisional]
+        if coco:
+            crowd = [shape for shape in canvas_shapes if shape.coco_crowd]
+            canvas_shapes = [shape for shape in canvas_shapes if not shape.coco_crowd]
+            request, edits = self._coco_save_request(annotation_file_path, approval, canvas_shapes, crowd)
+        shapes = [format_shape(shape) for shape in canvas_shapes]
         try:
             colors = self.line_color.getRgb(), self.fill_color.getRgb()
             if self.label_file_format == LabelFileFormat.YOLO:
@@ -1519,17 +1633,29 @@ class MainWindow(QMainWindow, WindowMixin):
                 label_file.save_create_ml_format(annotation_file_path, shapes, self.file_path, self.image_data,
                                                  self.label_hist, *colors)
             elif self.label_file_format == LabelFileFormat.COCO:
-                label_file.save_coco_format(annotation_file_path, shapes, self.file_path, self.image_data,
-                                            self.label_hist, *colors)
+                for shape, edit in zip(shapes, edits):
+                    shape['coco_edit'] = edit
+                result = label_file.save_coco_format(annotation_file_path, shapes, self.file_path, self.image_data,
+                                                     self.label_hist, *colors, request=request)
             else:
                 raise LabelFileError('Unsupported label file format: %s' % self.label_file_format)
         except (LabelFileError, EnvironmentError, ValueError) as e:
+            if coco:
+                return self._annotation_save_error(str(e), autosave)
             self.error_message(u'Error saving label data', u'<b>%s</b>' % e)
             return False
 
+        if coco:
+            observed = self._record_annotation_write(annotation_file_path, first_save, coco_result=result,
+                                                     autosave=autosave)
+            if not observed:
+                return False
+            self._install_coco_write(annotation_file_path, observed, result, canvas_shapes, edits, crowd, request.bound)
+        else:
+            self._record_annotation_write(annotation_file_path, first_save)
         self.label_file = label_file
-        self._record_annotation_write(annotation_file_path, first_save)
-        self.statusBar().showMessage('Saved to  %s' % annotation_file_path)
+        message = 'Saved to  %s' % annotation_file_path
+        self.statusBar().showMessage(' '.join(filter(None, (message, self._coco_save_notice))))
         self.statusBar().show()
         try:
             print('Image:{0} -> Annotation:{1}'.format(self.file_path, annotation_file_path))
@@ -1539,7 +1665,10 @@ class MainWindow(QMainWindow, WindowMixin):
         return True
 
     def copy_selected_shape(self):
-        self.add_label(self.canvas.copy_selected_shape())
+        shape = self.canvas.copy_selected_shape()
+        if shape is None:
+            return
+        self.add_label(shape)
         # fix copy and delete
         self.shape_selection_changed(True)
 
@@ -1569,6 +1698,9 @@ class MainWindow(QMainWindow, WindowMixin):
         shape = self.items_to_shapes[item]
         label = item.text()
         if label != shape.label:
+            if shape.coco_crowd:
+                item.setText(shape.label)
+                return
             shape.label = item.text()
             shape.line_color = generate_color_by_text(shape.label)
             self.set_dirty()
@@ -1780,6 +1912,9 @@ class MainWindow(QMainWindow, WindowMixin):
             self.add_recent_file(self.file_path)
             self.toggle_actions(True)
             self.show_bounding_box_from_annotation_file(self.file_path)
+            image_key = _annotation_key(self.file_path)
+            self._coco_reload_required = {key: failed_image for key, failed_image in self._coco_reload_required.items()
+                                          if failed_image != image_key}
 
             counter = self.counter_str()
             self.setWindowTitle(__appname__ + ' ' + file_path + ' ' + counter)
@@ -1928,6 +2063,10 @@ class MainWindow(QMainWindow, WindowMixin):
                     self._competing_yolo_skips[key] = item.read.skipped_lines
 
         notices = self._lookup_notices(lookup)
+        if selected is not None and selected.read is not None:
+            hidden_notice = self._coco_hidden_notice(selected.read.coco)
+            if hidden_notice:
+                notices.append(hidden_notice)
         reported_error = False
         conflict = self._lookup_conflict(lookup)
         if conflict:
@@ -2192,6 +2331,8 @@ class MainWindow(QMainWindow, WindowMixin):
 
     def verify_image(self, _value=False):
         if self.file_path is not None:
+            if self.label_file_format == LabelFileFormat.COCO:
+                return self._verify_coco_image()
             if self.label_file is None and not self.save_file():
                 return False
 
@@ -2211,21 +2352,40 @@ class MainWindow(QMainWindow, WindowMixin):
                     self.set_clean()
                 self.paint_canvas()
                 return False
-            if self.label_file_format == LabelFileFormat.COCO:
-                # COCO has no schema slot for verified (nor for difficult), so the
-                # writer drops it and the reader reports False. Say so: a flag that
-                # silently evaporates on the next load is worse than one the user
-                # knows is session-only.
-                self.status('Verified — note: COCO stores no verified/difficult '
-                            'flag, so it is not written to the dataset json.')
             return True
+
+    def _verify_coco_image(self):
+        label_file = self.label_file
+        canvas_verified, dirty = self.canvas.verified, self.dirty
+        label_verified = label_file.verified if label_file is not None else canvas_verified
+        self.canvas.verified = not label_verified
+        if label_file is not None:
+            label_file.verified = self.canvas.verified
+        self.paint_canvas()
+        self.set_dirty()
+        if not self.save_file():
+            self.canvas.verified = canvas_verified
+            if label_file is not None:
+                label_file.verified = label_verified
+            if dirty:
+                self.set_dirty()
+            else:
+                self.set_clean()
+            self.paint_canvas()
+            return False
+        message = 'Verified — note: COCO stores no verified/difficult flag, so it is not written to the dataset json.'
+        self.status(' '.join(filter(None, (message, self._coco_save_notice))))
+        return True
 
     def open_prev_image(self, _value=False):
         # Proceeding prev image without dialog if having any label
+        notice = ''
         if self.auto_saving.isChecked():
             if self.default_save_dir is not None:
-                if self.dirty and not self.save_file(autosave=True):
-                    return False
+                if self.dirty:
+                    if not self.save_file(autosave=True):
+                        return False
+                    notice = self._coco_save_notice
             else:
                 self.change_save_dir_dialog(reload_annotations=False)
                 return
@@ -2244,13 +2404,18 @@ class MainWindow(QMainWindow, WindowMixin):
             filename = self.m_img_list[self.cur_img_idx]
             if filename:
                 self.load_file(filename)
+                if notice:
+                    self.status('%s %s' % (self.statusBar().currentMessage(), notice))
 
     def open_next_image(self, _value=False):
         # Proceeding next image without dialog if having any label
+        notice = ''
         if self.auto_saving.isChecked():
             if self.default_save_dir is not None:
-                if self.dirty and not self.save_file(autosave=True):
-                    return False
+                if self.dirty:
+                    if not self.save_file(autosave=True):
+                        return False
+                    notice = self._coco_save_notice
             else:
                 self.change_save_dir_dialog(reload_annotations=False)
                 return
@@ -2275,6 +2440,8 @@ class MainWindow(QMainWindow, WindowMixin):
 
         if filename:
             self.load_file(filename)
+            if notice:
+                self.status('%s %s' % (self.statusBar().currentMessage(), notice))
 
     def open_file(self, _value=False):
         if not self.may_continue():
@@ -2699,7 +2866,10 @@ class MainWindow(QMainWindow, WindowMixin):
             self.set_dirty()
 
     def delete_selected_shape(self):
-        self.remove_label(self.canvas.delete_selected())
+        shape = self.canvas.delete_selected()
+        if shape is None:
+            return
+        self.remove_label(shape)
         self.set_dirty()
         if self.no_shapes():
             for action in self.actions.onShapesPresent:
@@ -2722,16 +2892,13 @@ class MainWindow(QMainWindow, WindowMixin):
             self.set_dirty()
 
     def copy_shape(self):
-        if self.canvas.selected_shape is None:
-            # True if one accidentally touches the left mouse button before releasing
-            return
-        self.canvas.end_move(copy=True)
-        self.add_label(self.canvas.selected_shape)
-        self.set_dirty()
+        if self.canvas.end_move(copy=True):
+            self.add_label(self.canvas.selected_shape)
+            self.set_dirty()
 
     def move_shape(self):
-        self.canvas.end_move(copy=False)
-        self.set_dirty()
+        if self.canvas.end_move(copy=False):
+            self.set_dirty()
 
     def load_predefined_classes(self, predef_classes_file):
         if os.path.exists(predef_classes_file) is True:
@@ -2799,6 +2966,8 @@ class MainWindow(QMainWindow, WindowMixin):
 
     def _clear_annotation_state(self):
         self._annotation_provenance = None
+        self._coco_context = None
+        self._coco_display_path = None
         self._unreadable_annotations = set()
         self._annotation_refusals = {}
         self._annotation_choices = []
@@ -2831,7 +3000,14 @@ class MainWindow(QMainWindow, WindowMixin):
                     return _AnnotationRead([], False, 0, True)
                 raise
         elif format_ == LabelFileFormat.COCO:
-            reader = COCOReader(path, file_path)
+            observed = _observe_annotation_target(path)
+            data = self._coco_data_for_observation(path, observed, action='reading')
+            reader = COCOReader(path, file_path, dataset=data)
+            entry = self._coco_read_entry(path, file_path, data, reader)
+            if _observe_annotation_target(path) != observed:
+                raise _UninspectableAnnotation('"%s" changed while reading.' % path)
+            coco = _COCORead(path, observed, entry, reader.shape_metadata, reader.hidden_rows, reader.crowd_rows)
+            return _AnnotationRead(reader.get_shapes(), reader.verified, 0, reader.found_image, coco)
         else:
             reader = CreateMLReader(path, file_path)
         return _AnnotationRead(reader.get_shapes(), reader.verified,
@@ -2842,7 +3018,12 @@ class MainWindow(QMainWindow, WindowMixin):
         if candidate.error is None:
             try:
                 candidate.read = self._read_annotation(candidate.path, candidate.format, file_path, image=image)
+                if candidate.read.coco is not None:
+                    observed = candidate.read.coco.observed
+                    if observed != _AnnotationObservation(candidate.key, candidate.version):
+                        raise _UninspectableAnnotation('"%s" changed while reading.' % candidate.path)
             except _READ_ERRORS as error:
+                candidate.read = None
                 candidate.error = error
 
     def _read_explicit_annotation(self, path, format_, file_path, *, sniff=False):
@@ -2877,44 +3058,33 @@ class MainWindow(QMainWindow, WindowMixin):
                            '<b>Could not load "%s"</b>.<br/>%s'
                            % (escape(path, quote=False), escape(str(error), quote=False)))
 
-    def _coco_read_entry(self, path, observed, file_path):
-        data = self._coco_data_for_observation(path, observed)
-        writer_entry = self._coco_writer_entry(path, data)
-        if writer_entry is None:
+    def _coco_read_entry(self, path, file_path, data, reader):
+        if reader.entry is None:
             return None
-
-        # The reader accepts an exact name or a unique basename ID. The ID
-        # must also identify one row and be the ID the writer actually reuses.
-        wanted = _match_key(dataset_relative_name(file_path, path))
-        basename = _match_key(os.path.basename(file_path))
-        exact, by_basename = set(), set()
-        for row in data['images']:
-            image_id = row.get('id')
-            if image_id is None:
-                continue
-            filename = _match_key(row.get('file_name', ''))
-            if filename == wanted:
-                exact.add(image_id)
-            elif _match_key(os.path.basename(_to_posix(row.get('file_name', '')))) == basename:
-                by_basename.add(image_id)
-        if ((exact or by_basename) == {writer_entry.id}
-                and sum(row.get('id') == writer_entry.id for row in data['images']) == 1
-                and _observe_annotation_target(path) == observed):
-            return writer_entry
+        writer_entry = self._coco_writer(file_path).entry_for(data, path)
+        if writer_entry is not None and writer_entry.snapshot[0] is reader.entry.snapshot[0]:
+            return reader.entry
         return None
+
+    @staticmethod
+    def _coco_hidden_notice(coco):
+        if coco is not None and coco.hidden_rows:
+            return '%d COCO annotations in %s are hidden and preserved.' % (coco.hidden_rows, coco.source)
+        return ''
 
     def _record_annotation_read(self, candidate, file_path, owned):
         key = candidate.key
         version, entry = None, None
-        try:
-            observed = _observe_annotation_target(candidate.path)
-            if (candidate.version is not None and candidate.version[3] is not None
-                    and observed == _AnnotationObservation(key, candidate.version)):
-                version = candidate.version
-                if candidate.format == LabelFileFormat.COCO:
-                    entry = self._coco_read_entry(candidate.path, observed, file_path)
-        except _COCO_ERRORS:
-            pass
+        if candidate.read.coco is not None:
+            version, entry = candidate.read.coco.observed.version, candidate.read.coco.entry
+        else:
+            try:
+                observed = _observe_annotation_target(candidate.path)
+                if (candidate.version is not None and candidate.version[3] is not None
+                        and observed == _AnnotationObservation(key, candidate.version)):
+                    version = candidate.version
+            except _COCO_ERRORS:
+                pass
         kind = 'owned read' if owned else 'FOREIGN'
         self._annotation_provenance = _AnnotationProvenance(
             _annotation_key(file_path), key, candidate.format, kind, version, entry)
@@ -2969,7 +3139,12 @@ class MainWindow(QMainWindow, WindowMixin):
         self._select_annotation_format(candidate, file_path, pin=not previous)
         if choosing:
             self.set_clean()
-        self.load_labels(candidate.read.shapes)
+        shapes = candidate.read.shapes
+        coco = candidate.read.coco
+        if previous and coco is not None:
+            shapes = [shape for shape, (_, crowd) in zip(shapes, coco.shape_metadata) if not crowd]
+            coco = None
+        self.load_labels(shapes, coco=coco)
         self.canvas.verified = candidate.read.verified
         if self.label_file is not None:
             self.label_file.verified = candidate.read.verified
@@ -2978,6 +3153,11 @@ class MainWindow(QMainWindow, WindowMixin):
             self.set_dirty()
         else:
             self._record_annotation_read(candidate, file_path, owned)
+            if coco is not None:
+                self._coco_reload_required.pop(coco.observed.key, None)
+                notice = self._coco_hidden_notice(coco)
+                if notice:
+                    self.status(notice)
 
         if choosing:
             for index, item in enumerate(self._annotation_choices):
@@ -3072,6 +3252,14 @@ class MainWindow(QMainWindow, WindowMixin):
                     if notices:
                         self.status(' '.join(notices))
                     return False
+                coco = candidate.read.coco
+                if coco is not None and candidate.read.found_image:
+                    if not any(not crowd for _, crowd in coco.shape_metadata):
+                        self.status('There are no editable COCO boxes to copy from %s.' % coco.source)
+                        return False
+                    if coco.crowd_rows:
+                        notices.append('%d crowd annotations from %s were omitted when copying boxes.'
+                                       % (coco.crowd_rows, coco.source))
                 self._load_annotation(candidate.path, candidate.format, prev_file_path,
                                       candidate=candidate, previous=True)
             if notices:

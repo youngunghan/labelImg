@@ -56,7 +56,7 @@ class LabelFile(object):
 
 
     def save_coco_format(self, filename, shapes, image_path, image_data, class_list,
-                         line_color=None, fill_color=None, database_src=None):
+                         line_color=None, fill_color=None, database_src=None, *, request=None):
         # filename is the dataset json (one file for many images), not a
         # per-image sidecar — the writer merges this image into it.
         img_folder_path = os.path.dirname(image_path)
@@ -74,15 +74,17 @@ class LabelFile(object):
                             image_shape, local_img_path=image_path)
         writer.verified = self.verified
 
-        for shape in shapes:
-            points = shape['points']
-            label = shape['label']
-            difficult = int(shape['difficult'])
-            bnd_box = LabelFile.convert_points_to_bnd_box(points)
-            writer.add_bnd_box(bnd_box[0], bnd_box[1], bnd_box[2], bnd_box[3], label, difficult)
-
         try:
-            writer.save(target_file=filename, class_list=class_list)
+            for shape in shapes:
+                edit = shape.get('coco_edit')
+                if edit is None or edit.geometry_changed:
+                    box = self.convert_points_to_bnd_box(shape['points'])
+                    writer.add_bnd_box(*box, shape['label'], int(shape['difficult']))
+                else:
+                    writer.box_list.append({'name': shape['label']})
+                if edit is not None:
+                    writer.box_list[-1]['edit'] = edit
+            return writer.save(target_file=filename, class_list=class_list, request=request)
         except (OSError, TypeError, ValueError, OverflowError) as error:
             raise LabelFileError(str(error)) from error
 

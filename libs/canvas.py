@@ -106,7 +106,10 @@ class Canvas(QWidget):
             self.h_vertex = self.h_shape = None
 
     def selected_vertex(self):
-        return self.h_vertex is not None
+        return self.h_vertex is not None and self.h_shape is not None and not self.h_shape.coco_crowd
+
+    def editable_selection(self):
+        return self.selected_shape is not None and not self.selected_shape.coco_crowd
 
     def mouseMoveEvent(self, ev):
         """Update line with last point and current coordinates."""
@@ -166,17 +169,21 @@ class Canvas(QWidget):
 
         # Polygon copy moving.
         if Qt.RightButton & ev.buttons():
+            if not self.editable_selection():
+                return
             if self.selected_shape_copy and self.prev_point:
                 self.override_cursor(CURSOR_MOVE)
                 self.bounded_move_shape(self.selected_shape_copy, pos)
                 self.repaint()
-            elif self.selected_shape:
+            else:
                 self.selected_shape_copy = self.selected_shape.copy()
                 self.repaint()
             return
 
         # Polygon/Vertex moving.
         if Qt.LeftButton & ev.buttons():
+            if self.selected_shape is not None and self.selected_shape.coco_crowd:
+                return
             if self.selected_vertex():
                 self.bounded_move_vertex(pos)
                 self.shapeMoved.emit()
@@ -189,7 +196,7 @@ class Canvas(QWidget):
                 current_height = abs(point1.y() - point3.y())
                 self.parent().window().label_coordinates.setText(
                         'Width: %d, Height: %d / X: %d; Y: %d' % (current_width, current_height, pos.x(), pos.y()))
-            elif self.selected_shape and self.prev_point:
+            elif self.editable_selection() and self.prev_point:
                 self.override_cursor(CURSOR_MOVE)
                 self.bounded_move_shape(self.selected_shape, pos)
                 self.shapeMoved.emit()
@@ -216,7 +223,7 @@ class Canvas(QWidget):
         # Update shape/vertex fill and tooltip value accordingly.
         self.setToolTip("Image")
         priority_list = self.shapes + ([self.selected_shape] if self.selected_shape else [])
-        for shape in reversed([s for s in priority_list if self.isVisible(s)]):
+        for shape in reversed([s for s in priority_list if self.isVisible(s) and not s.coco_crowd]):
             # Look for a nearby vertex to highlight. If that fails,
             # check if we happen to be inside a shape.
             index = shape.nearest_vertex(pos, self.epsilon)
@@ -298,7 +305,8 @@ class Canvas(QWidget):
                 QApplication.restoreOverrideCursor()
 
     def end_move(self, copy=False):
-        assert self.selected_shape and self.selected_shape_copy
+        if not self.editable_selection() or self.selected_shape_copy is None or self.selected_shape_copy.coco_crowd:
+            return False
         shape = self.selected_shape_copy
         # del shape.fill_color
         # del shape.line_color
@@ -310,6 +318,7 @@ class Canvas(QWidget):
         else:
             self.selected_shape.points = [p for p in shape.points]
         self.selected_shape_copy = None
+        return True
 
     def hide_background_shapes(self, value):
         self.hide_background = value
@@ -354,6 +363,9 @@ class Canvas(QWidget):
 
     def select_shape(self, shape):
         self.de_select_shape()
+        if shape.coco_crowd:
+            self.un_highlight()
+            self.selected_shape_copy = None
         shape.selected = True
         self.selected_shape = shape
         self.set_hiding()
@@ -369,7 +381,7 @@ class Canvas(QWidget):
             self.select_shape(shape)
             return self.h_vertex
         for shape in reversed(self.shapes):
-            if self.isVisible(shape) and shape.contains_point(point):
+            if not shape.coco_crowd and self.isVisible(shape) and shape.contains_point(point):
                 self.select_shape(shape)
                 self.calculate_offsets(shape, point)
                 return self.selected_shape
@@ -398,6 +410,8 @@ class Canvas(QWidget):
         return x, y, False
 
     def bounded_move_vertex(self, pos):
+        if not self.selected_vertex():
+            return
         index, shape = self.h_vertex, self.h_shape
         point = shape[index]
         if self.out_of_pixmap(pos):
@@ -434,7 +448,7 @@ class Canvas(QWidget):
         shape.move_vertex_by(left_index, left_shift)
 
     def bounded_move_shape(self, shape, pos):
-        if self.out_of_pixmap(pos):
+        if shape.coco_crowd or self.out_of_pixmap(pos):
             return False  # No need to move
         o1 = pos + self.offsets[0]
         if self.out_of_pixmap(o1):
@@ -464,7 +478,7 @@ class Canvas(QWidget):
             self.update()
 
     def delete_selected(self):
-        if self.selected_shape:
+        if self.editable_selection():
             shape = self.selected_shape
             self.un_highlight(shape)
             self.shapes.remove(self.selected_shape)
@@ -473,7 +487,7 @@ class Canvas(QWidget):
             return shape
 
     def copy_selected_shape(self):
-        if self.selected_shape:
+        if self.editable_selection():
             shape = self.selected_shape.copy()
             self.de_select_shape()
             self.shapes.append(shape)
@@ -645,7 +659,8 @@ class Canvas(QWidget):
             self.move_one_pixel('Down')
 
     def move_one_pixel(self, direction):
-        # print(self.selectedShape.points)
+        if not self.editable_selection():
+            return
         if direction == 'Left' and not self.move_out_of_bound(QPointF(-1.0, 0)):
             # print("move Left one pixel")
             self.selected_shape.points[0] += QPointF(-1.0, 0)
@@ -679,6 +694,8 @@ class Canvas(QWidget):
 
     def set_last_label(self, text, line_color=None, fill_color=None):
         assert text
+        if self.shapes[-1].coco_crowd:
+            return None
         self.shapes[-1].label = text
         if line_color:
             self.shapes[-1].line_color = line_color
@@ -690,6 +707,8 @@ class Canvas(QWidget):
 
     def undo_last_line(self):
         assert self.shapes
+        if self.shapes[-1].coco_crowd:
+            return
         self.current = self.shapes.pop()
         self.current.set_open()
         self.line.points = [self.current[-1], self.current[0]]
@@ -697,6 +716,8 @@ class Canvas(QWidget):
 
     def reset_all_lines(self):
         assert self.shapes
+        if self.shapes[-1].coco_crowd:
+            return
         self.current = self.shapes.pop()
         self.current.set_open()
         self.line.points = [self.current[-1], self.current[0]]

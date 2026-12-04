@@ -773,7 +773,7 @@ def test_export_and_coco_save_as_restore_pin_and_format(dataset, open_session, m
         assert args[-1] == QFileDialog.DontConfirmOverwrite
         return str(target.with_suffix('')), ''
 
-    def fail(label_file, path, *args):
+    def fail(label_file, path, *args, **kwargs):
         writes.append(path)
         raise PermissionError('injected export failure')
 
@@ -1097,8 +1097,17 @@ def test_coco_entry_snapshot_ignores_unrelated_edits_and_rechecks_confirmation(d
     original = target.read_bytes()
     _edit(session, [], 'second')
     calls = _confirm(monkeypatch, window)
-    assert window.save_file() is False and calls == [(str(target), 'This file changed after it was loaded.')]
+    canvas = tuple(window.canvas.shapes)
+    monkeypatch.setattr(LabelFile, 'save_coco_format', lambda *args, **kwargs: pytest.fail('Writer dispatched'))
+    assert window.save_file() is False and not calls
     assert target.read_bytes() == original and window.dirty
+    assert tuple(window.canvas.shapes) == canvas and _canvas_labels(window) == ['second']
+    assert 'Export COCO…' in session.errors[-1][1] and 'reload the image and discard edits' in session.errors[-1][1]
+
+    _open_picker(monkeypatch, target)
+    assert window.open_annotation_dialog() is True
+    assert window._annotation_provenance.kind == 'FOREIGN' and window._annotation_provenance.entry.id == 7
+    _edit(session, [], 'second')
 
     def confirm(path, reason):
         calls.append((path, reason))
@@ -1108,7 +1117,7 @@ def test_coco_entry_snapshot_ignores_unrelated_edits_and_rechecks_confirmation(d
 
     monkeypatch.setattr(window, '_confirm_overwrite', confirm)
     assert window.save_file() is False
-    assert len(calls) == 2 and calls[0] == calls[1]
+    assert calls == [(str(target), '')]
     assert load_coco_dataset(target) == current
     assert 'changed while saving' in session.errors[-1][1] and _canvas_labels(window) == ['second']
 
@@ -1312,7 +1321,7 @@ def test_coco_existing_dataset_save_reuses_guard_cache_and_refreshes_baseline(da
         calls.clear()
         _edit(session, [], 'pending')
         assert window.save_file() is True
-        assert calls == [(action, str(target)) for action in ('sync', 'sync', 'inspect', 'sync')]
+        assert calls == [(action, str(target)) for action in ('sync', 'sync', 'inspect')]
         assert window._annotation_provenance.entry.id == baseline.entry.id == 1
         assert window._annotation_provenance.version != baseline.version
         baseline = window._annotation_provenance

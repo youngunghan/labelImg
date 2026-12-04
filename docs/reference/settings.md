@@ -18,7 +18,7 @@ labelImg는 UI 상태를 **사용자 홈 디렉터리의 `~/.labelImgSettings.pk
 | `reset()` | `:40-45` | pkl 파일 삭제, `data={}`, `path=None` |
 
 - 시작 시 `MainWindow.__init__`이 `Settings().load()`로 메모리에 올린다.
-- 창 닫기 요청 시 `closeEvent`(`labelImg.py:1990`)가 아래 키를 기록하고 `save()`한다(`labelImg.py:2033`). 미저장 확인에서 저장이 실패하거나 취소되면 창은 열린 채로 유지되고, 설정 기록은 계속 실행된다.
+- 창 닫기 요청 시 `closeEvent`(`labelImg.py:2129`)가 아래 키를 기록하고 `save()`한다(`labelImg.py:2033`). 미저장 확인에서 저장이 실패하거나 취소되면 창은 열린 채로 유지되고, 설정 기록은 계속 실행된다.
 
 > ⚠️ `load()`가 손상된 pkl을 조용히 무시하므로(빈 설정으로 동작), 설정이 이상하면 파일을 지우는 게 가장 확실하다 → [../how-to/reset-and-troubleshoot.md](../how-to/reset-and-troubleshoot.md).
 > ⚠️ `reset()` 이후 `path=None`이라 그 세션의 이후 `save()`는 저장되지 않는다(`settings.py:24,45`).
@@ -53,7 +53,7 @@ labelImg는 UI 상태를 **사용자 홈 디렉터리의 `~/.labelImgSettings.pk
 
 > ℹ️ **기록 조건**: `filename`은 단일 파일 모드에서만 실제 경로가 저장되고 폴더를 연 상태로 종료하면 `''`가 저장된다(`labelImg.py:1982-1985`). `savedir`·`lastOpenDir`도 종료 시점에 해당 경로가 존재하지 않으면 `''`로 기록된다(`labelImg.py:1994-2002`).
 
-> ℹ️ **시작 시 우선순위 (로컬 수정, 2026-07-03)**: `labelImg.py 이미지폴더 [클래스파일] [저장폴더]` 형태로 명령줄 인자를 주고 시작하면, `__init__`(`labelImg.py:837`)이 `open_dir_dialog(dir_path=이미지폴더, silent=True)`를 호출하고 `open_dir_dialog`(`labelImg.py:2119-2128`)는 **명시된 `dir_path`를 pkl의 `lastOpenDir`보다 우선**한다. 다이얼로그를 취소하면 미저장 확인 전에 반환한다. 폴더를 선택하면 기존 경로에서 한 번 확인하고, 동의를 얻은 뒤 저장 루트와 스캔을 바꾼다(`labelImg.py:2135-2146`). 이때 `default_save_dir`도 설정되는데, 명령줄 저장폴더 인자가 있으면 그것을 유지하고 없으면 연 폴더가 된다(`labelImg.py:2141-2144`). 따라서 pkl의 `savedir`·`lastOpenDir`는 그 세션에서 무시되고, 종료 시 새 값으로 갱신된다. pkl의 `savedir`는 명령줄 저장폴더 인자가 없을 때만 시작 시 적용된다(`labelImg.py:786-789`). (수정 전에는 pkl의 `lastOpenDir`가 명령줄 폴더보다 우선되어 라벨 XML을 찾지 못하는 문제가 있었다.)
+> ℹ️ **시작 시 우선순위 (로컬 수정, 2026-07-03)**: `labelImg.py 이미지폴더 [클래스파일] [저장폴더]` 형태로 명령줄 인자를 주고 시작하면, `__init__`(`labelImg.py:837`)이 `open_dir_dialog(dir_path=이미지폴더, silent=True)`를 호출하고 `open_dir_dialog`(`labelImg.py:2258-2267`)는 **명시된 `dir_path`를 pkl의 `lastOpenDir`보다 우선**한다. 다이얼로그를 취소하면 미저장 확인 전에 반환한다. 폴더를 선택하면 기존 경로에서 한 번 확인하고, 동의를 얻은 뒤 저장 루트와 스캔을 바꾼다(`labelImg.py:2135-2146`). 이때 `default_save_dir`도 설정되는데, 명령줄 저장폴더 인자가 있으면 그것을 유지하고 없으면 연 폴더가 된다(`labelImg.py:2141-2144`). 따라서 pkl의 `savedir`·`lastOpenDir`는 그 세션에서 무시되고, 종료 시 새 값으로 갱신된다. pkl의 `savedir`는 명령줄 저장폴더 인자가 없을 때만 시작 시 적용된다(`labelImg.py:786-789`). (수정 전에는 pkl의 `lastOpenDir`가 명령줄 폴더보다 우선되어 라벨 XML을 찾지 못하는 문제가 있었다.)
 
 ## 기타 상수
 

@@ -37,21 +37,21 @@
 | `import_dir_images` / `scan_all_images` / `open_next_image` / `open_prev_image` | `:2156` / `:2053` / `:2248` / `:2223` | 디렉터리를 스캔한 뒤 첫 이미지를 직접 로드. 탐색은 미저장 자동 저장이 실패하면 중단하고 기본 저장 폴더가 없으면 선택 창만 연다 |
 | `save_file` / `save_file_as` / `_save_file` | `:2293` / `:2311` / `:2338` | 일반 저장은 `annotation_stems`(`:170-187`)로 경로를 계산. Save As는 지정 경로. `_save_file`은 성공 후 수정 상태를 지우고 실제 경로를 표시 |
 | `yolo_dataset_classes_context` / `may_continue` | `:935` / `:2671` | YOLO 사전 및 고아 후보 전달 · 미저장 확인에서 Yes의 경우 저장 성공 여부 반환 |
-| `classify_current_image` / `undo_classify` / `create_classify_actions` / `edit_classify_categories` / `rebuild_classify_actions` | `:2370` / `:2538` / `:2577` / `:2590` / `:2649` | (로컬 확장) 사용자 정의 카테고리(기본 g→good·b→bad, `SETTING_CLASSIFY_TARGETS`) 단축키로 현재 이미지+라벨(.xml/.txt/.json)을 형제 폴더 `<폴더>_<이름>`으로 이동 후 다음 이미지 표시, Ctrl+Z로 직전 분류 원복. File > Edit Classify Categories로 카테고리를 라이브 편집(메뉴/단축키 재구성, 재시작 불필요). 기본 사이드카 또는 선택된 절대 경로 일치 플랫 VOC를 함께 옮기고, 남은 플랫 파일은 상태바에 경로를 표시한다. 내부 헬퍼 `_cleanup_dest_dir` `:2402` / `_taken` `:2417` / `_rollback` `:2430` |
+| `classify_current_image` / `undo_classify` / `create_classify_actions` / `edit_classify_categories` / `rebuild_classify_actions` | `:2370` / `:2538` / `:2577` / `:2590` / `:2649` | (로컬 확장) 사용자 정의 카테고리(기본 g→good·b→bad, `SETTING_CLASSIFY_TARGETS`) 단축키로 현재 이미지+라벨(.xml/.txt/.json)을 형제 폴더 `<폴더>_<이름>`으로 이동 후 다음 이미지 표시, Ctrl+Z로 직전 분류 원복. File > Edit Classify Categories로 카테고리를 라이브 편집(메뉴/단축키 재구성, 재시작 불필요). 기본 사이드카 또는 선택된 절대 경로 일치 플랫 VOC를 함께 옮기고, 남은 플랫 파일은 상태바에 경로를 표시한다. 내부 헬퍼 `_cleanup_dest_dir` `:2569` / `_taken` `:2584` / `_rollback` `:2597` |
 | `get_persistent_classes_file` / `edit_default_classes` / `reload_predefined_classes` | `:2746` / `:2766` / `:2785` | (로컬 확장) `predefined_classes.txt` 영속 경로 결정(frozen exe면 exe 옆 파일, 없으면 번들 기본으로 부트스트랩) · Edit Default Classes 다이얼로그(Ctrl+Shift+E, 저장 후 리로드) · 클래스 목록 리로드(`label_hist`·`default_label`·`LabelDialog`·기본라벨 콤보 갱신) |
 | `_read_annotation` / `_load_annotation` | `:2812` / `:2947` | 리더를 선택하고 검증된 박스를 표시한다. 현재 이미지에서 로드에 실패한 파일의 경로는 저장 거부 집합에 들어간다. |
 | `import_coco_dialog` / `export_coco_dialog` | `:2999` / `:3029` | Import는 선택한 데이터셋을 검증한 후 포맷과 저장 대상을 갱신한다. Export는 현재 이미지를 지정한 파일에 병합한다. |
-| `closeEvent` | `:1991` | 대부분의 `SETTING_*` 키(창 크기/위치, 색상, 마지막 포맷 등) 기록 후 `Settings.save()`(`:2047`). 저장 실패나 취소로 닫기가 거부되어도 창 설정은 기록한다. `SETTING_MODEL_BACKEND`만 예외로 **조건부** 기록이다 — `self.assist.backend_name`이 실제로 설정된 값일 때만 쓰고, 아무것도 설정되지 않았으면 그 키를 아예 쓰지 않는다(레거시 키가 남아 있으면 지운다, `:2024-2045`) → [settings.md](settings.md) |
+| `closeEvent` | `:1991` | 대부분의 `SETTING_*` 키(창 크기/위치, 색상, 마지막 포맷 등) 기록 후 `Settings.save()`(`:2186`). 저장 실패나 취소로 닫기가 거부되어도 창 설정은 기록한다. `SETTING_MODEL_BACKEND`만 예외로 **조건부** 기록이다 — `self.assist.backend_name`이 실제로 설정된 값일 때만 쓰고, 아무것도 설정되지 않았으면 그 키를 아예 쓰지 않는다(레거시 키가 남아 있으면 지운다, `:2024-2045`) → [settings.md](settings.md) |
 
 주의: 소스가 수정되면 (특히 후반부) 라인 번호가 밀릴 수 있다 — 정확한 위치는 심볼명 검색으로 재확인한다.
 
-## `libs/canvas.py` (748줄) — `Canvas(QWidget)`
+## `libs/canvas.py` (769줄) — `Canvas(QWidget)`
 
 드로잉/편집 캔버스. 시그널 7종: `zoomRequest`,`lightRequest`,`scrollRequest`,`newShape`,`selectionChanged`,`shapeMoved`,`drawingPolygon`(`:24-31`). 모드 `CREATE,EDIT`(`:33`), `epsilon=24.0`(정점 근접).
 
-주요 메서드: `mouseMoveEvent`(`:111`)·`mousePressEvent`(`:258`)·`mouseReleaseEvent`(`:278`)·`handle_drawing`(`:322`)·`finalise`(`:574`)·`bounded_move_vertex`(`:400`)·`bounded_move_shape`(`:436`)·`select_shape`/`select_shape_point`(`:355`/`:363`)·`paintEvent`(`:495`)·`transform_pos`(`:557`)·`wheelEvent`(`:605`)·`keyPressEvent`(`:629`)·`load_pixmap`(`:708`)·`load_shapes`(`:713`).
+주요 메서드: `mouseMoveEvent`(`:114`)·`mousePressEvent`(`:265`)·`mouseReleaseEvent`(`:285`)·`handle_drawing`(`:331`)·`finalise`(`:588`)·`bounded_move_vertex`(`:412`)·`bounded_move_shape`(`:450`)·`select_shape`/`select_shape_point`(`:364`/`:375`)·`paintEvent`(`:509`)·`transform_pos`(`:571`)·`wheelEvent`(`:619`)·`keyPressEvent`(`:643`)·`load_pixmap`(`:729`)·`load_shapes`(`:734`).
 
-## `libs/shape.py` (246줄) — `Shape`
+## `libs/shape.py` (247줄) — `Shape`
 
 박스 1개. 상수 `P_SQUARE/P_ROUND`(`:24`), `MOVE_VERTEX/NEAR_VERTEX`(`:26`). 지오메트리 종류 `RECT/POLYGON/POINT/LINE`(포크, ML-assist 대비, `:31-34` — Phase 1은 사각형만 그리지만 나중 단계가 도형 종류를 재정의하지 않고 추가할 수 있게 상수만 미리 마련해둠). 클래스 변수 색상·`point_size=16`·`scale`·`label_font_size=8`(`:38-47`).
 
@@ -64,7 +64,7 @@
 
 메서드: `add_point`(`:89`)·`pop_point`(`:93`)·`close`(`:81`)·`is_closed`(`:98`)·`set_open`(`:101`)·`reach_max_points`(`:84`, `len>=4`)·`paint`(`:104`)·`draw_vertex`(`:166`)·`nearest_vertex`(`:184`)·`contains_point`(`:193`)·`make_path`(`:196`)·`bounding_rect`(`:202`)·`move_by`(`:205`)·`move_vertex_by`(`:208`)·`highlight_vertex`/`highlight_clear`(`:211`)·`copy`(`:218`)·`__len__/__getitem__/__setitem__`(`:239`).
 
-## `libs/labelFile.py` (216줄)
+## `libs/labelFile.py` (218줄)
 
 | 심볼 | 위치 | 역할 |
 |---|---|---|
@@ -86,7 +86,7 @@
 | `libs/pascal_voc_io.py` (161줄) | `PascalVocWriter` / `PascalVocReader` | `:15` / `:127` |
 | `libs/yolo_io.py` (341줄) | `YoloParseError` / `YoloSaveError` / `parse_yolo_classes` / `YOLOWriter` / `YoloReader` | `:18` / `:22` / `:26` / `:151` / `:256` |
 | `libs/create_ml_io.py` (160줄) | `CreateMLWriter` / `CreateMLReader` | `:13` / `:96` |
-| `libs/coco_io.py` (354줄, 포크) | `COCOParseError` / `COCOWriter` / `COCOReader` | `:22` / `:137` / `:279` |
+| `libs/coco_io.py` (474줄, 포크) | `COCOParseError` / `COCOWriter` / `COCOReader` | `:24` / `:269` / `:438` |
 
 상세 포맷 → [formats.md](formats.md).
 

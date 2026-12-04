@@ -3,6 +3,8 @@
 import json
 import math
 import os
+from dataclasses import dataclass
+from typing import Callable, Optional
 
 from libs.atomic_io import atomic_write_bytes
 from libs.constants import DEFAULT_ENCODING
@@ -112,6 +114,10 @@ def load_coco_dataset(json_path):
     except (OSError, ValueError, RecursionError) as error:
         raise COCOParseError('Invalid COCO dataset "%s": %s' % (json_path, error)) from error
 
+    return _validate_dataset(data, json_path)
+
+
+def _validate_dataset(data, json_path):
     if not is_coco_dict(data):
         raise COCOParseError('"%s" is not a COCO dataset json (expected a dict '
                              'with images/annotations/categories).' % json_path)
@@ -132,6 +138,132 @@ def load_coco_dataset(json_path):
         if not valid:
             raise COCOParseError('Invalid COCO dataset "%s": bbox must be a list of four numbers' % json_path)
     return data
+
+
+def _numeric_id(value):
+    return type(value) is int or (type(value) is float and math.isfinite(value))
+
+
+def _usable_id(value):
+    return isinstance(value, str) or _numeric_id(value)
+
+
+def _same_id(value, expected):
+    return _usable_id(value) and _usable_id(expected) and value == expected
+
+
+def _next_id(*sources):
+    values = (row.get(key) for rows, key in sources for row in rows)
+    largest = max((value for value in values if _numeric_id(value)), default=0)
+    return math.floor(max(0, largest)) + 1
+
+
+def _same_json(left, right):
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, dict):
+        return left.keys() == right.keys() and all(_same_json(value, right[key]) for key, value in left.items())
+    if isinstance(left, (list, tuple)):
+        return len(left) == len(right) and all(_same_json(a, b) for a, b in zip(left, right))
+    if isinstance(left, float) and math.isnan(left):
+        return math.isnan(right)
+    return left == right
+
+
+@dataclass(frozen=True, eq=False)
+class COCOEntry:
+    id: object
+    snapshot: tuple
+
+    def __eq__(self, other):
+        if not isinstance(other, COCOEntry):
+            return NotImplemented
+        return _same_json(self.snapshot, other.snapshot)
+
+
+def _entry(dataset, image):
+    image_id = image['id']
+    annotations = [row for row in dataset['annotations'] if _same_id(row.get('image_id'), image_id)]
+    category_ids = {row['category_id'] for row in annotations if _usable_id(row.get('category_id'))}
+    categories = [row for row in dataset['categories'] if _usable_id(row.get('id')) and row['id'] in category_ids]
+    return COCOEntry(image_id, (image, annotations, categories))
+
+
+def _image_for_name(dataset, file_name, *, reader=False, exact_only=False):
+    wanted = _match_key(file_name)
+    basename = _match_key(os.path.basename(_to_posix(file_name)))
+    images = [row for row in dataset['images'] if _usable_id(row.get('id'))]
+    candidates = [row for row in images if _match_key(row.get('file_name', '')) == wanted]
+    if not candidates and not exact_only:
+        candidates = [row for row in images if (reader or _is_bare_name(str(row.get('file_name', ''))))
+                      and _match_key(os.path.basename(_to_posix(row.get('file_name', '')))) == basename]
+    if not candidates:
+        return None
+    image = candidates[0]
+    if len(candidates) != 1 or sum(_same_id(row['id'], image['id']) for row in images) != 1:
+        if reader:
+            return None
+        raise COCOParseError('Ambiguous COCO image entry for "%s".' % file_name)
+    return image
+
+
+def resolve_coco_output(dataset, file_name, image_id):
+    image = _image_for_name(dataset, file_name, exact_only=True)
+    if image is None or not _same_id(image['id'], image_id):
+        return None
+    return _entry(dataset, image)
+
+
+def _category_names(dataset):
+    names = {}
+    for row in dataset['categories']:
+        if _usable_id(row.get('id')):
+            names[row['id']] = row.get('name')
+    return {key: name for key, name in names.items() if isinstance(name, str) and name}
+
+
+def _classify(row, names):
+    crowd_value = row.get('iscrowd')
+    crowd = not (crowd_value is None or crowd_value is False
+                 or (_numeric_id(crowd_value) and crowd_value == 0))
+    category_id = row.get('category_id')
+    label = names.get(category_id) if _usable_id(category_id) else None
+    if label is None or 'bbox' not in row or not _usable_id(row.get('image_id')):
+        return crowd, None, None
+    x_min, y_min, width, height = row['bbox']
+    x_max, y_max = x_min + width, y_min + height
+    try:
+        if math.isfinite(x_max) and math.isfinite(y_max):
+            return crowd, label, [(x_min, y_min), (x_max, y_min), (x_max, y_max), (x_min, y_max)]
+    except OverflowError:
+        pass
+    return crowd, None, None
+
+
+@dataclass(frozen=True)
+class COCOBoxEdit:
+    entry_id: object
+    ordinal: int
+    geometry_changed: bool
+    label_changed: bool
+
+
+@dataclass(frozen=True)
+class COCOSaveRequest:
+    entry: Optional[COCOEntry]
+    bound: bool
+    crowd_ordinals: tuple
+    check_observation: Callable[[], None]
+    destination_exists: bool
+
+
+@dataclass(frozen=True)
+class COCOSaveResult:
+    entry: COCOEntry
+    box_ordinals: tuple
+    crowd_ordinals: dict
+    lost_spatial_data: int
+    records_written: tuple
 
 
 class COCOWriter:
@@ -155,22 +287,13 @@ class COCOWriter:
         self.box_list.append(bnd_box)
 
     def sync_categories(self, dataset, class_list):
-        """Map class name -> category_id, reusing the ids already in the file.
-
-        Renumbering existing categories on a merge would silently relabel every
-        annotation the dataset already holds, so existing ids are kept as-is and
-        only unseen names get a fresh id.
-        """
-        name_to_id = {}
-        for category in dataset['categories']:
-            name = category.get('name')
-            if name is not None and category.get('id') is not None:
-                name_to_id[name] = category['id']
-
-        next_id = max(list(name_to_id.values()) or [0]) + 1
-        # The predefined class list defines the taxonomy (like classes.txt for
-        # YOLO); box names are added too so an ad-hoc label still gets an id.
-        for name in list(class_list or []) + [box['name'] for box in self.box_list]:
+        """Map class names to existing IDs and append only requested new names."""
+        names = _category_names(dataset)
+        name_to_id = {row['name']: row['id'] for row in dataset['categories']
+                      if _usable_id(row.get('id')) and isinstance(row.get('name'), str)
+                      and names.get(row['id']) == row['name']}
+        next_id = _next_id((dataset['categories'], 'id'), (dataset['annotations'], 'category_id'))
+        for name in class_list:
             if name not in name_to_id:
                 name_to_id[name] = next_id
                 dataset['categories'].append({'id': next_id, 'name': name, 'supercategory': ''})
@@ -188,167 +311,164 @@ class COCOWriter:
             return dataset_relative_name(self.local_img_path, target_file)
         return self.filename
 
+    def entry_for(self, dataset, target_file):
+        image = _image_for_name(dataset, self.file_name_for(target_file))
+        return None if image is None else _entry(dataset, image)
+
     def sync_image(self, dataset, target_file=None):
-        """Return the image id for this image, adding an images[] entry if new.
-
-        Matching is on the dataset-relative file_name. A dataset written by an
-        older labelImg (or by another tool) may key the image on a bare basename;
-        such an entry is adopted *and migrated* to the relative name — but only
-        when it is the single candidate, so that a second image with the same
-        basename cannot latch onto the entry that now belongs to the first.
-        """
-        height, width = self.img_size[0], self.img_size[1]
+        """Reuse an exact or unique legacy image row, or append a new one."""
+        height, width = self.img_size[:2]
         file_name = self.file_name_for(target_file)
-        wanted = _match_key(file_name)
-        wanted_base = _match_key(os.path.basename(_to_posix(file_name)))
-
-        legacy = []
-        for image in dataset['images']:
-            if image.get('id') is None:
-                continue
-            name = str(image.get('file_name', ''))
-            if _match_key(name) == wanted:
-                image['width'] = width
-                image['height'] = height
-                return image['id']
-            if _is_bare_name(name) and _match_key(name) == wanted_base:
-                legacy.append(image)
-
-        if len(legacy) == 1:
-            image = legacy[0]
+        image = _image_for_name(dataset, file_name)
+        if image is None:
+            if any('id' in row and row['id'] is None for row in dataset['images']):
+                raise COCOParseError('Cannot allocate a COCO image ID with an existing NoneType image ID.')
+            image_id = _next_id((dataset['images'], 'id'), (dataset['annotations'], 'image_id'))
+            image = {'id': image_id, 'file_name': file_name}
+            dataset['images'].append(image)
+        elif _match_key(image.get('file_name', '')) != _match_key(file_name):
             image['file_name'] = file_name
-            image['width'] = width
-            image['height'] = height
-            return image['id']
+        image.update(width=width, height=height)
+        return image['id']
 
-        image_id = max([image.get('id', 0) for image in dataset['images']] or [0]) + 1
-        dataset['images'].append({
-            'id': image_id,
-            'file_name': file_name,
-            'width': width,
-            'height': height,
-        })
-        return image_id
+    @staticmethod
+    def _set_geometry(row, box):
+        x_min, y_min = box['xmin'], box['ymin']
+        width, height = box['xmax'] - x_min, box['ymax'] - y_min
+        row.update(bbox=[x_min, y_min, width, height], area=width * height, iscrowd=0)
 
-    def save(self, class_list=None, target_file=None):
-        # Read-modify-write merge: the dataset file describes many images, so it
-        # is loaded first and only this image's entry is replaced.
+    def _merge(self, dataset, entry, image_id, class_list, bound, crowd_ordinals):
+        target_rows = entry.snapshot[1] if entry is not None else []
+        names = _category_names(dataset)
+        classified = [_classify(row, names) for row in target_rows]
+        editable = {i for i, (crowd, label, _) in enumerate(classified) if not crowd and label is not None}
+        patches = {}
+        fresh = []
+        requested_names = [] if bound else list(class_list or [])
+        for index, box in enumerate(self.box_list):
+            edit = box.get('edit')
+            if edit is None:
+                fresh.append((index, box))
+            elif (not bound or not _same_id(edit.entry_id, image_id)
+                  or type(edit.ordinal) is not int or edit.ordinal not in editable or edit.ordinal in patches):
+                raise COCOParseError('Invalid COCO annotation identity in save request.')
+            else:
+                patches[edit.ordinal] = index, box, edit
+            if edit is None or edit.label_changed:
+                requested_names.append(box['name'])
+
+        name_to_id = self.sync_categories(dataset, requested_names)
+        next_id = _next_id((dataset['annotations'], 'id'))
+        output = []
+        box_ordinals = [None] * len(self.box_list)
+        rebased_crowd = {}
+        mapped_crowd = set(crowd_ordinals)
+        lost_spatial_data = 0
+        ordinal = -1
+        output_ordinal = 0
+        for row in dataset['annotations']:
+            if not _same_id(row.get('image_id'), image_id):
+                output.append(row)
+                continue
+            ordinal += 1
+            if ordinal in editable:
+                if ordinal not in patches:
+                    continue
+                index, box, edit = patches[ordinal]
+                box_ordinals[index] = output_ordinal
+                if edit.geometry_changed:
+                    lost_spatial_data += any(key in row for key in ('segmentation', 'keypoints', 'num_keypoints'))
+                    for key in ('segmentation', 'keypoints', 'num_keypoints', 'score'):
+                        row.pop(key, None)
+                    self._set_geometry(row, box)
+                if edit.label_changed:
+                    row['category_id'] = name_to_id[box['name']]
+            elif ordinal in mapped_crowd:
+                rebased_crowd[ordinal] = output_ordinal
+            output.append(row)
+            output_ordinal += 1
+
+        for index, box in fresh:
+            row = {'id': next_id, 'image_id': image_id, 'category_id': name_to_id[box['name']]}
+            self._set_geometry(row, box)
+            output.append(row)
+            box_ordinals[index] = output_ordinal
+            output_ordinal += 1
+            next_id += 1
+        dataset['annotations'] = output
+        return tuple(box_ordinals), rebased_crowd, lost_spatial_data
+
+    def save(self, class_list=None, target_file=None, *, request=None):
         if target_file is None:
             raise COCOParseError('COCO needs an explicit dataset json target.')
 
-        if os.path.isfile(target_file):
-            dataset = load_coco_dataset(target_file)
-        else:
-            dataset = _empty_dataset()
+        if request is not None:
+            request.check_observation()
+        exists = os.path.isfile(target_file) if request is None else request.destination_exists
+        dataset = load_coco_dataset(target_file) if exists else _empty_dataset()
+        if request is not None:
+            request.check_observation()
 
-        name_to_id = self.sync_categories(dataset, class_list)
+        entry = self.entry_for(dataset, target_file)
+        if request is not None and (request.entry != entry or (request.bound and entry is None)):
+            raise COCOParseError('"%s" changed while saving. Review it and try again.' % target_file)
+
         image_id = self.sync_image(dataset, target_file)
+        bound = request is not None and request.bound
+        mapped_crowd = request.crowd_ordinals if bound else ()
+        ordinals, crowd_ordinals, lost = self._merge(dataset, entry, image_id, class_list, bound, mapped_crowd)
 
-        # Drop only this image's annotations; every other image keeps its own.
-        dataset['annotations'] = [annotation for annotation in dataset['annotations']
-                                  if annotation.get('image_id') != image_id]
-        next_id = max([annotation.get('id', 0) for annotation in dataset['annotations']] or [0]) + 1
-
-        for box in self.box_list:
-            x_min = box['xmin']
-            y_min = box['ymin']
-            width = box['xmax'] - x_min
-            height = box['ymax'] - y_min
-            dataset['annotations'].append({
-                'id': next_id,
-                'image_id': image_id,
-                'category_id': name_to_id[box['name']],
-                # COCO bbox is [x, y, width, height] measured from the top-left
-                # corner — not the [xmin, ymin, xmax, ymax] the rest of labelImg
-                # passes around.
-                'bbox': [x_min, y_min, width, height],
-                'area': width * height,
-                'iscrowd': 0,
-            })
-            next_id += 1
-
-        # Keep non-ASCII class names readable in the UTF-8 dataset.
+        # Use the bytes to be published as the baseline for readback verification.
         try:
             data = json.dumps(dataset, ensure_ascii=False, indent=2)
             data = data.replace('\n', os.linesep).encode(ENCODE_METHOD)
+            output = _validate_dataset(json.loads(data), target_file)
         except (TypeError, ValueError) as error:
-            raise ValueError('Could not serialize "%s": %s' % (target_file, error)) from error
+            raise COCOParseError('Could not serialize "%s": %s' % (target_file, error)) from error
+        output_entry = resolve_coco_output(output, self.file_name_for(target_file), image_id)
+        if output_entry is None:
+            raise COCOParseError('Could not resolve the serialized COCO image entry in "%s".' % target_file)
+        counts = tuple(len(output[key]) for key in ('images', 'annotations', 'categories'))
+        if request is not None:
+            request.check_observation()
         atomic_write_bytes(target_file, data)
+        return COCOSaveResult(output_entry, ordinals, crowd_ordinals, lost, counts)
 
 
 class COCOReader:
 
-    def __init__(self, json_path, file_path):
-        # shapes type:
-        # [label, [(x1,y1), (x2,y2), (x3,y3), (x4,y4)], color, color, difficult]
+    def __init__(self, json_path, file_path, *, dataset=None):
         self.shapes = []
+        self.shape_metadata = []
+        self.hidden_rows = 0
+        self.crowd_rows = 0
         self.json_path = json_path
         self.filename = os.path.basename(file_path)
-        # The dataset-relative key this image is stored under (see
-        # dataset_relative_name); degrades to the basename when the paths cannot
-        # be related, in which case only the basename fallback below can match.
         self.relative_name = dataset_relative_name(file_path, json_path)
-        # COCO has no verified flag (CreateML does); report False rather than
-        # letting the canvas keep another file's verified state.
+        # COCO has no verified flag.
         self.verified = False
-        # A dataset covers many images and may not contain this one at all —
-        # the caller needs to tell "no entry" from "entry with no boxes".
         self.found_image = False
-        self.parse_json()
+        self.entry = None
+        self.parse_json(dataset)
 
-    def parse_json(self):
-        dataset = load_coco_dataset(self.json_path)
-
-        id_to_name = {}
-        for category in dataset['categories']:
-            if category.get('id') is not None:
-                id_to_name[category['id']] = category.get('name', '')
-
-        wanted = _match_key(self.relative_name)
-        wanted_base = _match_key(self.filename)
-
-        image_ids = set()
-        by_basename = set()
-        for image in dataset['images']:
-            if image.get('id') is None:
-                continue
-            file_name = str(image.get('file_name', ''))
-            if _match_key(file_name) == wanted:
-                image_ids.add(image['id'])
-            elif _match_key(os.path.basename(_to_posix(file_name))) == wanted_base:
-                by_basename.add(image['id'])
-
-        if not image_ids and len(by_basename) == 1:
-            # Fallback for a dataset authored elsewhere, whose file_name is
-            # relative to *its* root rather than to this json (or is a bare
-            # basename). Only when it picks out exactly ONE image: two entries
-            # sharing a basename (train/0001.jpg, val/0001.jpg) are precisely the
-            # collision the relative key exists to prevent, and unioning their
-            # annotations — what this reader used to do — cross-contaminates both.
-            image_ids = by_basename
-
-        if not image_ids:
+    def parse_json(self, dataset=None):
+        if dataset is None:
+            dataset = load_coco_dataset(self.json_path)
+        image = _image_for_name(dataset, self.relative_name, reader=True)
+        if image is None:
             return
         self.found_image = True
-
-        for annotation in dataset['annotations']:
-            if annotation.get('image_id') not in image_ids:
-                continue
-            bbox = annotation.get('bbox')
-            if not isinstance(bbox, (list, tuple)) or len(bbox) != 4:
-                continue
-            label = id_to_name.get(annotation.get('category_id'))
-            if label is None:
-                continue
-            self.add_shape(label, bbox)
-
-    def add_shape(self, label, bbox):
-        x_min, y_min, width, height = bbox
-        x_max = x_min + width
-        y_max = y_min + height
-        points = [(x_min, y_min), (x_max, y_min), (x_max, y_max), (x_min, y_max)]
-        # difficult is not representable in COCO, so it always reads back False.
-        self.shapes.append((label, points, None, None, False))
+        self.entry = _entry(dataset, image)
+        names = _category_names(dataset)
+        for ordinal, row in enumerate(self.entry.snapshot[1]):
+            crowd, label, points = _classify(row, names)
+            self.crowd_rows += crowd
+            if points is None:
+                self.hidden_rows += 1
+            else:
+                # Preserve the five-tuple API. COCO has no difficult flag.
+                self.shapes.append((label, points, None, None, False))
+                self.shape_metadata.append((ordinal, crowd))
 
     def get_shapes(self):
         return self.shapes

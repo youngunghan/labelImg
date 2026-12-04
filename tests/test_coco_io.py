@@ -3,11 +3,15 @@ import os
 import sys
 import tempfile
 import unittest
+from copy import deepcopy
+
+import pytest
 
 dir_name = os.path.abspath(os.path.dirname(__file__))
 sys.path.insert(0, os.path.join(dir_name, '..'))
 
-from libs.coco_io import (COCOReader, COCOWriter, COCOParseError,
+from libs import coco_io
+from libs.coco_io import (COCOBoxEdit, COCOReader, COCOSaveRequest, COCOWriter, COCOParseError,
                           dataset_relative_name, is_coco_json)
 
 
@@ -352,6 +356,130 @@ class TestDatasetRelativeName(unittest.TestCase):
                          dataset_relative_name(os.path.join('train', '0001.jpg'),
                                                os.path.abspath('annotations.json')))
         self.assertEqual('', dataset_relative_name(None, 'annotations.json'))
+
+
+def test_classifier_covers_odd_ids_names_crowd_values_and_hidden_geometry(tmp_path):
+    path = tmp_path / 'dataset.json'
+    data = {'images': [{'id': 1, 'file_name': 'a.png'}, {'id': True, 'file_name': 'b.png'},
+                       {'id': [], 'file_name': 'c.png'}, {'id': None}, {'id': float('inf')}],
+            'categories': [{'id': 'valid', 'name': 'person'}, {'id': 2}, {'id': 3, 'name': ''},
+                           {'id': 4, 'name': []}, {'id': {}, 'name': 'odd'}, {'id': True, 'name': 'bool'},
+                           {'id': 1.0, 'name': 'vehicle'}], 'annotations': []}
+
+    def row(**changes):
+        data['annotations'].append(dict({'id': len(data['annotations']), 'image_id': 1,
+                                         'category_id': 'valid', 'bbox': [1, 2, 3, 4]}, **changes))
+
+    row()
+    for value in (None, 0, 0.0, False, True, 2, '0', [], {}):
+        row(iscrowd=value)
+    for category_id in (2, 3, 4, 7, [], {}, True, None, float('inf')):
+        row(category_id=category_id)
+    row(iscrowd=True)
+    del data['annotations'][-1]['bbox']
+    row(bbox=[1e308, 2, 1e308, 4])
+    for image_id in (True, False, None, [], {}, '1', float('inf')):
+        row(image_id=image_id)
+    row(category_id=1, image_id=1.0)
+    path.write_text(json.dumps(data), encoding='utf-8')
+    reader = COCOReader(path, 'a.png')
+    assert reader.found_image and reader.hidden_rows == 11 and reader.crowd_rows == 6
+    assert reader.shape_metadata == [(i, i >= 5) for i in range(10)] + [(21, False)]
+    assert [shape[0] for shape in reader.get_shapes()] == ['person'] * 10 + ['vehicle']
+    assert all(len(shape) == 5 for shape in reader.get_shapes())
+    assert not COCOReader(path, 'b.png').found_image
+    assert not COCOReader(path, 'c.png').found_image
+
+    writer = COCOWriter('', 'a.png', (16, 16))
+    writer.add_bnd_box(2, 3, 5, 7, 'vehicle', False)
+    result = writer.save(target_file=path)
+    output = json.loads(path.read_bytes())
+    removed = {0, 1, 2, 3, 4, len(data['annotations']) - 1}
+    assert output['annotations'][:-1] == [row for i, row in enumerate(data['annotations']) if i not in removed]
+    assert output['annotations'][-1] == {'id': 29, 'image_id': 1, 'category_id': 1.0,
+                                         'bbox': [2, 3, 3, 4], 'area': 12, 'iscrowd': 0}
+    assert result.records_written == (5, 24, 7)
+
+
+@pytest.mark.parametrize('kind', ['exact', 'legacy', 'id'])
+def test_ambiguous_image_write_preserves_original_bytes(tmp_path, kind):
+    path = tmp_path / 'dataset.json'
+    filename = 'train/a.png' if kind != 'legacy' else 'a.png'
+    rows = [{'id': 1, 'file_name': filename}, {'id': 2, 'file_name': filename}]
+    if kind == 'id':
+        rows[1] = {'id': 1.0, 'file_name': 'val/a.png'}
+    path.write_text(json.dumps({'images': rows}), encoding='utf-8')
+    image = tmp_path / 'train' / 'a.png'
+    before = path.read_bytes()
+    assert not COCOReader(path, image).found_image
+    with pytest.raises(COCOParseError, match='Ambiguous COCO image entry'):
+        COCOWriter('', 'a.png', (16, 16), local_img_path=image).save(target_file=path)
+    assert path.read_bytes() == before
+
+
+def test_fractional_numeric_allocation_reserves_orphan_references(tmp_path):
+    path = tmp_path / 'dataset.json'
+    data = {'images': [{'id': -2, 'file_name': 'a.png'}, {'id': True}, {'id': '10000'}, {'id': []}],
+            'annotations': [{'id': 99.75, 'image_id': 8.9, 'category_id': 20.99},
+                            {'id': False, 'image_id': False, 'category_id': []},
+                            {'id': {}, 'image_id': {}, 'category_id': False}, {'id': float('inf')}],
+            'categories': [{'id': 10.9, 'name': 'person', 'attributes': {'color': 'blue'}},
+                           {'id': True, 'name': 'bool'}, {'id': '10000', 'name': 'string'}]}
+    path.write_text(json.dumps(data), encoding='utf-8')
+    writer = COCOWriter('', 'b.png', (16, 16))
+    writer.add_bnd_box(1, 2, 5, 6, 'fresh', False)
+    writer.add_bnd_box(2, 3, 6, 7, 'person', False)
+    result = writer.save(target_file=path)
+    merged = json.loads(path.read_bytes())
+    assert merged['images'] == data['images'] + [{'id': 9, 'file_name': 'b.png', 'width': 16, 'height': 16}]
+    assert merged['annotations'][:4] == data['annotations']
+    assert [(row['id'], row['image_id'], row['category_id']) for row in merged['annotations'][4:]] == [
+        (100, 9, 21), (101, 9, 10.9)]
+    assert merged['categories'] == data['categories'] + [{'id': 21, 'name': 'fresh', 'supercategory': ''}]
+    assert result.records_written == (5, 6, 4)
+
+
+@pytest.mark.parametrize('ordinal,entry_id,repeat', [(0, 1, True), (0, 9, False), (3, 1, False), (1, 1, False)])
+def test_writer_rejects_invalid_identity_token(tmp_path, ordinal, entry_id, repeat):
+    path = tmp_path / 'dataset.json'
+    data = {'images': [{'id': 1, 'file_name': 'a.png'}], 'categories': [{'id': 1, 'name': 'person'}],
+            'annotations': [{'id': 10, 'image_id': 1, 'category_id': 1, 'bbox': [1, 2, 3, 4]},
+                            {'id': 11, 'image_id': 1, 'category_id': 1, 'bbox': [1, 2, 3, 4], 'iscrowd': 1}]}
+    path.write_text(json.dumps(data), encoding='utf-8')
+    before = path.read_bytes()
+    writer = COCOWriter('', 'a.png', (16, 16))
+    edit = COCOBoxEdit(entry_id, ordinal, False, False)
+    writer.box_list = [{'edit': edit, 'name': 'person'} for _ in range(2 if repeat else 1)]
+    request = COCOSaveRequest(writer.entry_for(data, path), True, (), lambda: None, True)
+    with pytest.raises(COCOParseError, match='Invalid COCO annotation identity'):
+        writer.save(target_file=path, request=request)
+    assert path.read_bytes() == before
+
+
+def test_result_snapshot_describes_serialized_utf8_bytes(tmp_path, monkeypatch):
+    path = tmp_path / 'dataset.json'
+    row = {'id': 7, 'image_id': 1, 'category_id': 1, 'bbox': [1, 2, 3, 4], 'custom': 1}
+    data = {'images': [{'id': 1, 'file_name': 'a.png'}], 'categories': [{'id': 1, 'name': '사람'}],
+            'annotations': [row]}
+    path.write_text(json.dumps(data), encoding='utf-8')
+    writer = COCOWriter('', 'a.png', (16, 16))
+    writer.box_list.append({'edit': COCOBoxEdit(1, 0, False, False), 'name': '사람'})
+    request = COCOSaveRequest(writer.entry_for(data, path), True, (), lambda: None, True)
+    dumps = json.dumps
+
+    def serialize(value, **kwargs):
+        serialized = deepcopy(value)
+        serialized['annotations'][0]['custom'] = 1.0
+        assert kwargs == {'ensure_ascii': False, 'indent': 2}
+        return dumps(serialized, **kwargs)
+
+    monkeypatch.setattr(coco_io.json, 'dumps', serialize)
+    monkeypatch.setattr(os, 'linesep', '\r\n')
+    result = writer.save(target_file=path, request=request)
+    output = path.read_bytes()
+    assert type(result.entry.snapshot[1][0]['custom']) is float
+    assert output == dumps(json.loads(output), ensure_ascii=False, indent=2).replace('\n', '\r\n').encode('utf-8')
+    assert '사람'.encode('utf-8') in output and result.box_ordinals == (0,) and result.records_written == (1, 1, 1)
 
 
 if __name__ == '__main__':
