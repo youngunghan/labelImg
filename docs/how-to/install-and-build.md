@@ -104,7 +104,7 @@ pyinstaller labelImg.spec
 
 spec은 `data/`와 onnxruntime 런타임을 번들한다. 릴리스 workflow는 빌드한 exe를 최대 180초 실행해 self-test를 수행하고, frozen 모드와 AI 추론 성공을 확인한다. macOS는 `setup.py`의 `py2app` 경로로 `.app`을 만들 수 있다(`build-tools/build-for-macos.sh`).
 
-`LABELIMG_SELF_TEST` 환경 변수에 JSON 보고서 경로를 지정하면 Qt 리소스, 메인 창, 문자열, ONNX 추론을 검사한다. 종료 코드는 성공 0, 검사 실패 1, 보고서 쓰기 실패 2이며, `LABELIMG_SELF_TEST_REQUIRE_AI=1`이면 ONNX 검사가 필수다.
+`LABELIMG_SELF_TEST` 환경 변수에 JSON 보고서 경로를 지정하면 Qt 리소스, 메인 창, 문자열, 번들 `predefined_classes.txt`, ONNX 추론을 검사한다. 보고서의 `bundled_class_file`은 파일이 있고 비어 있지 않을 때 `ok`이며, ONNX 모델은 onnxruntime의 `datasets/mul_1.onnx` 데이터 파일 경로에서 찾는다(없으면 AI 상태를 `error:`로 기록). 종료 코드는 성공 0, 검사 실패 1, 보고서 쓰기 실패 2이며, `LABELIMG_SELF_TEST_REQUIRE_AI=1`이면 ONNX 검사가 필수다.
 
 > 참고(이 포크의 커스텀 동작): frozen exe는 `predefined_classes.txt`를 exe 옆 경로에 만들어 영속화한다(`labelImg.py`의 `get_persistent_classes_file`, 2345-2364행). 파일이 없으면 번들 기본값을 복사하고, 그것도 없으면 `person` 한 줄로 생성한다. Edit Default Classes(Ctrl+Shift+E)로 저장한 클래스 목록은 이 파일에 남는다. `labelImg.spec`은 기본 클래스 파일을 `data/`에서 번들하고 `console=False`로 GUI 전용 exe를 만든다.
 

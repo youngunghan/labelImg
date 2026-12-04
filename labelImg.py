@@ -2566,6 +2566,11 @@ def read(filename, default=None):
         return default
 
 
+def bundled_class_file_path():
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                        "data", "predefined_classes.txt")
+
+
 def get_main_app(argv=None):
     """
     Standard boilerplate Qt application code.
@@ -2584,7 +2589,7 @@ def get_main_app(argv=None):
     argparser = argparse.ArgumentParser()
     argparser.add_argument("image_dir", nargs="?")
     argparser.add_argument("class_file",
-                           default=os.path.join(os.path.dirname(__file__), "data", "predefined_classes.txt"),
+                           default=bundled_class_file_path(),
                            nargs="?")
     argparser.add_argument("save_dir", nargs="?")
     args = argparser.parse_args(argv[1:])
@@ -2606,7 +2611,7 @@ def main():
     self_test_report = os.environ.get('LABELIMG_SELF_TEST')
     if self_test_report:
         from libs.self_test import run_self_test
-        return run_self_test(self_test_report, get_main_app)
+        return run_self_test(self_test_report, get_main_app, bundled_class_file_path())
     app, _win = get_main_app(sys.argv)
     return app.exec_()
 

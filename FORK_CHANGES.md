@@ -1,20 +1,21 @@
 # Fork changes vs upstream
 
+- **Upstream**: [HumanSignal/labelImg](https://github.com/HumanSignal/labelImg) @ `b33f965` — archived February 2024 (read-only), so these changes cannot be merged back.
+- **This fork**: [youngunghan/labelImg](https://github.com/youngunghan/labelImg) — maintained independently. Latest snapshot: [`v1.8.6-fork.6`](https://github.com/youngunghan/labelImg/releases/tag/v1.8.6-fork.6) — AI-assist work first shipped in [`v1.8.6-fork.3`](https://github.com/youngunghan/labelImg/releases/tag/v1.8.6-fork.3) (Phase 1–4 + COCO).
+
 ## 2026-12-04 — pip install and release executable smoke tests
 
 - `pip install .` now compiles Qt resources during `build_py` and includes the
   predefined classes file; source and editable installs continue to use
   `make qt5py3`.
-- Added `LABELIMG_SELF_TEST` to check resources, window/string startup, and
-  optional ONNX inference without closing the window or writing settings.
+- Added `LABELIMG_SELF_TEST` to check resources, window/string startup, the
+  bundled class file, and optional ONNX inference without closing the window or
+  writing settings. The ONNX smoke model comes from the onnxruntime data files.
 - CI now smoke-tests installed console scripts on Linux and Windows. The release
   workflow also starts the frozen exe, requires its ONNX check, and publishes
   only for version-tag pushes; master/dispatch runs build and smoke-test only.
 - Updated the documented PyInstaller command to use `labelImg.spec`, which
   bundles `data/` and the onnxruntime runtime.
-
-- **Upstream**: [HumanSignal/labelImg](https://github.com/HumanSignal/labelImg) @ `b33f965` — archived February 2024 (read-only), so these changes cannot be merged back.
-- **This fork**: [youngunghan/labelImg](https://github.com/youngunghan/labelImg) — maintained independently. Latest snapshot: [`v1.8.6-fork.6`](https://github.com/youngunghan/labelImg/releases/tag/v1.8.6-fork.6) — AI-assist work first shipped in [`v1.8.6-fork.3`](https://github.com/youngunghan/labelImg/releases/tag/v1.8.6-fork.3) (Phase 1–4 + COCO).
 
 ## At a glance
 

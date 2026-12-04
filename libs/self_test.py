@@ -5,10 +5,11 @@ import os
 import sys
 
 
-def run_self_test(report_path, get_main_app):
+def run_self_test(report_path, get_main_app, bundled_class_file):
     report = {
         'resources': 'error: not checked',
         'main_window': 'error: not checked',
+        'bundled_class_file': 'error: not checked',
         'predefined_classes': 0,
         'strings': 'error: not checked',
         'ai': 'error: not checked',
@@ -18,6 +19,11 @@ def run_self_test(report_path, get_main_app):
     }
 
     try:
+        if os.path.isfile(bundled_class_file) and os.path.getsize(bundled_class_file) > 0:
+            report['bundled_class_file'] = 'ok'
+        else:
+            report['bundled_class_file'] = 'error: missing %s' % bundled_class_file
+
         try:
             from PyQt5.QtCore import QFile
             from PyQt5.QtGui import QIcon
@@ -52,25 +58,33 @@ def run_self_test(report_path, get_main_app):
         try:
             from libs.inference.yolo_onnx import _require
             from libs.inference.backend import MissingDependency
-            onnxruntime = _require('onnxruntime')
-            report['onnxruntime_version'] = onnxruntime.__version__
-            numpy = _require('numpy')
-            _require('onnxruntime.datasets')
-            model = onnxruntime.datasets.get_example('mul_1.onnx')
-            session = onnxruntime.InferenceSession(
-                model, providers=['CPUExecutionProvider'])
-            input_name = session.get_inputs()[0].name
-            values = numpy.array([[1, 2], [3, 4], [5, 6]], dtype=numpy.float32)
-            output = session.run(None, {input_name: values})[0]
-            if not numpy.array_equal(output, values * values):
-                raise RuntimeError('ONNX smoke model output was not the elementwise square')
-            report['ai'] = 'ok'
-        except MissingDependency as exc:
-            report['ai'] = 'unavailable: %s' % exc
-        except ImportError as exc:
-            report['ai'] = 'unavailable: %s' % exc
         except Exception as exc:
             report['ai'] = 'error: %s' % exc
+        else:
+            try:
+                onnxruntime = _require('onnxruntime')
+                numpy = _require('numpy')
+            except (MissingDependency, ImportError) as exc:
+                report['ai'] = 'unavailable: %s' % exc
+            except Exception as exc:
+                report['ai'] = 'error: %s' % exc
+            else:
+                try:
+                    report['onnxruntime_version'] = onnxruntime.__version__
+                    model = os.path.join(os.path.dirname(onnxruntime.__file__),
+                                         'datasets', 'mul_1.onnx')
+                    if not os.path.isfile(model):
+                        raise RuntimeError('onnxruntime smoke model not found at %s' % model)
+                    session = onnxruntime.InferenceSession(
+                        model, providers=['CPUExecutionProvider'])
+                    input_name = session.get_inputs()[0].name
+                    values = numpy.array([[1, 2], [3, 4], [5, 6]], dtype=numpy.float32)
+                    output = session.run(None, {input_name: values})[0]
+                    if not numpy.array_equal(output, values * values):
+                        raise RuntimeError('ONNX smoke model output was not the elementwise square')
+                    report['ai'] = 'ok'
+                except Exception as exc:
+                    report['ai'] = 'error: %s' % exc
     except Exception as exc:
         # Keep the self-test boundary non-throwing even for unexpected failures.
         report['unexpected_error'] = '%s: %s' % (type(exc).__name__, exc)
@@ -78,6 +92,7 @@ def run_self_test(report_path, get_main_app):
     ai_required = os.environ.get('LABELIMG_SELF_TEST_REQUIRE_AI') == '1'
     passed = (report['resources'] == 'ok'
               and report['main_window'] == 'ok'
+              and report['bundled_class_file'] == 'ok'
               and report['strings'] == 'ok'
               and (report['ai'] == 'ok' or not ai_required))
     report['passed'] = bool(passed)

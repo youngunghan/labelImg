@@ -237,9 +237,12 @@ network access); running from source and editable installs still need
 ``make qt5py3``.
 
 Set ``LABELIMG_SELF_TEST`` to a report path to check Qt resources, the main
-window, strings, and ONNX inference. It exits 0 on success, 1 on check failure,
-or 2 if it cannot write the report; set ``LABELIMG_SELF_TEST_REQUIRE_AI=1`` to
-make the ONNX check required.
+window, strings, the bundled predefined-classes file, and ONNX inference. The
+JSON report includes ``bundled_class_file`` (``ok`` or an ``error:`` message);
+the ONNX smoke model is resolved from onnxruntime's bundled ``datasets`` data,
+and a missing model is reported as an error. It exits 0 on success, 1 on check
+failure, or 2 if it cannot write the report; set
+``LABELIMG_SELF_TEST_REQUIRE_AI=1`` to make the ONNX check required.
 
 Windows + Anaconda
 ^^^^^^^^^^^^^^^^^^

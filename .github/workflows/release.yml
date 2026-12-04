@@ -12,6 +12,8 @@ on:
       - 'setup.py'
       - 'pyproject.toml'
       - 'MANIFEST.in'
+      - 'labelImg.py'
+      - 'libs/**'
       - 'libs/self_test.py'
       - 'resources.qrc'
   workflow_dispatch:
@@ -48,17 +50,19 @@ jobs:
           $env:LABELIMG_SELF_TEST_REQUIRE_AI = '1'
           $process = Start-Process -FilePath 'dist/labelImg.exe' -PassThru
           $null = $process.Handle # Open the process handle before it exits so ExitCode is populated.
-          if (-not $process.WaitForExit(180000)) {
+          $exited = $process.WaitForExit(180000)
+          if (-not $exited) {
             Stop-Process -Id $process.Id -Force
-            throw 'Self-test timed out after 180 seconds'
           }
+          if (Test-Path $env:LABELIMG_SELF_TEST) { Get-Content $env:LABELIMG_SELF_TEST }
+          if (-not $exited) { throw 'Self-test timed out after 180 seconds' }
           if ($null -eq $process.ExitCode) { throw 'Self-test exit code is unavailable' }
           if ($process.ExitCode -ne 0) { throw "Self-test exited with $($process.ExitCode)" }
           if (-not (Test-Path $env:LABELIMG_SELF_TEST)) { throw 'Self-test report is missing' }
-          Get-Content $env:LABELIMG_SELF_TEST
           $report = Get-Content $env:LABELIMG_SELF_TEST -Raw | ConvertFrom-Json
-          if ($report.frozen -ne $true -or $report.ai -ne 'ok') {
-            throw 'Self-test did not confirm frozen mode and ONNX runtime'
+          if ($report.passed -ne $true -or $report.frozen -ne $true -or
+              $report.ai -ne 'ok' -or $report.bundled_class_file -ne 'ok') {
+            throw 'Self-test did not confirm passed, frozen mode, ONNX runtime, and bundled classes'
           }
       - name: Verify artifact and write SHA256
         shell: pwsh

@@ -1,6 +1,8 @@
 import json
 import importlib.util
 import os
+from pathlib import Path
+import subprocess
 import sys
 
 import pytest
@@ -17,11 +19,13 @@ def test_run_self_test_reports_runtime_state_and_preserves_settings(tmp_path, mo
 
     import labelImg
 
-    result = self_test.run_self_test(report_path, labelImg.get_main_app)
+    result = self_test.run_self_test(
+        report_path, labelImg.get_main_app, labelImg.bundled_class_file_path())
     report = json.loads(report_path.read_text(encoding='utf-8'))
 
     assert result == 0
     assert report['resources'] == report['main_window'] == report['strings'] == 'ok'
+    assert report['bundled_class_file'] == 'ok'
     assert report['predefined_classes'] > 0
     assert report['frozen'] is False
     if importlib.util.find_spec('onnxruntime') is not None:
@@ -39,14 +43,16 @@ def test_ai_unavailable_is_required_only_when_requested(tmp_path, monkeypatch):
     required = tmp_path / 'required.json'
     import labelImg
 
-    assert self_test.run_self_test(required, labelImg.get_main_app) == 1
+    assert self_test.run_self_test(
+        required, labelImg.get_main_app, labelImg.bundled_class_file_path()) == 1
     required_report = json.loads(required.read_text(encoding='utf-8'))
     assert required_report['ai'].startswith('unavailable: ')
     assert required_report['passed'] is False
 
     monkeypatch.delenv('LABELIMG_SELF_TEST_REQUIRE_AI')
     optional = tmp_path / 'optional.json'
-    assert self_test.run_self_test(optional, labelImg.get_main_app) == 0
+    assert self_test.run_self_test(
+        optional, labelImg.get_main_app, labelImg.bundled_class_file_path()) == 0
     assert json.loads(optional.read_text(encoding='utf-8'))['ai'].startswith('unavailable: ')
 
 
@@ -55,7 +61,10 @@ def test_main_window_exception_is_reported_without_escaping(tmp_path, monkeypatc
         raise RuntimeError('forced window failure')
 
     report_path = tmp_path / 'report.json'
-    assert self_test.run_self_test(report_path, fail_to_create_window) == 1
+    import labelImg
+
+    assert self_test.run_self_test(
+        report_path, fail_to_create_window, labelImg.bundled_class_file_path()) == 1
     report = json.loads(report_path.read_text(encoding='utf-8'))
     assert report['main_window'].startswith('error: ')
     assert report['passed'] is False
@@ -66,7 +75,9 @@ def test_unwritable_report_returns_two(tmp_path):
     parent_file.write_text('file', encoding='utf-8')
     import labelImg
 
-    assert self_test.run_self_test(parent_file / 'report.json', labelImg.get_main_app) == 2
+    assert self_test.run_self_test(
+        parent_file / 'report.json', labelImg.get_main_app,
+        labelImg.bundled_class_file_path()) == 2
 
 
 def test_self_test_source_does_not_import_labelimg_module():
@@ -87,14 +98,19 @@ def test_main_dispatches_self_test_or_existing_event_loop(tmp_path, monkeypatch)
 
     captured = {}
 
-    def fake_self_test(report_path, get_main_app):
+    def fake_self_test(report_path, get_main_app, bundled_class_file):
         captured['report_path'] = report_path
         captured['get_main_app'] = get_main_app
+        captured['bundled_class_file'] = bundled_class_file
         return 9
 
     monkeypatch.setattr(self_test, 'run_self_test', fake_self_test)
     assert labelImg.main() == 9
-    assert captured == {'report_path': str(report), 'get_main_app': sentinel}
+    assert captured == {
+        'report_path': str(report),
+        'get_main_app': sentinel,
+        'bundled_class_file': labelImg.bundled_class_file_path(),
+    }
 
     class FakeApp:
         def exec_(self):
@@ -109,14 +125,89 @@ def test_compile_qt_resources_writes_generated_module_and_fails_clearly(tmp_path
     import PyQt5.pyrcc_main
     from libs.build_resources import compile_qt_resources
 
-    qrc = os.path.abspath('resources.qrc')
+    repo_root = Path(__file__).resolve().parents[1]
+    qrc = str(repo_root / 'resources.qrc')
     output = tmp_path / 'build' / 'libs' / 'resources.py'
-    compile_qt_resources(qrc, str(output), os.getcwd())
+    compile_qt_resources(qrc, str(output), str(repo_root))
     assert 'qt_resource_data' in output.read_text(encoding='utf-8')
 
     with pytest.raises(RuntimeError, match='resources.qrc was not found'):
-        compile_qt_resources(str(tmp_path / 'missing.qrc'), str(output), os.getcwd())
+        compile_qt_resources(str(tmp_path / 'missing.qrc'), str(output), str(repo_root))
 
     monkeypatch.setattr(PyQt5.pyrcc_main, 'processResourceFile', lambda *_args: False)
     with pytest.raises(RuntimeError, match='pyrcc5 returned failure'):
-        compile_qt_resources(qrc, str(tmp_path / 'failed' / 'resources.py'), os.getcwd())
+        compile_qt_resources(qrc, str(tmp_path / 'failed' / 'resources.py'), str(repo_root))
+
+
+def test_bundled_class_file_must_exist_and_be_nonempty(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import labelImg
+
+    window = SimpleNamespace(
+        label_hist=['person'],
+        string_bundle=SimpleNamespace(get_string=lambda _string_id: 'Open Directory'),
+    )
+
+    monkeypatch.setenv('LABELIMG_SELF_TEST_REQUIRE_AI', '0')
+    for bundled_file in (tmp_path / 'missing.txt', tmp_path / 'empty.txt'):
+        if bundled_file.name == 'empty.txt':
+            bundled_file.write_text('', encoding='utf-8')
+        report_path = tmp_path / (bundled_file.stem + '.json')
+        assert self_test.run_self_test(
+            report_path, lambda _argv: (None, window), str(bundled_file)) == 1
+        report = json.loads(report_path.read_text(encoding='utf-8'))
+        assert report['bundled_class_file'].startswith('error: ')
+        assert report['passed'] is False
+
+
+def test_missing_onnxruntime_smoke_model_is_an_error_when_ai_is_required(
+        tmp_path, monkeypatch):
+    if importlib.util.find_spec('onnxruntime') is None:
+        pytest.skip('onnxruntime is not installed')
+    import labelImg
+
+    original_isfile = os.path.isfile
+    monkeypatch.setattr(
+        self_test.os.path, 'isfile',
+        lambda path: False if str(path).endswith(os.path.join('datasets', 'mul_1.onnx'))
+        else original_isfile(path))
+    monkeypatch.setenv('LABELIMG_SELF_TEST_REQUIRE_AI', '1')
+    report_path = tmp_path / 'missing-model.json'
+    result = self_test.run_self_test(
+        report_path, labelImg.get_main_app, labelImg.bundled_class_file_path())
+    report = json.loads(report_path.read_text(encoding='utf-8'))
+
+    assert result == 1
+    assert report['ai'].startswith('error: ')
+    assert report['passed'] is False
+
+
+def test_unresolved_string_id_is_reported_as_error(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import labelImg
+
+    window = SimpleNamespace(
+        label_hist=[],
+        string_bundle=SimpleNamespace(get_string=lambda string_id: string_id),
+    )
+    monkeypatch.setenv('LABELIMG_SELF_TEST_REQUIRE_AI', '0')
+    report_path = tmp_path / 'strings.json'
+    result = self_test.run_self_test(
+        report_path, lambda _argv: (None, window), labelImg.bundled_class_file_path())
+    report = json.loads(report_path.read_text(encoding='utf-8'))
+
+    assert result == 1
+    assert report['strings'].startswith('error: ')
+    assert report['passed'] is False
+
+
+def test_setup_build_hook_packages_resources_and_predefined_classes(tmp_path):
+    repo_root = Path(__file__).resolve().parents[1]
+    build_dir = tmp_path / 'build'
+    subprocess.run(
+        [sys.executable, 'setup.py', '-q', 'build_py', '-d', str(build_dir)],
+        cwd=str(repo_root), check=True)
+
+    assert 'qt_resource_data' in (build_dir / 'libs' / 'resources.py').read_text(
+        encoding='utf-8')
+    assert (build_dir / 'labelImg' / 'data' / 'predefined_classes.txt').is_file()

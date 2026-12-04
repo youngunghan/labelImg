@@ -6,7 +6,7 @@
 
 파일별 핵심 클래스/함수. 라인 번호는 현재 저장소(`D:\labelImg`) 기준이다.
 
-## `labelImg.py` (2614줄) — 앱 본체
+## `labelImg.py` — 앱 본체
 
 | 심볼 | 위치 | 역할 |
 |---|---|---|
@@ -14,8 +14,8 @@
 | `MainWindow` | `:194` | 앱 컨트롤러(God-object). `QMainWindow`+`WindowMixin` 다중상속 |
 | `inverted(color)` | `:2556` | RGB 반전 `QColor` |
 | `read(filename, default)` | `:2560` | `QImageReader`(autoTransform=EXIF 회전)로 `QImage` 읽기 |
-| `get_main_app(argv)` | `:2569` | `QApplication`(기존 인스턴스 재사용)+argparse(image_dir/class_file/save_dir)+`MainWindow` |
-| `main()` | `:2604` | 엔트리포인트(`get_main_app` → `exec_`) |
+| `get_main_app(argv)` | `:2574` | `QApplication`(기존 인스턴스 재사용)+argparse(image_dir/class_file/save_dir)+`MainWindow` |
+| `main()` | `:2609` | `LABELIMG_SELF_TEST`가 있으면 `libs.self_test.run_self_test`에 보고서 경로·앱 팩토리·번들 클래스 파일 경로를 전달하고, 없으면 `get_main_app` → `exec_` |
 
 `MainWindow` 주요 메서드:
 
@@ -144,6 +144,8 @@
 |---|---|
 | `tools/label_to_csv.py` (216줄) | `txt2csv`(`:18`)/`xml2csv`(`:70`)/CLI(`:132`) — VOC/YOLO → AutoML CSV. → [../how-to/export-to-csv.md](../how-to/export-to-csv.md) |
 | `Makefile` | `qt5py3`(pyrcc5 컴파일)·`testpy3`(pytest)·`clean`·`pip_upload` |
+| `libs/self_test.py` | `run_self_test(report_path, get_main_app, bundled_class_file)` — Qt 리소스/창/문자열/클래스 파일/ONNX smoke 검사. 번들 모델 파일은 onnxruntime의 `datasets/mul_1.onnx` 경로에서 찾고, 누락은 `error:`로 기록한다 |
+| `libs/build_resources.py` | `compile_qt_resources(qrc, output, repo_root)` — `setup.py build_py` 훅이 패키징용 Qt 리소스 모듈을 생성 |
 | `setup.py` | PyPI 패키징. `REQUIRES_PYTHON='>=3.7'`(포크에서 상향 — `libs.inference`/`libs.assist`가 `from __future__ import annotations`·dataclasses를 쓰므로 3.6 이하는 임포트 자체가 실패, `setup.py:12-17`). 필수 deps `pyqt5`,`lxml`(그대로); 선택 익스트라 `EXTRA_DEP={'ai': ['onnxruntime>=1.15', 'numpy']}` → 이 이름이 `pip install labelImg[ai]`로 매핑되는 것은 PyPI에 배포된 패키지 기준이며, 이 포크는 그 이름으로 배포되어 있지 **않으므로** 로컬 체크아웃에서 `pip install -e ".[ai]"`로 설치해야 한다(`setup.py:19-28`). 진입점 `labelImg.labelImg:main` |
 | `resources.qrc` | 아이콘 + `strings*.properties`(en/zh-TW/zh-CN/ja-JP) 매니페스트 |
 | `libs/__init__.py` | 버전 `1.8.6` |

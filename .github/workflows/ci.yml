@@ -38,7 +38,7 @@ jobs:
           labelImg
           result=$?
           set -e
-          python -c 'import json, os; text=open(os.environ["LABELIMG_SELF_TEST"], encoding="utf-8").read(); print(text); d=json.loads(text); assert d["resources"] == d["main_window"] == d["strings"] == "ok" and d["predefined_classes"] > 0 and d["passed"] is True, d'
+          python -c 'import json, os; text=open(os.environ["LABELIMG_SELF_TEST"], encoding="utf-8").read(); print(text); d=json.loads(text); assert d["resources"] == d["main_window"] == d["strings"] == "ok" and d["bundled_class_file"] == "ok" and d["predefined_classes"] > 0 and d["passed"] is True, d'
           test "$result" -eq 0
 
   test:
