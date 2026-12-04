@@ -82,7 +82,7 @@ labelImg[ai]`(A절)를 실행하면 이 저장소와 무관한 업스트림 패�
 
 > `make qt5py3`이 하는 일은 한 줄이다(`Makefile:23-24`): `pyrcc5 -o libs/resources.py resources.qrc`. 소스 실행·editable 설치는 이 파일이 필요하고, 일반 `pip install .`은 빌드 단계에서 이를 자동 생성한다.
 
-> 위치 인자 3개는 모두 선택적이다(`labelImg.py`의 `get_main_app`, 2585-2589행): ① `IMAGE_PATH` — 이미지 폴더 또는 단일 이미지 파일, ② `PRE-DEFINED CLASS FILE` — 클래스 목록 파일(기본 `data/predefined_classes.txt`), ③ `SAVE_DIR` — 어노테이션 저장 폴더. `IMAGE_PATH`가 폴더여도 `SAVE_DIR`는 유효하다 — 시작 시 `open_dir_dialog(silent=True)`가 명령줄 `save_dir`를 `default_save_dir`로 유지한다(`labelImg.py:1754-1755`). 단, 실행 후 메뉴의 Open Dir로 폴더를 열면 `default_save_dir`가 그 폴더로 재설정되므로, 저장 폴더를 따로 쓰려면 Open Dir **이후에** Change Save Dir를 실행해야 한다.
+> 위치 인자 3개는 모두 선택적이다(`labelImg.py`의 argparse 블록, 2590-2594행): ① `IMAGE_PATH` — 이미지 폴더 또는 단일 이미지 파일, ② `PRE-DEFINED CLASS FILE` — 클래스 목록 파일(기본 `data/predefined_classes.txt`), ③ `SAVE_DIR` — 어노테이션 저장 폴더. `IMAGE_PATH`가 폴더여도 `SAVE_DIR`는 유효하다 — 시작 시 `open_dir_dialog(silent=True)`가 명령줄 `save_dir`를 `default_save_dir`로 유지한다(`labelImg.py:1754-1755`). 단, 실행 후 메뉴의 Open Dir로 폴더를 열면 `default_save_dir`가 그 폴더로 재설정되므로, 저장 폴더를 따로 쓰려면 Open Dir **이후에** Change Save Dir를 실행해야 한다.
 
 ## C. 빌드 타겟(Makefile)
 
@@ -116,6 +116,10 @@ spec은 `data/`와 onnxruntime 런타임을 번들한다. 릴리스 workflow는 
 (`onnxruntime_pybind11_state*.pyd`, `onnxruntime.dll`, `onnxruntime_providers_shared.dll`)까지 함께
 들어간다는 뜻이다. 예전에는 exe에 AI *코드*만 들어가고 이 *런타임*이 빠져 있어서, 배포된 exe로는
 `build_backend()`가 항상 `MissingDependency`로 실패했다(AI 메뉴가 늘 회색으로 남았다) — 지금은 고쳐졌다.
+
+Windows에서는 PyQt5-Qt5가 자체 포함한 오래된 MSVC 런타임 DLL이 onnxruntime의 네이티브 모듈과 충돌할 수 있어,
+`labelImg.spec`은 Qt 디렉터리의 런타임 복사본을 제거하고 번들 루트의 런타임을 공유한다. AI 빌드에 포함되는
+`msvcp140` 런타임이 14.40보다 오래됐거나 버전을 확인할 수 없으면 잘못된 exe 배포를 막기 위해 빌드가 의도적으로 실패한다.
 
 `collect_all('onnxruntime')`으로 통째로 긁는 방식은 시도했지만 빌드 자체가 깨진다: 그 방식이 함께 끌어오는
 `onnxruntime.transformers.torch_onnx_export_helper`(`import torch` 포함)를 PyInstaller가 정적 분석하려는

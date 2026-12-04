@@ -231,7 +231,8 @@ If you want to package it into a separate EXE file
     pyrcc5 -o libs/resources.py resources.qrc
     pyinstaller labelImg.spec
 
-The spec bundles ``data/`` and the onnxruntime runtime. ``pip install .`` now
+Use ``labelImg.spec`` for PyInstaller builds; it bundles ``data/`` and the
+onnxruntime runtime and fixes the MSVC runtime clash with onnxruntime. ``pip install .`` now
 compiles Qt resources during the build (the PyQt5 build requirement needs
 network access); running from source and editable installs still need
 ``make qt5py3``.

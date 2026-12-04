@@ -16,6 +16,13 @@
   only for version-tag pushes; master/dispatch runs build and smoke-test only.
 - Updated the documented PyInstaller command to use `labelImg.spec`, which
   bundles `data/` and the onnxruntime runtime.
+- Fixed a Windows frozen-exe crash in `import onnxruntime`: PyQt5-Qt5's private
+  MSVC 14.26 runtime could be loaded before onnxruntime, which requires 14.40 or
+  newer. `labelImg.spec` removes those Qt copies and fails an AI build when its
+  bundled `msvcp140` runtime is older than 14.40 or cannot be version-checked.
+- **Known issue in v1.8.6-fork.6:** the published exe bundles the 14.26 runtime,
+  so its AI assist cannot load onnxruntime (it reports onnxruntime as not
+  installed or may crash); rebuild from a fixed tag.
 
 ## At a glance
 

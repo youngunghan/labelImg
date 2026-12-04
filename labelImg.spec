@@ -91,6 +91,67 @@ a = Analysis(
     noarchive=False,
     optimize=0,
 )
+
+# PyQt5-Qt5 5.15.2 (the last PyQt5-Qt5 wheel for Windows) ships a private MSVC
+# C++ runtime in PyQt5/Qt5/bin (msvcp140*.dll / vcruntime140*.dll, 14.26).
+# PyInstaller bundles it there, and in the frozen app that copy is the one the
+# whole process binds to: Qt5Core.dll and its runtime are already loaded before
+# labelImg.py runs, and PyQt5/Qt5/bin precedes the bundle root on the DLL search
+# path. onnxruntime's native module needs a newer msvcp140.dll (>= 14.40, the
+# VS 2022 17.10 std::mutex change); bound to 14.26 it dies with an access
+# violation inside MSVCP140.dll while onnxruntime_pybind11_state.pyd loads, so
+# the exe crashes instead of degrading. Drop Qt's private copies so Qt and
+# onnxruntime share the bundle-root copies PyInstaller resolves for the other
+# binaries (the MSVC runtime is backward compatible: code built with an older
+# toolset runs on a newer runtime, not the other way round). A DLL with no
+# bundle-root counterpart moves to the root, taken from the directory the root
+# msvcp140.dll came from when that directory has it, so the set stays matched.
+_MSVC_RUNTIME = {'msvcp140.dll', 'msvcp140_1.dll', 'msvcp140_2.dll',
+                 'vcruntime140.dll', 'vcruntime140_1.dll', 'concrt140.dll'}
+_QT_BIN = os.path.normcase(os.path.join('PyQt5', 'Qt5', 'bin'))
+_root = {os.path.basename(e[0]).lower(): e[1] for e in a.binaries if not os.path.dirname(e[0])}
+_binaries = []
+for _entry in a.binaries:
+    _name = os.path.basename(_entry[0]).lower()
+    if os.path.normcase(os.path.dirname(_entry[0])) == _QT_BIN and _name in _MSVC_RUNTIME:
+        if _name in _root:
+            continue
+        _source = _entry[1]
+        if 'msvcp140.dll' in _root:
+            _sibling = os.path.join(os.path.dirname(_root['msvcp140.dll']), os.path.basename(_entry[0]))
+            if os.path.isfile(_sibling):
+                _source = _sibling
+        _entry = (os.path.basename(_entry[0]), _source, _entry[2])
+        _root[_name] = _source
+    _binaries.append(_entry)
+a.binaries = _binaries
+
+if os.name == 'nt' and 'onnxruntime' in hiddenimports:
+    import ctypes
+
+    def _file_version(path):
+        version = ctypes.WinDLL('version')
+        size = version.GetFileVersionInfoSizeW(path, None)
+        if not size:
+            return None
+        buffer = ctypes.create_string_buffer(size)
+        if not version.GetFileVersionInfoW(path, 0, size, buffer):
+            return None
+        info = ctypes.c_void_p()
+        length = ctypes.c_uint()
+        if not version.VerQueryValueW(buffer, '\\', ctypes.byref(info), ctypes.byref(length)):
+            return None
+        words = ctypes.cast(info, ctypes.POINTER(ctypes.c_uint32 * 4)).contents
+        return (words[2] >> 16, words[2] & 0xFFFF)
+
+    # Fail the build rather than ship an exe that crashes on the first AI use.
+    for _entry in a.binaries:
+        if os.path.basename(_entry[0]).lower() in ('msvcp140.dll', 'msvcp140_1.dll', 'msvcp140_2.dll'):
+            _found = _file_version(_entry[1])
+            if _found is None or _found < (14, 40):
+                raise SystemExit('labelImg.spec: %s from %s is MSVC runtime %s; onnxruntime needs >= 14.40'
+                                 % (_entry[0], _entry[1], _found))
+
 pyz = PYZ(a.pure)
 
 exe = EXE(

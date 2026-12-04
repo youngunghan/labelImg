@@ -14,7 +14,7 @@ on:
       - 'MANIFEST.in'
       - 'labelImg.py'
       - 'libs/**'
-      - 'libs/self_test.py'
+      - 'data/**'
       - 'resources.qrc'
   workflow_dispatch:
 
