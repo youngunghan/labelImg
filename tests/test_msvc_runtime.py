@@ -1,9 +1,19 @@
+import ntpath
+import os
 import re
 import sys
 
 import pytest
 
 from libs import msvc_runtime
+
+
+def _name(path):
+    return ntpath.basename(path) if '\\' in path else os.path.basename(path)
+
+
+def _fake_file_version(path, versions):
+    return versions.get(_name(path), (14, 44))
 
 
 def _prepare_runtime(monkeypatch, tmp_path, versions=None, missing=()):
@@ -30,7 +40,7 @@ def _prepare_runtime(monkeypatch, tmp_path, versions=None, missing=()):
             (system32 / name).touch()
     monkeypatch.setattr(
         msvc_runtime, '_file_version',
-        lambda path: versions.get(path.rsplit('/', 1)[-1], (14, 44)))
+        lambda path: _fake_file_version(path, versions))
 
     loaded = []
 
@@ -95,6 +105,14 @@ def test_preload_skips_missing_or_old_system_runtime(
     assert loaded == []
 
 
+def test_fake_file_version_handles_ntpath_joined_paths():
+    old_version = (14, 39)
+
+    assert _fake_file_version(
+        ntpath.join('C:\\Windows', 'System32', 'msvcp140.dll'),
+        {'msvcp140.dll': old_version}) == old_version
+
+
 def test_preload_loads_current_system_runtimes_in_dependency_order(monkeypatch, tmp_path):
     _process_dir, system32, loaded, _process_calls = _prepare_runtime(monkeypatch, tmp_path)
 
@@ -128,7 +146,7 @@ def test_preload_swallows_loader_exceptions(monkeypatch, tmp_path):
 
     _prepare_runtime(monkeypatch, tmp_path)
     monkeypatch.setattr(
-        ctypes, 'WinDLL', lambda _path: (_ for _ in ()).throw(OSError('load failed')),
+        ctypes, 'WinDLL', lambda _path: (_ for _ in ()).throw(TypeError('load failed')),
         raising=False)
 
     assert msvc_runtime.preload() == []

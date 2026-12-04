@@ -77,7 +77,7 @@ def preload():
             if found is None or found < MINIMUM_VERSION:
                 break
             handles.append(ctypes.WinDLL(system_copy))
-    except (OSError, AttributeError, ValueError):
+    except Exception:  # Best effort: never worse than not preloading.
         pass
     return handles
 

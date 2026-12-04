@@ -122,7 +122,9 @@ Windows에서는 PyQt5-Qt5가 자체 포함한 오래된 MSVC 런타임 DLL이 o
 `msvcp140` 런타임이 14.40보다 오래됐거나 버전을 확인할 수 없으면 잘못된 exe 배포를 막기 위해 빌드가 의도적으로 실패한다.
 
 소스 실행은 첫 PyQt5 import 전에 `libs/msvc_runtime.py`가 System32의 MSVC 런타임을 먼저 로드해 이 충돌을
-막는다. 릴리스 빌드 workflow도 System32의 `msvcp140.dll`이 14.40 이상인지 확인하고 PyQt5 디렉터리의
+막는다. 이 보호는 `labelImg.py`를 가져오는 진입점(`labelImg` 명령, `python labelImg.py`)에만 적용되며,
+python.org Python on Windows에서 다른 코드가 onnxruntime보다 먼저 PyQt5를 import하면 보호되지 않는다.
+릴리스 빌드 workflow도 System32의 `msvcp140.dll`이 14.40 이상인지 확인하고 PyQt5 디렉터리의
 MSVC 런타임 DLL 복사본을 빌드 환경에서 제거한다. 단, python.org Python으로 Windows에서 AI를 소스 실행할 때
 설치된 VC++ 2015-2022 재배포 패키지가 14.40보다 오래됐다면 충돌할 수 있으므로 현재 버전(14.40 이상)을 설치한다.
 

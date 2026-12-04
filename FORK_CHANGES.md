@@ -16,22 +16,18 @@
   only for version-tag pushes; master/dispatch runs build and smoke-test only.
 - Updated the documented PyInstaller command to use `labelImg.spec`, which
   bundles `data/` and the onnxruntime runtime.
-- Windows runner investigation reproduced the MSVC conflict on the python.org
-  Python layout, which has no `msvcp140.dll` in its install directory:
-  PyQt5-Qt5 5.15.2 loads its private 14.26 runtime before onnxruntime (which
-  needs at least 14.40). PyInstaller Analysis crashed in its isolated
-  `onnxruntime.capi` import, and `pip install ".[ai]"` followed by launching
-  labelImg also crashed. The release workflow now verifies System32's runtime
-  version and removes Qt's private MSVC DLL copies from the build environment;
-  `libs/msvc_runtime.py` preloads a suitable System32 runtime at source startup
-  before PyQt5 imports. Windows source users with a redistributable older than
-  14.40 can still hit the crash and should install the current VC++ 2015-2022
-  redistributable.
-- The release workflow prevents the reproduced Windows PyInstaller Analysis
-  crash by checking System32's MSVC runtime version and removing PyQt5-Qt5's
-  private 14.26 runtime copies before the build. The build also fails if the
-  resulting bundled `msvcp140` runtime is older than 14.40 or cannot be
-  version-checked.
+- The MSVC conflict occurs because PyQt5-Qt5 5.15.2 loads its private 14.26
+  runtime before onnxruntime (which needs at least 14.40). PyInstaller Analysis
+  crashing in its isolated `onnxruntime.capi` import was observed on GitHub's
+  `windows-latest` runner. Separately, `pip install ".[ai]"` followed by
+  launching labelImg crashed locally with a python.org CPython 3.12.10 layout
+  (the NuGet package), not on a runner. The release workflow verifies
+  System32's runtime version and removes Qt's private MSVC DLL copies from the
+  build environment; it also fails if the bundled `msvcp140` is older than
+  14.40 or cannot be version-checked. `libs/msvc_runtime.py` preloads a suitable
+  System32 runtime at source startup before PyQt5 imports. Windows source users
+  with a redistributable older than 14.40 can still hit the crash and should
+  install the current VC++ 2015-2022 redistributable.
 - **Known issue in the v1.8.6-fork.6 Windows exe:** it bundles PyQt5's 14.26
   MSVC runtime, which is expected to keep onnxruntime from loading (reproduced
   by preloading that runtime before onnxruntime 1.27 outside PyInstaller; the

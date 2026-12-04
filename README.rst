@@ -233,6 +233,9 @@ If you want to package it into a separate EXE file
 
 Use ``labelImg.spec`` for PyInstaller builds; it bundles ``data/`` and the
 onnxruntime runtime and fixes the MSVC runtime clash with onnxruntime.
+The source startup preload only protects entry points that import ``labelImg.py``
+(``labelImg`` and ``python labelImg.py``); on python.org Python for Windows, other
+code that imports PyQt5 before onnxruntime receives no protection.
 
 ``pip install .`` now compiles Qt resources during the build (the PyQt5 build
 requirement needs network access); running from source and editable installs
