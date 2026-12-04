@@ -16,7 +16,13 @@ def _prepare_runtime(monkeypatch, tmp_path, versions=None, missing=()):
     monkeypatch.setattr(msvc_runtime.sys, 'frozen', False, raising=False)
     monkeypatch.delitem(sys.modules, 'PyQt5.QtCore', raising=False)
     monkeypatch.setenv('SystemRoot', str(tmp_path / 'Windows'))
-    monkeypatch.setattr(msvc_runtime, '_process_directory', lambda: str(process_dir))
+    process_calls = []
+
+    def process_directory():
+        process_calls.append(True)
+        return str(process_dir)
+
+    monkeypatch.setattr(msvc_runtime, '_process_directory', process_directory)
 
     versions = versions or {}
     for name in ('msvcp140.dll', 'msvcp140_1.dll'):
@@ -24,7 +30,7 @@ def _prepare_runtime(monkeypatch, tmp_path, versions=None, missing=()):
             (system32 / name).touch()
     monkeypatch.setattr(
         msvc_runtime, '_file_version',
-        lambda path: versions.get(path.rsplit('/', 1)[-1], (14, 40)))
+        lambda path: versions.get(path.rsplit('/', 1)[-1], (14, 44)))
 
     loaded = []
 
@@ -33,31 +39,41 @@ def _prepare_runtime(monkeypatch, tmp_path, versions=None, missing=()):
         return object()
 
     monkeypatch.setattr(ctypes, 'WinDLL', load_library, raising=False)
-    return process_dir, system32, loaded
+    return process_dir, system32, loaded, process_calls
 
 
-def test_preload_skips_non_windows(monkeypatch):
+def test_preload_skips_non_windows(monkeypatch, tmp_path):
+    _process_dir, _system32, loaded, process_calls = _prepare_runtime(
+        monkeypatch, tmp_path)
     monkeypatch.setattr(msvc_runtime.sys, 'platform', 'linux')
 
     assert msvc_runtime.preload() == []
+    assert loaded == []
+    assert process_calls == []
 
 
-def test_preload_skips_frozen_build(monkeypatch):
-    monkeypatch.setattr(msvc_runtime.sys, 'platform', 'win32')
+def test_preload_skips_frozen_build(monkeypatch, tmp_path):
+    _process_dir, _system32, loaded, process_calls = _prepare_runtime(
+        monkeypatch, tmp_path)
     monkeypatch.setattr(msvc_runtime.sys, 'frozen', True, raising=False)
 
     assert msvc_runtime.preload() == []
+    assert loaded == []
+    assert process_calls == []
 
 
-def test_preload_skips_when_pyqt_core_is_imported(monkeypatch):
-    monkeypatch.setattr(msvc_runtime.sys, 'platform', 'win32')
+def test_preload_skips_when_pyqt_core_is_imported(monkeypatch, tmp_path):
+    _process_dir, _system32, loaded, process_calls = _prepare_runtime(
+        monkeypatch, tmp_path)
     monkeypatch.setitem(sys.modules, 'PyQt5.QtCore', object())
 
     assert msvc_runtime.preload() == []
+    assert loaded == []
+    assert process_calls == []
 
 
 def test_preload_skips_when_process_directory_has_runtime(monkeypatch, tmp_path):
-    process_dir, _system32, loaded = _prepare_runtime(monkeypatch, tmp_path)
+    process_dir, _system32, loaded, _process_calls = _prepare_runtime(monkeypatch, tmp_path)
     process_dir.mkdir()
     (process_dir / 'msvcp140.dll').touch()
 
@@ -72,7 +88,7 @@ def test_preload_skips_when_process_directory_has_runtime(monkeypatch, tmp_path)
 def test_preload_skips_missing_or_old_system_runtime(
         monkeypatch, tmp_path, missing, version):
     versions = {'msvcp140.dll': version}
-    _process_dir, _system32, loaded = _prepare_runtime(
+    _process_dir, _system32, loaded, _process_calls = _prepare_runtime(
         monkeypatch, tmp_path, versions=versions, missing=missing)
 
     assert msvc_runtime.preload() == []
@@ -80,7 +96,7 @@ def test_preload_skips_missing_or_old_system_runtime(
 
 
 def test_preload_loads_current_system_runtimes_in_dependency_order(monkeypatch, tmp_path):
-    _process_dir, system32, loaded = _prepare_runtime(monkeypatch, tmp_path)
+    _process_dir, system32, loaded, _process_calls = _prepare_runtime(monkeypatch, tmp_path)
 
     handles = msvc_runtime.preload()
 
@@ -97,7 +113,7 @@ def test_preload_loads_current_system_runtimes_in_dependency_order(monkeypatch, 
 ])
 def test_preload_keeps_base_runtime_when_companion_is_missing_or_old(
         monkeypatch, tmp_path, missing, second_version):
-    _process_dir, system32, loaded = _prepare_runtime(
+    _process_dir, system32, loaded, _process_calls = _prepare_runtime(
         monkeypatch, tmp_path,
         versions={'msvcp140_1.dll': second_version}, missing=missing)
 
