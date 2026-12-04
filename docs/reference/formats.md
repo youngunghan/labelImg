@@ -18,13 +18,22 @@
 | `R/val/0001.png` | `S/val/0001.xml` | `S/val/0001.txt` | `S/val/0001.json` |
 | `R/0001.png` | `S/0001.xml` | `S/0001.txt` | `S/0001.json` |
 
-- 일반 Save는 이미지의 마지막 확장자를 포맷 확장자로 바꾼다. 예를 들어 `report.xml.png`는 VOC에서 `report.xml.xml`이 된다. 루트 밖 이미지나 상대 경로를 구할 수 없는 경우는 저장 폴더의 플랫 경로를 쓴다. 루트 판정은 절대 경로 문자열을 기준으로 하고 심볼릭 링크는 해석하지 않는다(`annotation_stems`, `labelImg.py:83-99`).
+- 일반 Save는 이미지의 마지막 확장자를 포맷 확장자로 바꾼다. 예를 들어 `report.xml.png`는 VOC에서 `report.xml.xml`이 된다. 루트 밖 이미지나 상대 경로를 구할 수 없는 경우는 저장 폴더의 플랫 경로를 쓴다. 루트 판정은 절대 경로 문자열을 기준으로 하고 심볼릭 링크는 해석하지 않는다(`annotation_stems`, `labelImg.py:170-187`).
 - 저장 폴더 없이 연 단일 이미지의 첫 Save는 경로를 묻는다. 첫 저장에 성공한 뒤 일반 Save는 이미지 옆에 쓴다. Save As는 지정한 경로를 사용한다. COCO는 아래 데이터셋 대상을 사용한다.
-- 자동 탐색은 **위치 우선, 포맷은 그다음**이다. 기본 위치에서 XML → TXT → JSON 순으로 존재하는 첫 파일을 고른다. 빈 파일도 선택되며 읽기에 실패해도 그 선택을 유지한다. JSON은 내용을 보고 CreateML과 COCO를 구분한다. 사이드카가 선택되지 않으면 COCO 데이터셋을 확인한다(`resolve_annotation_sidecar`, `labelImg.py:129-175`, 디스패치 `labelImg.py:1548-1567`).
+- 자동 탐색은 기본 위치부터 확인하고, 그곳에 대상 사이드카가 없으면 소유권이 확인된 별도 플랫 위치를 확인한다. 각 위치에서는 읽을 수 있는 사이드카 중 수정 시각(나노초)이 가장 최신인 파일을 연다. 수정 시각이 같은 파일끼리는 XML → TXT → CreateML JSON 순서로 고른다. 읽을 수 있는 파일 중 하나라도 시각을 확인할 수 없으면 그 위치의 읽을 수 있는 파일 전체에 같은 포맷 순서를 적용한다(`resolve_annotation_sidecar`, `labelImg.py:216-262`, `_annotation_source`, `labelImg.py:1820-1847`).
+- 해당 위치에 읽을 수 없는 사이드카만 있으면 캔버스를 비우고 포맷 순서상 첫 파일의 형식을 선택한다. 0바이트 VOC·CreateML은 읽을 수 없으며, 유효한 문서에 객체가 0개인 경우와 빈 TXT는 수정 시각 비교에 참여한다. COCO로 판별된 같은 stem의 JSON은 시각 비교에서 제외하며, 해당 위치에 다른 사이드카가 없으면 COCO로 읽는다. 대상 위치가 없으면 고정된 COCO 경로나 COCO 형식의 기본 데이터셋을 확인한다.
 - 별도 플랫 위치의 VOC는 루트 `annotation` 바로 아래 `<path>` 하나의 절대 경로가 일치할 때 로드한다. `<path>`가 없는 VOC와 YOLO·CreateML은 현재 이미지가 스캔 목록에 있고 확장자를 뺀 이름의 소유자가 그 목록에서 유일해야 로드한다. 비어 있거나 현재 시스템에서 절대 경로가 아닌 `<path>`, 복수 `<path>`, 잘못된 XML, 다른 이미지 경로의 VOC는 제외한 뒤 다음 포맷을 확인한다. 제외한 플랫 파일의 경로와 사유를 상태바에 표시한다. 기록된 경로가 현재 시스템에서 절대 경로가 아니면 `its recorded image path (<recorded>) is not a path on this system (written on another computer or OS?)`로 기록된 값을 함께 표시한다. 다른 OS나 컴퓨터에서 작성했거나 데이터셋을 이동·복사해 절대 경로가 달라진 플랫 VOC는 File → Open Annotation에서 직접 열 수 있다.
 - 스캔에서 원래 이미지가 빠지면 플랫 YOLO·CreateML·경로 없는 VOC가 남은 이미지의 유일한 stem으로 보일 수 있다. 최상위 이미지처럼 기본 경로와 플랫 경로가 겹치면 기본 사이드카로 읽고 쓰고 분류한다. 같은 폴더의 서로 다른 확장자가 같은 stem을 공유하면 출력 경로도 겹친다.
 
-기존 플랫 파일은 일반 저장 후에도 그대로 남는다. 해당 경로를 직접 읽거나 저장 트리를 glob하는 학습·내보내기 파이프라인에서 이전 라벨과 새 라벨이 함께 보일 수 있다. 분류는 기본 위치의 사이드카를 함께 옮긴다. 기본 파일이 없고 절대 경로가 일치하는 플랫 VOC가 선택된 경우에는 그 XML만 옮긴다. 나머지 별도 플랫 파일은 남겨 두고 상태바에 `label left at <path>`로 경로를 표시한다. COCO 데이터셋은 그 자리에 남으며 일반 YOLO 사이드카를 옮길 때 인접 사전은 복사하지 않는다. `classes.txt`는 사전 전용 경로다. 같은 폴더의 `classes.png`를 열거나 분류해도 사전은 라벨로 취급되지 않는다.
+기존 플랫 파일은 일반 저장 후에도 그대로 남는다. 해당 경로를 직접 읽거나 저장 트리를 glob하는 학습·내보내기 파이프라인에서 이전 라벨과 새 라벨이 함께 보일 수 있다. 분류는 표시 중인 라벨과 별개로 기본 위치의 사이드카를 함께 옮긴다. 기본 파일이 없으면 플랫 VOC의 절대 `<path>`가 현재 이미지와 일치할 때 그 XML만 옮긴다. 최신 플랫 TXT를 표시하는 중에도 이전 VOC를 옮기고 TXT를 남기는 경우가 있다. 남긴 플랫 파일은 상태바에 `label left at <path>`로 경로를 표시한다. COCO 모드에서는 현재 저장 대상 데이터셋과 경로가 같은 기본 사이드카만 이동 대상에서 제외한다. 그 조건을 벗어난 같은 stem의 COCO JSON은 기본 사이드카로 옮긴다. YOLO 인접 사전은 복사하지 않는다. `classes.txt`는 사전 전용 경로다. 같은 폴더의 `classes.png`를 열거나 분류해도 사전은 라벨로 취급되지 않는다.
+
+### 충돌 해결과 덮어쓰기 확인
+
+- 상태바에 함께 발견한 파일과 선택 이유를 표시한다. 읽기 또는 검사에 실패한 후보가 있으면 같은 이미지 소유의 기존 사이드카를 보호한다. 기본 위치에 가려진 소유권이 확인된 플랫 파일도 보호 범위에 포함된다. 충돌이 생기면 **File → Open Annotation**에서 전체 경로, 형식, 읽기 상태를 보고 파일을 고른다. 필요하면 파일을 수정한 뒤 **Load selected**를 누른다. 읽기에 성공하면 선택한 파일만 보호를 해제하고 캔버스를 교체한다. 취소하거나 읽기에 실패하면 편집 상태를 유지한다. 단독 파일의 읽기 실패는 파일을 수정하거나 옮긴 뒤 이미지를 다시 열어 해결한다.
+- 기존 대상에 확인 없이 저장하려면 현재 이미지에 속한 로드 원본 또는 유효한 저장 기록과 최종 경로, 포맷, 파일 버전이 일치해야 한다. 다른 유효한 포맷으로 전환했거나, 로드 후 대상이 바뀌었거나, 다른 파일과 함께 발견된 TXT를 저장하면서 잘못된 행을 버리게 되면 **Overwrite annotation?**에서 최종 경로를 확인한다. Save As에서는 파일 선택 창의 확인과 최종 대상 확인이 둘 다 나올 수 있다. 자동 저장에 확인이 필요하면 현재 이미지에 머물고 편집을 유지한다. 상태바 안내에 따라 Save에서 대상을 확인할 수 있다.
+- COCO는 현재 이미지의 항목 단위로 확인한다. 자동 COCO 로드 또는 **Import COCO...**로 읽은 항목과 writer가 재사용할 항목이 일치하면 덮어쓰기 권한이 생긴다. 데이터셋을 **Open Annotation**에서 직접 열면 외부 원본으로 취급해 기존 항목에 쓰기 전에 추가 확인을 받는다. 다른 이미지의 항목만 바뀌었다면 현재 항목의 저장을 계속할 수 있다. 일반적인 기존 데이터셋 저장은 병합용 읽기와 새 저장 기록용 읽기를 각각 수행한다. 검사 캐시에 현재 파일 버전이 없으면 저장 전 읽기가 한 번 추가된다.
+- 최근에 내보낸 사이드카가 다음 로드부터 편집 포맷이 될 수 있다. VOC 프로젝트에서 한 번 YOLO로 내보낸 경우 TXT가 최신이면 다음에 YOLO를 열며, 포맷을 바꿀 때까지 YOLO로 저장한다. 복제, 압축 해제, 동기화 도구가 수정 시각을 다시 부여할 수 있다. Windows 파일시스템의 시각 해상도에 따라 연달아 기록한 파일의 시각이 같을 수 있으며, 읽을 수 있는 XML이 동률에 있으면 XML이 우선한다.
+- 최종 파일의 존재 여부, 경로 키, 장치·inode·크기·나노초 수정 시각을 writer 호출 직전에 다시 검사한다. 검사 이후 발행 또는 COCO 병합과 동시에 외부 쓰기가 발생할 수 있다.
 
 Windows에서는 더 깊게 미러링된 경로가 `MAX_PATH` 한도를 넘기 쉽다. 경로 길이로 저장이 실패하면 오류를 표시하고 편집을 유지한다. 파일 목록에서 이미지를 더블 클릭하면 현재 편집의 저장 여부를 묻지 않고 선택한 이미지를 연다. 저장 실패 시 전환을 중단하는 동작은 이 더블 클릭 경로에 적용되지 않는다.
 
@@ -121,7 +130,7 @@ dog
 주의:
 - **difficult는 저장되지 않으며 읽을 때 항상 `False`** (`yolo_io.py:340-341`).
 - (2026-07-08 통일) 저장(`yolo_io.py:231,252`)은 라벨 txt와 `classes.txt` 모두 `DEFAULT_ENCODING`(utf-8)으로 고정됐다 — 비ASCII 클래스명이 플랫폼과 무관하게 라운드트립된다. (이전에는 `classes.txt`와 읽기 경로가 OS 로케일을 따라 한국어 Windows(cp949)에서 mojibake/크래시 위험이 있었다.) 읽기는 둘로 나뉜다: 라벨 txt는 `ENCODE_METHOD`(=`DEFAULT_ENCODING`)으로 읽고(`yolo_io.py:318`), `classes.txt`는 하드코딩된 `utf-8-sig`로 읽어(`yolo_io.py:289`) 첫 클래스명 앞의 Windows/Notepad BOM을 제거한다.
-- `parse_yolo_format`은 공백 분리 5필드를 검증하고 **불량 라인(필드 수·숫자 변환·NaN/inf·클래스 인덱스 범위 오류)은 건너뛰며** `skipped_lines`로 집계한다(`yolo_io.py:317-341`, 포크 견고화 2026-07-07 — 상류는 단일 공백 5필드 강제 언패킹이라 한 줄만 틀려도 크래시). 비어 있거나 공백 줄만 있는 TXT는 `classes.txt` 없이도 박스 0개로 읽는다. 내용이 있는 TXT에는 사전이 필요하며 없으면 `YoloParseError`를 던진다(`yolo_io.py:275-286`). 호출부는 이를 에러 대화상자로 보여준다(`labelImg.py:2426-2430`).
+- `parse_yolo_format`은 공백 분리 5필드를 검증하고 **불량 라인(필드 수·숫자 변환·NaN/inf·클래스 인덱스 범위 오류)은 건너뛰며** `skipped_lines`로 집계한다(`yolo_io.py:317-341`, 포크 견고화 2026-07-07 — 상류는 단일 공백 5필드 강제 언패킹이라 한 줄만 틀려도 크래시). 디코딩 가능한 빈 TXT와 공백뿐인 TXT는 사전이 없거나 읽히지 않아도 박스 0개로 읽는다. 공백 외 내용이 있으면 읽을 수 있는 사전이 필요하다(`yolo_io.py:275-286`, `labelImg.py:2812-2834`). 저장 시에는 사전을 검증하며, 다른 사이드카와 함께 발견된 TXT의 불량 행을 버리는 저장에는 확인이 필요하다.
 
 ---
 
@@ -164,7 +173,7 @@ dog
 
 구현: `libs/coco_io.py` (`COCOWriter` / `COCOReader`).
 
-**CRITICAL**: COCO는 앞의 세 포맷과 달리 이미지별 사이드카가 아니라 **데이터셋 레벨** 포맷이다 — 하나의 json이 여러 이미지의 `images`/`annotations`/`categories`를 함께 담는다(설계 노트, `coco_io.py:11-17`). 기본 타깃은 `<save dir>/annotations.json`(`COCO_DEFAULT_DATASET_NAME`, `coco_io.py:17`; 타깃 결정 로직 `MainWindow.coco_dataset_target`, `labelImg.py:865-882`)이고, File 메뉴의 **Import COCO...** / **Export COCO...**(`labelImg.py:379-382, 2487-2537`)로 다른 파일을 명시적으로 고를 수 있다. `save_labels`가 COCO를 저장할 때는 이 공유 파일을 **read-modify-write**로 병합한다 — 매 저장마다 파일 전체를 읽어 현재 이미지의 `images`/`annotations` 항목만 교체하고 다시 쓴다(`COCOWriter.save`, `coco_io.py:216-256`; 대상 결정 `labelImg.py:1222-1225`, 디스패치 `labelImg.py:1264-1269`). 자동 탐색에서 사이드카가 없으면 이 데이터셋을 확인한다(`labelImg.py:1565-1567`). 별도로 발견한 `<stem>.json`도 내용이 COCO이면 COCO Reader로 열린다.
+**CRITICAL**: COCO는 앞의 세 포맷과 달리 이미지별 사이드카가 아니라 **데이터셋 레벨** 포맷이다 — 하나의 json이 여러 이미지의 `images`/`annotations`/`categories`를 함께 담는다(설계 노트, `coco_io.py:11-17`). 기본 타깃은 `<save dir>/annotations.json`(`COCO_DEFAULT_DATASET_NAME`, `coco_io.py:17`; 타깃 결정 로직 `MainWindow.coco_dataset_target`, `labelImg.py:966-984`)이고, File 메뉴의 **Import COCO...** / **Export COCO...**(`labelImg.py:480-483, 2999-3056`)로 다른 파일을 명시적으로 고를 수 있다. `save_labels`가 COCO를 저장할 때는 이 공유 파일을 **read-modify-write**로 병합한다 — 매 저장마다 파일 전체를 읽어 현재 이미지의 `images`/`annotations` 항목만 교체하고 다시 쓴다(`COCOWriter.save`, `coco_io.py:216-256`; 대상 결정 `labelImg.py:1324-1329`, 디스패치 `labelImg.py:1521-1523`). 자동 탐색에서 사이드카가 없으면 이 데이터셋을 확인한다(`labelImg.py:1840-1847`). 별도로 발견한 `<stem>.json`도 내용이 COCO이면 COCO Reader로 열린다.
 
 ```json
 {
@@ -195,7 +204,7 @@ dog
 
 COCO가 담지 **않는** 것:
 - `difficult` — COCO 스키마에 필드가 없어 저장 시 버려지고, 읽으면 항상 `False`로 복원된다(`COCOWriter.add_bnd_box` 주석, `coco_io.py:131-138`; `COCOReader.add_shape`, `coco_io.py:344-350`).
-- `verified` — writer/reader 모두 `verified=False`로 고정된다(`coco_io.py:129, 273`). `MainWindow.verify_image`는 COCO 포맷으로 저장할 때 "COCO는 verified/difficult를 저장하지 않는다"는 상태바 안내를 띄운다(`labelImg.py:1812-1818`).
+- `verified` — writer/reader 모두 `verified=False`로 고정된다(`coco_io.py:129, 273`). `MainWindow.verify_image`는 COCO 포맷으로 저장할 때 "COCO는 verified/difficult를 저장하지 않는다"는 상태바 안내를 띄운다(`labelImg.py:2213-2219`).
 
 `.json` 콘텐츠 스니핑 (COCO vs CreateML):
 

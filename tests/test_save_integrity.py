@@ -154,11 +154,12 @@ def test_yolo_merge_preserves_existing_slots_and_history(yolo_session):
     assert s.window.label_hist == history
 
 
-def test_yolo_second_replace_failure_keeps_old_annotation_readable(yolo_session, record_publication):
+def test_yolo_second_replace_failure_keeps_old_annotation_readable(yolo_session, record_publication, monkeypatch):
     """[must-fail-on-base] The annotation stays readable when its replacement fails."""
     s = yolo_session
     s.dictionary.write_bytes(b'old\n')
     s.target.write_bytes(OLD_ANNOTATION)
+    monkeypatch.setattr(s.window, '_confirm_overwrite', lambda path, reason: path == str(s.target))
     _edit(s, ['old'], 'new')
     calls, staged = record_publication(fail_replace=s.target)
 
@@ -173,11 +174,12 @@ def test_yolo_second_replace_failure_keeps_old_annotation_readable(yolo_session,
     assert _read_labels(s, s.target) == ['old']
 
 
-def test_yolo_first_replace_failure_preserves_both_files(yolo_session, record_publication):
+def test_yolo_first_replace_failure_preserves_both_files(yolo_session, record_publication, monkeypatch):
     """[must-fail-on-base] A dictionary replacement failure stops publication."""
     s = yolo_session
     s.dictionary.write_bytes(b'old\n')
     s.target.write_bytes(OLD_ANNOTATION)
+    monkeypatch.setattr(s.window, '_confirm_overwrite', lambda path, reason: path == str(s.target))
     _edit(s, ['old'], 'new')
     calls, staged = record_publication(fail_replace=s.dictionary)
 
@@ -191,11 +193,12 @@ def test_yolo_first_replace_failure_preserves_both_files(yolo_session, record_pu
     assert s.target.read_bytes() == OLD_ANNOTATION
 
 
-def test_yolo_stage_failure_precedes_any_replace(yolo_session, record_publication):
+def test_yolo_stage_failure_precedes_any_replace(yolo_session, record_publication, monkeypatch):
     """[must-fail-on-base] A failed second stage leaves both destinations intact."""
     s = yolo_session
     s.dictionary.write_bytes(b'old\n')
     s.target.write_bytes(OLD_ANNOTATION)
+    monkeypatch.setattr(s.window, '_confirm_overwrite', lambda path, reason: path == str(s.target))
     _edit(s, ['old'], 'new')
     calls, staged = record_publication(fail_stage=2)
 
@@ -508,7 +511,7 @@ def test_yolo_root_extension_is_safe_when_child_replace_fails(dataset, open_sess
 
 
 @pytest.mark.parametrize('orphan_kind', ['target', 'mapped-sibling', 'old-flat', 'root-document', 'adjacent'])
-def test_yolo_refuses_to_seed_over_orphan_annotation(dataset, open_session, orphan_kind):
+def test_yolo_refuses_to_seed_over_orphan_annotation(dataset, open_session, orphan_kind, monkeypatch):
     """[must-fail-on-base] A missing dictionary is never seeded over a candidate orphan."""
     root, output = dataset
     if orphan_kind == 'adjacent':
@@ -530,6 +533,8 @@ def test_yolo_refuses_to_seed_over_orphan_annotation(dataset, open_session, orph
     orphan.parent.mkdir(parents=True, exist_ok=True)
     original = b'notes for this dataset\n' if orphan_kind == 'root-document' else OLD_ANNOTATION
     orphan.write_bytes(original)
+    if orphan_kind == 'target':
+        monkeypatch.setattr(s.window, '_confirm_overwrite', lambda path, reason: path == str(orphan))
     _edit(s, [], 'bike')
 
     result = s.window.save_file()
@@ -854,6 +859,7 @@ def test_autosave_save_dir_picker_preserves_pending_shapes(dirty_directory, monk
     selected_bytes = target.read_bytes()
     events = []
     _open_dir_picker(monkeypatch, events, output if selected else '')
+    monkeypatch.setattr(window, '_confirm_overwrite', lambda *args: pytest.fail('Autosave must not prompt'))
     before = _document_state(window)
     navigate = getattr(window, 'open_%s_image' % direction)
 
@@ -866,12 +872,15 @@ def test_autosave_save_dir_picker_preserves_pending_shapes(dirty_directory, monk
     assert _document_state(window) == tuple(expected)
     assert _canvas_labels(window) == ['pending'] and target.read_bytes() == selected_bytes
     if selected:
+        # U3-PRIO autosave pauses at an existing destination that needs overwrite confirmation.
         navigate()
         assert events == ['picker']
-        expected_index = 0 if direction == 'prev' else 2
-        assert window.cur_img_idx == expected_index and window.file_path == str(images[expected_index])
-        assert not window.dirty
-        assert [shape[0] for shape in PascalVocReader(str(target)).get_shapes()] == ['pending']
+        assert window.statusBar().currentMessage() == (
+            f'Auto Save paused: rewriting "{target}" requires confirmation. Use Save to review.')
+        assert window.cur_img_idx == 1 and window.file_path == str(images[1])
+        assert window.dirty and _canvas_labels(window) == ['pending']
+        assert _document_state(window) == tuple(expected)
+        assert target.read_bytes() == selected_bytes
     assert not s.errors
 
 
@@ -1136,12 +1145,13 @@ def test_mirrored_location_precedes_legacy_format(dataset, open_session, primary
 
 
 def test_primary_formats_keep_xml_txt_json_priority(dataset, open_session):
-    """[regression-guard] Coincident primary paths still prefer XML, then TXT, then JSON."""
+    """Exact primary mtime ties prefer XML, then TXT, then JSON."""
     root, output = dataset
     [image] = _make_images(root, '0001.png')
     paths = [output / ('0001' + suffix) for _, suffix in SIDECAR_CASES]
     for path in paths:
         _legacy_file(path, image, label=path.suffix)
+        os.utime(path, ns=(1_700_000_000_000_000_000,) * 2)
     s = open_session(root, output)
     for path in paths:
         _select(s.window, image)

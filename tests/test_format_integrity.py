@@ -129,6 +129,7 @@ def test_save_as_replaces_selected_symlink(open_session, folders, monkeypatch):
     session, _ = _open(open_session, folders)
     _edit(session, ['pending'], 'pending')
     monkeypatch.setattr(session.window, 'save_file_dialog', lambda: str(link))
+    monkeypatch.setattr(session.window, '_confirm_overwrite', lambda path, reason: path == str(link))
 
     assert session.window.save_file_as() is True
     assert target.read_bytes() == VOC
@@ -157,25 +158,29 @@ def test_malformed_voc_load_and_refusal(open_session, folders, original):
     assert (target.parent / 'frame.json').is_file()
 
 
-def test_format_switch_onto_valid_other_sidecar_documents_current_behaviour(open_session, folders):
+def test_format_switch_onto_valid_other_sidecar_documents_current_behaviour(open_session, folders, monkeypatch):
     broken_voc = folders[1] / 'frame.xml'
     broken_voc.write_bytes(BROKEN)
     yolo = folders[1] / 'frame.txt'
-    yolo.write_bytes(b'0 0.5 0.5 0.5 0.5\n')
+    original = b'0 0.5 0.5 0.5 0.5\n'
+    yolo.write_bytes(original)
     (folders[1] / 'classes.txt').write_bytes(b'existing\n')
     session, _ = _open(open_session, folders)
     window = session.window
-    _assert_load_error(session, broken_voc)
-    assert [shape[0] for shape in YoloReader(str(yolo), window.image).get_shapes()] == ['existing']
-    session.errors.clear()
-
-    # U3-PRIO's overwrite guard will flip this expectation.
-    window.change_format()
+    assert _canvas_labels(window) == ['existing']
     assert window.label_file_format == LabelFileFormat.YOLO
-    assert window.save_file() is True
-
-    assert session.errors == [] and not window.dirty
-    assert yolo.read_bytes() == b''
+    assert 'Annotation conflict' in window.statusBar().currentMessage()
+    monkeypatch.setattr(window, '_confirm_overwrite', lambda *args: pytest.fail('Refusal must precede confirmation'))
+    _edit(session, ['pending'], 'pending')
+    for format_, path in ((FORMAT_YOLO, yolo), (FORMAT_PASCALVOC, broken_voc)):
+        window.set_format(format_)
+        session.errors.clear()
+        assert window.save_file() is False
+        [(title, message)] = session.errors
+        assert title == 'Error saving label data'
+        assert message.startswith('Cannot overwrite "%s": another annotation file' % path)
+        assert window.dirty and _canvas_labels(window) == ['pending']
+    assert yolo.read_bytes() == original
     assert broken_voc.read_bytes() == BROKEN
 
 

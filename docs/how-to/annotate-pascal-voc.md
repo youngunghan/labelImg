@@ -10,7 +10,7 @@ PASCAL VOC는 labelImg의 **기본 포맷**이다(ImageNet에서 쓰는 형식).
 
 1. 앱을 실행한다 → [install-and-build.md](install-and-build.md).
 2. `File → Open Dir`(`Ctrl+u`)로 이미지 폴더를 연다. 폴더 선택 후 미저장 편집을 확인한다. 열기가 완료되면 저장 루트가 연 폴더로 설정되어 XML이 이미지 옆에 생긴다.
-3. 다른 루트에 저장하려면 **폴더를 연 뒤에** `File → Change Save Dir`(`Ctrl+r`)로 지정한다. Open Dir가 완료되면 저장 폴더가 새 이미지 루트로 설정된다(`labelImg.py:1757-1762`). 앱을 시작할 때는 명령줄 세 번째 인자로 준 `save_dir`가 유지된다.
+3. 다른 루트에 저장하려면 **폴더를 연 뒤에** `File → Change Save Dir`(`Ctrl+r`)로 지정한다. Open Dir가 완료되면 저장 폴더가 새 이미지 루트로 설정된다(`labelImg.py:2141-2146`). 앱을 시작할 때는 명령줄 세 번째 인자로 준 `save_dir`가 유지된다.
 4. `Create RectBox`(`w`)로 박스를 그리고 라벨을 입력한다.
 5. 마우스 우드래그로 박스를 복사·이동할 수 있다.
 6. `Ctrl+s`로 저장한다.
@@ -54,7 +54,7 @@ PASCAL VOC는 labelImg의 **기본 포맷**이다(ImageNet에서 쓰는 형식).
 3. File List에서 이미지를 고르면 박스·라벨이 표시된다.
 4. `View → Display Labels`로 라벨 표시 on/off.
 
-별도 저장 루트를 지정했다면 이미지의 상대 경로에 해당하는 XML부터 확인한다. 기본 위치에서 XML → TXT → JSON 순으로 찾고, 그곳에 아무 파일도 없을 때만 조건에 맞는 예전 플랫 파일을 확인한다. 저장은 기본 위치에서 이루어져 예전 플랫 XML이 그대로 남는다. 이미지 이동으로 플랫 XML의 절대 `<path>`가 달라지면 `File → Open Annotation`에서 직접 열 수 있다. [자동 탐색 및 플랫 파일 규칙](../reference/formats.md#저장-경로와-자동-탐색)
+별도 저장 루트를 지정했다면 이미지의 상대 경로에 해당하는 기본 위치부터 확인한다. 그 위치에서 읽을 수 있는 사이드카 중 수정 시각이 가장 최신인 파일을 열며, 수정 시각이 같거나 읽을 수 있는 파일의 시각을 확인할 수 없으면 XML → TXT → CreateML JSON 순서를 적용한다. 기본 위치에 대상 사이드카가 없을 때만 조건에 맞는 예전 플랫 파일을 확인한다. 저장은 기본 위치에서 이루어져 예전 플랫 XML이 그대로 남는다. 이미지 이동으로 플랫 XML의 절대 `<path>`가 달라지면 `File → Open Annotation`에서 직접 열 수 있다. [자동 탐색 및 플랫 파일 규칙](../reference/formats.md#저장-경로와-자동-탐색)
 
 ## 사전 정의 클래스
 

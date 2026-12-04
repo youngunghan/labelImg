@@ -6,7 +6,7 @@
 
 CreateML 포맷은 Apple CreateML 객체 검출 학습용이다. JSON 최상위가 **이미지 객체들의 리스트**라는 점이 특징이다.
 
-> **기본 저장 단위**는 이미지당 JSON 한 개다. `R/train/img001.jpg`를 `Ctrl+S`로 저장하면 `S/train/img001.json`이 생긴다(`save_file`, `labelImg.py:1890-1907`). 같은 출력 파일을 명시적으로 재사용하면 `CreateMLWriter`가 여러 이미지 항목을 누적할 수 있다.
+> **기본 저장 단위**는 이미지당 JSON 한 개다. `R/train/img001.jpg`를 `Ctrl+S`로 저장하면 `S/train/img001.json`이 생긴다(`save_file`, `labelImg.py:2284-2301`). 같은 출력 파일을 명시적으로 재사용하면 `CreateMLWriter`가 여러 이미지 항목을 누적할 수 있다.
 
 ## 절차
 
@@ -42,7 +42,7 @@ CreateML 포맷은 Apple CreateML 객체 검출 학습용이다. JSON 최상위�
 - Reader는 JSON 안에서 `image` 값이 현재 이미지 **basename과 정확히 일치**하는 항목만 로드한다(`libs/create_ml_io.py:120`). 이미지 파일명을 바꾸면 기존 JSON의 박스가 로드되지 않는다.
 - `CreateMLWriter`는 `verified=False`로 시작하지만 저장 경로(`LabelFile.save_create_ml_format`)가 `writer.verified = self.verified`로 덮어쓰므로 verify 상태는 보존된다.
 
-자동 로드에서는 기본 위치의 XML → TXT → JSON을 먼저 찾는다. 기본 파일이 없으면 스캔 목록에서 stem의 소유자가 유일할 때 플랫 CreateML JSON을 열 수 있다. 새로 저장해도 이전 플랫 JSON은 그대로 남는다. [탐색 규칙](../reference/formats.md#저장-경로와-자동-탐색)
+자동 로드는 기본 위치에서 읽을 수 있는 사이드카 중 수정 시각이 가장 최신인 파일을 연다. 수정 시각이 같거나 읽을 수 있는 파일의 시각을 확인할 수 없으면 XML → TXT → CreateML JSON 순서를 적용한다. 기본 위치에 대상 사이드카가 없으면 스캔 목록에서 stem의 소유자가 유일할 때 플랫 CreateML JSON을 열 수 있다. 새로 저장해도 이전 플랫 JSON은 그대로 남는다. [탐색 규칙](../reference/formats.md#저장-경로와-자동-탐색)
 
 정확한 구조·좌표식은 [../reference/formats.md](../reference/formats.md#3-createml-json).
 
