@@ -348,13 +348,29 @@ def test_reader_only_basename_fallback_appends_without_touching_source(corpus, m
     assert f'from {c.target} were not written to {c.target}' in w.statusBar().currentMessage()
 
 
-def test_export_same_entry_then_confirm_existing_destination(corpus, monkeypatch):
+def test_save_as_same_coco_entry_keeps_bound_row_identities(corpus, monkeypatch):
     c = corpus()
     w = c.window
+    assert w.coco_dataset_target() == str(c.target) and w._coco_context.entry.id == 7
     _save_picker(monkeypatch, c.target)
-    _no_prompt(w, monkeypatch)
+    calls = _confirm(monkeypatch, w, True)
+    expected = deepcopy(c.data)
+    expected['annotations'][0]['category_id'] = 2
+    w.shapes_to_items[_ordinary(w)[0]].setText('vehicle')
+    assert w.dirty
     assert w.save_file_as()
-    _assert_output(c, c.target, c.data, BASE_PAIRS, (2, 7, 3))
+    _assert_output(c, c.target, expected, BASE_PAIRS, (2, 7, 3))
+    assert w.coco_dataset_path == str(c.target) and not w.dirty and not calls
+    assert w.save_file()
+    _assert_output(c, c.target, expected, BASE_PAIRS, (2, 7, 3))
+    assert not calls
+
+
+def test_export_confirms_existing_destination(corpus, monkeypatch):
+    c = corpus()
+    w = c.window
+    _open_picker(monkeypatch, c.target)
+    assert w.import_coco_dialog()
     target = c.output / 'other.json'
     destination = deepcopy(c.data)
     destination['annotations'][2]['extra'] = 'destination crowd'
@@ -372,13 +388,11 @@ def test_export_same_entry_then_confirm_existing_destination(corpus, monkeypatch
         buttons.append(button)
         return 0
 
-    # Restore the real method after the bound Save As.
-    monkeypatch.setattr(w, '_confirm_overwrite', labelimg.MainWindow._confirm_overwrite.__get__(w))
     monkeypatch.setattr(QMessageBox, 'exec_', dialog_action)
     monkeypatch.setattr(QMessageBox, 'clickedButton', lambda _: buttons[-1])
     w.set_dirty()
     assert w.export_coco_dialog() is False
-    assert target.read_bytes() == original and w.dirty and len(c.results) == 1
+    assert target.read_bytes() == original and w.dirty and not c.results
     assert w.coco_dataset_path == str(c.target) and _crowd(w)
     assert str(target) in messages[-1] and str(c.first) in messages[-1]
     assert 'This replaces the image entry’s editable rows and retains its protected rows.' in messages[-1]
@@ -691,14 +705,37 @@ def test_foreign_open_confirmation_keeps_bound_row_identities(corpus, monkeypatc
     _open_picker(monkeypatch, target)
     assert w.open_annotation_dialog()
     assert w._annotation_provenance.kind == 'FOREIGN'
-    original = target.read_bytes()
     w.set_dirty()
-    calls = _confirm(monkeypatch, w)
-    assert w.save_file() is False and calls == [(str(target), '')]
-    assert target.read_bytes() == original and not c.results
     calls = _confirm(monkeypatch, w, True)
     assert w.save_file() and calls == [(str(target), '')]
     _assert_output(c, target, c.data, BASE_PAIRS, (2, 7, 3))
+
+
+def test_foreign_open_coco_save_cancel_preserves_editing_state(corpus, monkeypatch):
+    c = corpus()
+    w = c.window
+    target = c.output / 'foreign.json'
+    _write(target, c.data)
+    _open_picker(monkeypatch, target)
+    assert w.open_annotation_dialog()
+    context, provenance, pin = w._coco_context, w._annotation_provenance, w.coco_dataset_path
+    assert context.entry.id == 7 and provenance.kind == 'FOREIGN' and pin == str(target)
+    original = target.read_bytes()
+    edited = _ordinary(w)[0]
+    w.canvas.select_shape(edited)
+    w.shapes_to_items[edited].setText('vehicle')
+    assert w.dirty
+    shapes = tuple(w.canvas.shapes)
+    contents = [(shape.label, [(p.x(), p.y()) for p in shape.points]) for shape in shapes]
+    calls = _confirm(monkeypatch, w, False)
+
+    assert w.save_file() is False
+    assert calls == [(str(target), '')]
+    assert target.read_bytes() == original and not c.results
+    assert tuple(w.canvas.shapes) == shapes and w.canvas.selected_shape is edited
+    assert [(shape.label, [(p.x(), p.y()) for p in shape.points]) for shape in shapes] == contents
+    assert w._coco_context is context and w._annotation_provenance is provenance
+    assert w.coco_dataset_path == pin and w.dirty
 
 
 def test_fresh_merge_read_leaves_guard_cache_untouched(corpus, monkeypatch):
@@ -841,13 +878,26 @@ def test_coco_read_refusal_survives_repair_until_reload(dataset, open_session, m
     session = open_session(root, output)
     w = session.window
     w.set_format(FORMAT_COCO)
-    _no_prompt(w, monkeypatch)
+    calls = _confirm(monkeypatch, w, True)
     assert session.errors and w.save_file() is False
-    _write(target, {'images': []})
+    image_row = dict(id=7, file_name=dataset_relative_name(image, target), width=16, height=16)
+    _write(target, {'images': [image_row], 'annotations': [], 'categories': []})
     repaired = target.read_bytes()
-    assert w.save_file() is False and target.read_bytes() == repaired
-    assert w.load_file(str(image)) and w.save_file()
-    assert len(_read(target)['images']) == 1
+    session.errors.clear()
+    calls.clear()
+    assert w.save_file() is False
+    assert session.errors == [(
+        'Error saving label data',
+        f'Cannot overwrite "{target}" because it failed to load. '
+        'Fix the file or move it aside and reload the image, or discard your edits.',
+    )]
+    assert target.read_bytes() == repaired and not calls
+    assert w.load_file(str(image))
+    drawn = _draw(w, 'person')
+    assert w.save_file()
+    saved = _read(target)
+    assert saved['images'] == [image_row]
+    assert len(saved['annotations']) == 1 and saved['annotations'][0]['bbox'] == _bbox(w, drawn)
 
 
 def test_import_reads_one_observed_parse_and_rejects_racing_version(corpus, monkeypatch):
