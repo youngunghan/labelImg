@@ -40,7 +40,7 @@ PASCAL VOC는 labelImg의 **기본 포맷**이다(ImageNet에서 쓰는 형식).
 ```
 
 - 좌표는 **절대 픽셀**(정수). 정규화 없음.
-- 저장 시 xmin/ymin은 최소 1로 클램프되며(`libs/labelFile.py:204-208`), 박스가 이미지 경계에 닿으면 `truncated`가 자동으로 1로 기록된다(`libs/pascal_voc_io.py:94-99`).
+- 저장 시 xmin/ymin은 최소 1로 클램프되며(`libs/labelFile.py:212-216`), 박스가 이미지 경계에 닿으면 `truncated`가 자동으로 1로 기록된다(`libs/pascal_voc_io.py:93-99`).
 - `difficult`는 보존된다(아래 참고).
 - `verified` 플래그를 켜면 루트에 `verified="yes"`가 붙는다 → [verify-and-difficult.md](verify-and-difficult.md).
 
@@ -54,7 +54,7 @@ PASCAL VOC는 labelImg의 **기본 포맷**이다(ImageNet에서 쓰는 형식).
 3. File List에서 이미지를 고르면 박스·라벨이 표시된다.
 4. `View → Display Labels`로 라벨 표시 on/off.
 
-별도 저장 루트를 지정했다면 이미지의 상대 경로에 해당하는 기본 위치부터 확인한다. 그 위치에서 읽을 수 있는 사이드카 중 수정 시각이 가장 최신인 파일을 열며, 수정 시각이 같거나 읽을 수 있는 파일의 시각을 확인할 수 없으면 XML → TXT → CreateML JSON 순서를 적용한다. 기본 위치에 대상 사이드카가 없을 때만 조건에 맞는 예전 플랫 파일을 확인한다. 저장은 기본 위치에서 이루어져 예전 플랫 XML이 그대로 남는다. 이미지 이동으로 플랫 XML의 절대 `<path>`가 달라지면 `File → Open Annotation`에서 직접 열 수 있다. [자동 탐색 및 플랫 파일 규칙](../reference/formats.md#저장-경로와-자동-탐색)
+별도 저장 루트를 지정했다면 이미지의 상대 경로에 해당하는 기본 위치부터 확인한다. 그 위치에서 가장 최신의 읽을 수 있는 사이드카를 열며, 시각이 같으면 VOC → YOLO → CreateML JSON 순서로 고른다. 읽을 수 없는 후보가 있거나 수정 시각을 확인할 수 없어 선택이 모호하면 해당 위치의 사이드카를 열지 않고 사용자의 선택을 기다린다. 기본 위치에 대상 사이드카가 없을 때만 조건에 맞는 예전 플랫 파일을 확인한다. 저장은 기본 위치에서 이루어져 예전 플랫 XML이 그대로 남는다. 이미지 이동으로 플랫 XML의 절대 `<path>`가 달라지면 `File → Open Annotation`에서 직접 열 수 있다. [자동 탐색 및 플랫 파일 규칙](../reference/formats.md#저장-경로와-자동-탐색)
 
 ## 사전 정의 클래스
 

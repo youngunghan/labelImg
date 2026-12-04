@@ -34,6 +34,53 @@
   published exe's AI assist itself was not exercised), so AI assist should be
   treated as unavailable; rebuild from a fixed tag.
 
+## 2026-12-04 — annotation I/O and sidecar safety
+
+- The app now requires Python 3.8 or newer, tests Python 3.8 in CI, and includes
+  `THIRD_PARTY_NOTICES.md` for components in the Windows executable.
+- VOC, CreateML, and COCO writes use atomic replacement. Readers reject malformed
+  files as a whole instead of leaving partially loaded annotations. A file that
+  failed to load for the current image cannot be used as a save target until the
+  image is reloaded. Copy Previous and Import COCO leave the current image
+  unchanged if their source cannot be read. CreateML's `False` value is handled
+  correctly, stray non-COCO `annotations.json` files are ignored, and COCO keeps
+  platform-native line endings.
+- When several sidecars are available, the app loads the newest readable file by
+  modification time. Exact ties are resolved VOC → YOLO → CreateML. An unreadable
+  candidate makes the image ambiguous; its sidecars are refused until the user
+  chooses one. Saving over an existing annotation that was not loaded for this
+  image asks first; autosave does not overwrite it. Copy Previous uses the
+  current image's dimensions for YOLO boxes.
+- COCO saves preserve unchanged annotation rows, IDs, and fields. Moving or
+  resizing a box keeps non-geometric fields, removes segmentation, keypoints,
+  `num_keypoints`, and `score`, recomputes `area`, and sets `iscrowd` to 0;
+  relabeling preserves all non-geometric fields. Crowd rows are displayed as
+  dashed, locked boxes. Rows without usable boxes or categories remain hidden
+  and preserved. Saving to another dataset writes only fresh ordinary boxes
+  and omits crowd shapes with a notice. Stale dataset entries are refused with
+  recovery options, and new IDs avoid orphaned IDs.
+
+### Residual risks / disclosures
+
+- Atomic replacement replaces a symlinked annotation with a regular file,
+  breaks hardlinks, requires a writable directory, and does not fsync the
+  directory on POSIX.
+- Stricter readers reject whole files that older versions loaded partially,
+  including an empty VOC `<difficult/>` and COCO `"bbox": []`.
+- Newest-mtime selection is arbitrary after copies or checkouts that do not
+  preserve mtimes; exact ties favour XML.
+- After Save As to another path, the next save to the image's own file asks
+  once for confirmation.
+- YOLO files with malformed lines still load partially; the next save drops
+  those lines (unchanged behaviour).
+- Crowd boxes are written as ordinary boxes if the user switches to VOC, YOLO,
+  or CreateML and saves.
+- On a very large COCO dataset, each save parses the dataset more than before
+  (measured at about 70% longer on a 59 MB dataset with 400,000 annotations).
+- After a COCO readback failure, the “reload the image” message does not name
+  the image.
+- The v1.8.6-fork.7 known issue remains as written.
+
 ## At a glance
 
 | Metric | Value |
@@ -246,7 +293,7 @@ Effort: **S** small / **M** medium / **L** large.
 5. **[S] Working *Reset All* restart** — `QProcess.startDetached(__file__)` can't work on
    Windows or in the frozen exe; use `sys.executable`.
 6. **[S] Revisit the 1-px minimum-coordinate clamp** — boxes drawn at the image edge are
-   silently shifted from 0 to 1 on save (VOC/YOLO path, `libs/labelFile.py:204-208`), a
+   silently shifted from 0 to 1 on save (VOC/YOLO path, `libs/labelFile.py:212`), a
    2015-era faster-rcnn workaround that degrades edge annotations.
 
 ### Triage workflow

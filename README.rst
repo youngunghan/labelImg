@@ -321,11 +321,16 @@ Steps (PascalVOC)
 COCO는 지정한 데이터셋 JSON 또는 기본 ``<save dir>/annotations.json``에 쓴다.
 Windows에서는 더 깊게 미러링된 경로가 ``MAX_PATH`` 한도를 넘기 쉽다.
 경로 길이로 저장이 실패하면 오류를 표시하고 편집을 유지한다.
+Python 3.8 or newer is required. VOC, CreateML, and COCO writers replace files
+atomically, and strict readers reject malformed files instead of loading them
+partially.
 
 자동 로드는 기본 위치를 먼저 확인하고, 그 위치에 대상 사이드카가 없을 때만
 조건에 맞는 별도 플랫 파일을 확인한다. 각 위치에서는 읽을 수 있는 사이드카 중
-수정 시각이 가장 최신인 파일을 열며, 수정 시각이 같거나 읽을 수 있는 파일의
-시각을 확인할 수 없으면 XML → TXT → CreateML JSON 순서를 적용한다.
+수정 시각이 가장 최신인 파일을 연다. 시각이 같으면 XML → TXT → CreateML JSON
+순서로 고른다. 읽을 수 없는 후보가 있거나 읽을 수 있는 후보의 수정 시각을
+확인할 수 없어 선택이 모호하면 해당 위치의 사이드카를 열지 않고 사용자의
+선택을 기다린다.
 VOC의 절대 ``<path>``가 현재 이미지와 일치하면 그 XML을 열 수 있다.
 경로 없는 VOC와 YOLO·CreateML은 스캔 목록에서 같은 stem의 이미지가 유일할
 때 열 수 있다. 플랫 파일을 건너뛰면

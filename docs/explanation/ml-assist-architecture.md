@@ -55,7 +55,7 @@ graph TD
     MW -->|소유·배선| IS["InferenceService (QObject)<br/>libs/inference/service.py:186"]
 
     AC -->|Detection→Shape 어댑터| SUG["libs/assist/suggestion.py:42"]
-    AC -->|재사용| CV["Canvas.load_shapes<br/>libs/canvas.py:713"]
+    AC -->|재사용| CV["Canvas.load_shapes<br/>libs/canvas.py:734"]
     AC -->|재사용| SL["save_labels — 단일 저장 초크포인트<br/>labelImg.py:1476"]
     AC -->|predict 요청| IS
     IS -.->|결과 시그널 (queued)| AC
@@ -69,7 +69,7 @@ graph TD
     BE -.-> SAM["MobileSamBackend.segment()/embed() — Phase 6"]
 
     LF["LabelFile (libs/labelFile.py:30)"] --> RW["PascalVoc / YOLO / CreateML<br/>Reader·Writer (기존)"]
-    LF --> COCO["COCOReader / COCOWriter<br/>libs/coco_io.py:120,259"]
+    LF --> COCO["COCOReader / COCOWriter<br/>libs/coco_io.py:269,259"]
 ```
 
 (점선 = 아직 없는 백엔드.)
@@ -85,7 +85,7 @@ graph TD
 
 | 모듈 | 책임 (한 줄) | 현황 |
 |---|---|---|
-| `libs/coco_io.py` | `COCOWriter`(`:269`)/`COCOReader`(`:438`). CreateML의 **데이터셋 병합 패턴**(기존 파일을 읽어 현재 이미지 항목만 갈아끼움)을 따르되, 키는 **basename이 아니라 데이터셋 상대경로**다(`dataset_relative_name` `libs/coco_io.py:34-61` — 아래 설계 검증 참조) | **완료** (1a) |
+| `libs/coco_io.py` | `COCOWriter`(`:269`)/`COCOReader`(`:438`). 이미지 항목은 데이터셋 상대경로로 식별한다(`dataset_relative_name` `libs/coco_io.py:38-69`). 저장은 변경하지 않은 행의 ID·필드와 crowd/숨김 행을 보존하고, 편집한 ordinary box만 패치하거나 새로 쓴다(`_merge` `:340`, `save` `:401`) | **완료** (1a) |
 | `libs/inference/types.py` | `Detection`(`:55`)·`Mask`(`:76`)·`SegPrompt`(`:90`)·`Prediction`(`:103`) 데이터클래스 — AI 심의 어휘. 능동학습 채점 함수 `least_confidence`(`:118`)도 여기 있다(순수 함수, `AssistController`의 Phase 4 배치 채점에서 호출) | **완료** (1b) |
 | `libs/inference/backend.py` | `ModelBackend` ABC(`:36`) — `predict`(추상, `:57`)/`segment`(`:66`)/`embed`(`:79`) + capability 플래그. 선택 의존성 부재는 `MissingDependency`(`:26`)로 신호 | **완료** (1b) |
 | `libs/inference/stub.py` | `StubBackend`(`:61`) — 결정론적·의존성 0. **테스트를 구동하는 주체**이며, Phase 1 시점의 유일한 백엔드 | **완료** (1b) |
@@ -100,7 +100,7 @@ graph TD
 
 | 파일 | 무엇이 바뀌었나 |
 |---|---|
-| `libs/shape.py` | `provisional`·`confidence`·`shape_type` 필드 추가(`libs/shape.py:57-64`, 기하 종류 상수는 `:28-34`). **`copy()`(`libs/shape.py:218-237`)가 이 필드들을 함께 복사한다** — `copy()`는 필드를 하나씩 나열해 옮기는 화이트리스트라 새 필드는 **말없이 누락될 수 있었다.** `paint()`(`libs/shape.py:104`)는 provisional일 때 점선(`:110-113`)+반투명 채움(`:162-164`)으로 그린다 |
+| `libs/shape.py` | `provisional`·`confidence`·`shape_type` 필드 추가(`libs/shape.py:57`, 기하 종류 상수는 `:28-34`). **`copy()`(`libs/shape.py:218`)가 이 필드들을 함께 복사한다** — `copy()`는 필드를 하나씩 나열해 옮기는 화이트리스트라 새 필드는 **말없이 누락될 수 있었다.** `paint()`(`libs/shape.py:105`)는 provisional일 때 점선(`:110-113`)+반투명 채움(`:162-164`)으로 그린다 |
 | `libs/labelFile.py` | `LabelFileFormat.COCO` 추가(`libs/labelFile.py:19-24`) + `save_coco_format`(`:56-83`) |
 | `libs/constants.py` | `FORMAT_COCO`(`libs/constants.py:15-18`) + `SETTING_MODEL_BACKEND`/`SETTING_MODEL_PATH`/`SETTING_CONF_THRESHOLD`(`:22-26`) |
 | `labelImg.py` | 컨트롤러 배선(`:658-660`), `&AI` 메뉴(`:692`·`:718`), **저장 초크포인트의 provisional 필터 1줄**(`:1486`), `get_format_meta` COCO 분기 + **방어적 기본값**(`:501-516`), COCO 데이터셋 레인(`coco_dataset_target` `:957-974`, Import/Export COCO 액션 `:469-474`), `.json` 내용 스니핑 디스패치(`_load_annotation` `labelImg.py`) |
@@ -175,7 +175,7 @@ letterbox(패딩·스케일) 역변환은 **백엔드 안에서** 끝난다 — 
 
 ## provisional Shape 수명주기
 
-예측은 `provisional=True` + `confidence`가 붙은 `Shape`(`libs/shape.py:57-64`)가 되어 캔버스에 올라간다. 세 가지가 걸려 있다.
+예측은 `provisional=True` + `confidence`가 붙은 `Shape`(`libs/shape.py:57`)가 되어 캔버스에 올라간다. 세 가지가 걸려 있다.
 
 **1. 캔버스에만 올리면 안 된다.** `AssistController`는 각 provisional 도형을 **반드시 `add_label`(`labelImg.py:1246`)로도 등록**한다(`libs/assist/controller.py:955-959`). 선택 처리 경로가 `shapes_to_items`(`labelImg.py:1238`에서 채워짐)를 조회하고, `remove_label`(`labelImg.py:1244-1260`)은 `self.shapes_to_items[shape]`를 **가드 없이 인덱싱**한다(`labelImg.py:1248`) — 캔버스에만 있는 도형을 선택/삭제하면 `KeyError`다.
 
@@ -322,14 +322,14 @@ Phase 1이 `Shape.shape_type`(`libs/shape.py:65`)과 기하 종류 상수(`libs/
 
 | 위치 | 사각형 가정 |
 |---|---|
-| `Shape.reach_max_points` / `add_point` (`libs/shape.py:84-91`) | **4점 상한** — 5번째 점은 조용히 버려진다 |
-| `Canvas.handle_drawing` (`libs/canvas.py:322-333`) | 클릭 2번으로 **4점 사각형을 합성** |
-| `Canvas.bounded_move_vertex` (`libs/canvas.py:400-434`) | `(index + 2) % 4` — **모서리 산술** |
-| `Canvas.move_one_pixel` (`libs/canvas.py:647-672`) | `points[0]`~`points[3]`을 **직접 4개 다** 이동 |
-| `Canvas.move_out_of_bound` (`libs/canvas.py:676-678`) | `zip(points, [step] * 4)` — **4점 하드코딩** |
-| 상태바 크기 표시 (`libs/canvas.py:186-187`, `244-245`) | `h_shape[1]` / `h_shape[3]`을 **인덱스로** 집어 폭·높이 계산 |
-| 모든 박스 writer | 점들을 bbox로 **환원** — `LabelFile.convert_points_to_bnd_box`(`libs/labelFile.py:188-210`), CreateML은 `points[0][0]`/`points[1][0]`/`points[2][1]`을 직접 인덱싱(`libs/create_ml_io.py:42-45`) |
-| COCO writer (신규) | 같은 환원을 거친다 — `save_coco_format`(`libs/labelFile.py:79`)도 `convert_points_to_bnd_box`를 호출한다 |
+| `Shape.reach_max_points` (`libs/shape.py:85`) / `Shape.add_point` (`libs/shape.py:90`) | **4점 상한** — 5번째 점은 조용히 버려진다 |
+| `Canvas.handle_drawing` (`libs/canvas.py:331`) | 클릭 2번으로 **4점 사각형을 합성** |
+| `Canvas.bounded_move_vertex` (`libs/canvas.py:412`) | `(index + 2) % 4` — **모서리 산술** |
+| `Canvas.move_one_pixel` (`libs/canvas.py:661`) | `points[0]`~`points[3]`을 **직접 4개 다** 이동 |
+| `Canvas.move_out_of_bound` (`libs/canvas.py:691`) | `zip(points, [step] * 4)` — **4점 하드코딩** |
+| 상태바 크기 표시 (`libs/canvas.py:193`, `244-245`) | `h_shape[1]` / `h_shape[3]`을 **인덱스로** 집어 폭·높이 계산 |
+| 모든 박스 writer | 점들을 bbox로 **환원** — `LabelFile.convert_points_to_bnd_box`(`libs/labelFile.py:196`), CreateML은 `points[0][0]`/`points[1][0]`/`points[2][1]`을 직접 인덱싱(`libs/create_ml_io.py:70`) |
+| COCO writer (신규) | 같은 환원을 거친다 — `save_coco_format`(`libs/labelFile.py:58`)도 `convert_points_to_bnd_box`를 호출한다 |
 
 `detection_to_shape`(`libs/assist/suggestion.py:42-58`)도 네 모서리를 만들어 `Shape.RECT`로 닫는다. 따라서 **Phase 1~4는 사각형 전용으로 남는다.** 이 일반화는 **Phase 5/6의 몫**이며, 그 자체로 큰 작업이다. 이걸 "필드 하나"로 착각하고 일정을 잡는 것이 이 로드맵에서 가장 비싼 실수다 — 그리고 Phase 1이 끝난 지금도 **그 벽은 한 뼘도 낮아지지 않았다.**
 
@@ -342,7 +342,7 @@ VOC/YOLO/CreateML은 **이미지별 사이드카 경로를 유도해서 현재 �
 따라서 **COCO는 데이터셋 수준의 Import/Export 레인**으로 뒀다:
 
 - **명시적 데이터셋 대상**을 갖는다 — `coco_dataset_target()`(`labelImg.py:966-984`), 기본값은 저장 폴더의 `annotations.json`(`COCO_DEFAULT_DATASET_NAME` `libs/coco_io.py:19`). Import/Export COCO... 액션(`labelImg.py:472-477`)이 이를 덮어쓴다.
-- 저장 분기는 현재 이미지 항목을 **그 고정된 파일에 병합**한다 — `annotation_save_target`이 데이터셋 경로를 결정하고(`labelImg.py:1324-1329`), `save_labels`가 COCO 분기에서 그 타깃을 사용하며(`labelImg.py:1521-1523`), `COCOWriter.save`(`libs/coco_io.py:401-435`)가 read-modify-write로 이 이미지의 항목만 교체한다.
+- 저장 분기는 현재 이미지 항목을 **그 고정된 파일에 병합**한다 — `annotation_save_target`이 데이터셋 경로를 결정하고(`labelImg.py:1324-1329`), `save_labels`가 COCO 분기에서 그 타깃을 사용하며(`labelImg.py:1521-1523`), `COCOWriter.save`(`libs/coco_io.py:401`)가 기존 행을 보존하면서 변경된 항목을 패치한다.
 - **"COCO는 이미지별 자동저장에 연결하지 않는다"는 설계 항목은 폐기됐다.** 대신 자동저장도 **같은 데이터셋 파일로 병합**된다(`save_file`의 COCO 선분기 `labelImg.py:2285-2288`). 이유: 자동저장만 예외로 두면 사용자는 "저장했는데 없다"를 겪는다. `<stem>.json` 사이드카는 여전히 **한 개도 만들어지지 않는다** — 원래 금지의 실제 목적은 그것이었다.
 - 부작용 하나는 공개해 둔다: COCO 스키마에 `verified`·`difficult` 슬롯이 없어 두 플래그는 **저장되지 않는다.** `verify_image`가 그 사실을 상태바로 알린다(`labelImg.py:2213-2219`).
 
@@ -354,7 +354,7 @@ VOC/YOLO/CreateML은 **이미지별 사이드카 경로를 유도해서 현재 �
 
 사이드카와 Open Annotation에서 `.json`을 열면 내용을 확인해 COCO와 CreateML 리더 중 하나를 선택한다.
 
-- 최상위가 `images`/`annotations`/`categories`를 가진 **dict → COCO** (`is_coco_dict` `libs/coco_io.py:82-91`)
+- 최상위가 `images`/`annotations`/`categories`를 가진 **dict → COCO** (`is_coco_dict` `libs/coco_io.py:86`)
 - 최상위가 **list → CreateML**
 
 각 리더가 파일 구조를 검증하며, 잘못된 입력은 파일 경로와 함께 로드 오류로 표시된다.
@@ -406,7 +406,7 @@ VOC/YOLO/CreateML은 **이미지별 사이드카 경로를 유도해서 현재 �
 
 | 깨진 주장 | 반영 위치 |
 |---|---|
-| `Shape.copy()`가 새 필드를 **말없이 누락**한다 (필드 화이트리스트) | [§바뀐 기존 파일](#바뀐-기존-파일-phase-1) — `libs/shape.py:218-237`이 세 필드를 복사 |
+| `Shape.copy()`가 새 필드를 **말없이 누락**한다 (필드 화이트리스트) | [§바뀐 기존 파일](#바뀐-기존-파일-phase-1) — `libs/shape.py:218`이 세 필드를 복사 |
 | **COCO는 이미지별 저장 경로에 맞지 않는다** | [§리스크 7](#7-coco-저장-경로가-다르다--데이터셋-레인) |
 | `CreateMLReader` **앞에서 내용 스니핑이 필요하다** (`TypeError`는 안 잡힌다) | [§리스크 8](#8-coco--createml의-json-충돌) |
 | **`get_format_meta`가 다음 실행 때 크래시**시킨다 (pickle된 enum) | [§리스크 9](#9-pickle된-enum--기본값-없는-get_format_meta--다음-실행-때-죽는다) |
@@ -419,7 +419,7 @@ Phase 1 산출물도 병합 전에 같은 방식으로 교차엔진 리뷰를 �
 | 결함 | 왜 위험했나 | 지금 |
 |---|---|---|
 | **제안 추적이 프로세스를 죽인다** | 컨트롤러가 `_shapes` dict를 "화면에 뭐가 있나"의 진실로 믿었다. 사용자가 제안을 평범한 Delete로 지우면 죽은 참조가 남고, 다음 임계값 변경이 그것을 두 번째로 지우려다 `ValueError` — **슬라이더를 끄는 도중에** 터진다 | `provisional_shapes()`가 **캔버스를 직접 읽는다**(`libs/assist/controller.py:884-904`), `remove_label`은 모든 삭제를 컨트롤러에 되돌려 보고한다(`labelImg.py:1259-1260`) |
-| **COCO basename 충돌이 박스를 조용히 오염시킨다** | 데이터셋 항목을 파일명(basename)으로만 키잉했다. labelImg는 폴더를 **재귀 스캔**하므로 `train/0001.jpg`와 `val/0001.jpg`가 서로의 항목을 덮어쓰고 주석을 합집합으로 읽었다 — 예외 없이 **박스가 섞인다** | 키가 **데이터셋 상대경로**다(`dataset_relative_name` `libs/coco_io.py:34-61`). 남의 도구가 쓴 bare basename 항목은 **후보가 유일할 때만** 채택·마이그레이션한다(`libs/coco_io.py:174-214`, `:306-313`) |
+| **COCO basename 충돌이 박스를 조용히 오염시킨다** | 데이터셋 항목을 파일명(basename)으로만 키잉했다. labelImg는 폴더를 **재귀 스캔**하므로 `train/0001.jpg`와 `val/0001.jpg`가 서로의 항목을 덮어쓰고 주석을 합집합으로 읽었다 — 예외 없이 **박스가 섞인다** | 키가 **데이터셋 상대경로**다(`dataset_relative_name` `libs/coco_io.py:38-69`). 남의 도구가 쓴 bare basename 항목은 **후보가 하나일 때만** 채택·마이그레이션한다(`_image_for_name` `libs/coco_io.py:192-209`) |
 | **Import COCO가 라벨 리스트를 어긋나게 한다** | `load_labels`가 캔버스는 통째로 갈아치우면서 라벨 리스트에는 **덧붙였다.** `load_file`은 먼저 리셋하지만 Import COCO·이전 박스 복사는 아니라서, 캔버스에 없는 도형의 리스트 항목이 남고 그걸 선택/삭제하면 `ValueError`·저장 누락 | `load_labels`가 매핑 3개를 **먼저 비운다**(`labelImg.py:1271-1273`) |
 | **Python 지원 하한 회귀** | 코어가 dataclass(3.7+)를 쓰는데 패키지 메타데이터는 더 낮은 파이썬을 계속 허용했다 — 설치는 되고 **import에서 죽는** 조합 | Phase 1에서 `REQUIRES_PYTHON`을 `>=3.7`로 올리고 classifier를 함께 정리했다. 현재 하한은 `>=3.8`이다(`setup.py:16-19`). |
 
