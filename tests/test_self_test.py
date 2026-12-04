@@ -2,6 +2,7 @@ import json
 import importlib.util
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
@@ -203,11 +204,26 @@ def test_unresolved_string_id_is_reported_as_error(tmp_path, monkeypatch):
 
 def test_setup_build_hook_packages_resources_and_predefined_classes(tmp_path):
     repo_root = Path(__file__).resolve().parents[1]
+    source_dir = tmp_path / 'source'
+    source_dir.mkdir()
+    for filename in (
+            'setup.py', '__init__.py', 'labelImg.py', 'README.rst',
+            'HISTORY.rst', 'resources.qrc'):
+        shutil.copy2(repo_root / filename, source_dir / filename)
+    for directory in ('resources', 'data'):
+        shutil.copytree(repo_root / directory, source_dir / directory)
+    shutil.copytree(
+        repo_root / 'libs', source_dir / 'libs',
+        ignore=shutil.ignore_patterns('resources.py', '__pycache__'))
+
+    assert not (source_dir / 'libs' / 'resources.py').exists()
+
     build_dir = tmp_path / 'build'
     subprocess.run(
         [sys.executable, 'setup.py', '-q', 'build_py', '-d', str(build_dir)],
-        cwd=str(repo_root), check=True)
+        cwd=str(source_dir), check=True)
 
-    assert 'qt_resource_data' in (build_dir / 'libs' / 'resources.py').read_text(
-        encoding='utf-8')
+    generated_resources = build_dir / 'libs' / 'resources.py'
+    assert generated_resources.is_file()
+    assert 'qt_resource_data' in generated_resources.read_text(encoding='utf-8')
     assert (build_dir / 'labelImg' / 'data' / 'predefined_classes.txt').is_file()
