@@ -10,6 +10,9 @@ import webbrowser as wb
 from collections import namedtuple
 from functools import partial
 
+# Before any PyQt5 import (here and in libs/*): on Windows this binds the
+# process to a current msvcp140.dll so onnxruntime can load alongside Qt.
+import libs.msvc_runtime  # noqa: F401
 from lxml import etree
 
 try:

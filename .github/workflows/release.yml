@@ -38,6 +38,31 @@ jobs:
         # collect_all(), which drags in torch and breaks the build) to bundle
         # onnxruntime correctly.
         run: pip install pyinstaller ".[ai]"
+      - name: Use the system MSVC runtime instead of PyQt5's 14.26 copy
+        # PyQt5-Qt5 5.15.2 ships msvcp140*.dll / vcruntime140*.dll 14.26 in
+        # PyQt5/Qt5/bin. The python.org Python here has no msvcp140.dll of its
+        # own, so any process that imports PyQt5 and then onnxruntime binds to
+        # 14.26 and crashes (onnxruntime needs >= 14.40) -- including
+        # PyInstaller's isolated subprocess during Analysis. Remove Qt's copies
+        # so everything resolves the runner's System32 runtime, and fail early
+        # if that runtime is too old.
+        shell: pwsh
+        run: |
+          $system = Join-Path $env:SystemRoot 'System32\msvcp140.dll'
+          if (-not (Test-Path $system)) { throw "$system is missing; onnxruntime needs the VC++ 2015-2022 runtime >= 14.40" }
+          $info = (Get-Item $system).VersionInfo
+          if ([version]('{0}.{1}' -f $info.FileMajorPart, $info.FileMinorPart) -lt [version]'14.40') {
+            throw "$system is $($info.FileVersion); onnxruntime needs >= 14.40"
+          }
+          Write-Output "System32 msvcp140.dll: $($info.FileVersion)"
+          $qtBin = python -c "import os, PyQt5; print(os.path.join(os.path.dirname(PyQt5.__file__), 'Qt5', 'bin'))"
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path $qtBin)) { throw 'Could not locate PyQt5/Qt5/bin' }
+          $stale = Get-ChildItem -LiteralPath $qtBin -File |
+            Where-Object { $_.Name -match '^(msvcp140(_\d+)?|vcruntime140(_\d+)?|concrt140)\.dll$' }
+          foreach ($dll in $stale) {
+            Write-Output "Removing $($dll.FullName) ($($dll.VersionInfo.FileVersion))"
+            Remove-Item -LiteralPath $dll.FullName
+          }
       - name: Build Qt resources
         run: pyrcc5 -o libs/resources.py resources.qrc
       - name: Build exe (labelImg.spec bundles data/)

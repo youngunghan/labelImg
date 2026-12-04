@@ -4,6 +4,7 @@ on:
   push:
     branches: [master]
   pull_request:
+  workflow_dispatch:
 
 jobs:
   pip-install:
@@ -41,6 +42,35 @@ jobs:
           python -c 'import json, os; text=open(os.environ["LABELIMG_SELF_TEST"], encoding="utf-8").read(); print(text); d=json.loads(text); assert d["resources"] == d["main_window"] == d["strings"] == "ok" and d["bundled_class_file"] == "ok" and d["predefined_classes"] > 0 and d["passed"] is True, d'
           test "$result" -eq 0
 
+  pip-install-ai-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install package with AI extra
+        run: python -m pip install ".[ai]"
+      - name: Smoke-test installed AI console script
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+          LABELIMG_SELF_TEST: ${{ runner.temp }}/selftest-ai.json
+          LABELIMG_SELF_TEST_REQUIRE_AI: '1'
+        run: |
+          Set-Location $env:RUNNER_TEMP
+          labelImg
+          $result = $LASTEXITCODE
+          if (Test-Path $env:LABELIMG_SELF_TEST) {
+            Get-Content $env:LABELIMG_SELF_TEST
+          }
+          if ($result -ne 0) { throw "labelImg exited with $result" }
+          if (-not (Test-Path $env:LABELIMG_SELF_TEST)) { throw 'Self-test report is missing' }
+          $report = Get-Content $env:LABELIMG_SELF_TEST -Raw | ConvertFrom-Json
+          if ($report.passed -ne $true -or $report.ai -ne 'ok' -or $report.frozen -ne $false) {
+            throw 'Self-test did not confirm passed, AI, and source mode'
+          }
+
   test:
     strategy:
       fail-fast: false
@@ -69,7 +99,7 @@ jobs:
             libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 \
             libxcb-render-util0 libxcb-shape0 libxcb-xinerama0
       - name: Install dependencies
-        run: pip install pyqt5 lxml pytest
+        run: pip install pyqt5 lxml pytest setuptools
       - name: Build Qt resources
         run: pyrcc5 -o libs/resources.py resources.qrc
       - name: Run tests
@@ -100,7 +130,7 @@ jobs:
       # (rather than `pip install .[ai]`) so the tests still run against the repo
       # tree, exactly like the core matrix. Quoted: `>` is a shell redirect.
       - name: Install dependencies (base + [ai] extra)
-        run: pip install pyqt5 lxml 'onnxruntime>=1.15' numpy pytest
+        run: pip install pyqt5 lxml 'onnxruntime>=1.15' numpy pytest setuptools
       - name: Build Qt resources
         run: pyrcc5 -o libs/resources.py resources.qrc
       - name: Run tests

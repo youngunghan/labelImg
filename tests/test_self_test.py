@@ -203,6 +203,7 @@ def test_unresolved_string_id_is_reported_as_error(tmp_path, monkeypatch):
 
 
 def test_setup_build_hook_packages_resources_and_predefined_classes(tmp_path):
+    pytest.importorskip('setuptools')
     repo_root = Path(__file__).resolve().parents[1]
     source_dir = tmp_path / 'source'
     source_dir.mkdir()

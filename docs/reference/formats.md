@@ -18,9 +18,9 @@
 | `R/val/0001.png` | `S/val/0001.xml` | `S/val/0001.txt` | `S/val/0001.json` |
 | `R/0001.png` | `S/0001.xml` | `S/0001.txt` | `S/0001.json` |
 
-- 일반 Save는 이미지의 마지막 확장자를 포맷 확장자로 바꾼다. 예를 들어 `report.xml.png`는 VOC에서 `report.xml.xml`이 된다. 루트 밖 이미지나 상대 경로를 구할 수 없는 경우는 저장 폴더의 플랫 경로를 쓴다. 루트 판정은 절대 경로 문자열을 기준으로 하고 심볼릭 링크는 해석하지 않는다(`annotation_stems`, `labelImg.py:80-96`).
+- 일반 Save는 이미지의 마지막 확장자를 포맷 확장자로 바꾼다. 예를 들어 `report.xml.png`는 VOC에서 `report.xml.xml`이 된다. 루트 밖 이미지나 상대 경로를 구할 수 없는 경우는 저장 폴더의 플랫 경로를 쓴다. 루트 판정은 절대 경로 문자열을 기준으로 하고 심볼릭 링크는 해석하지 않는다(`annotation_stems`, `labelImg.py:83-99`).
 - 저장 폴더 없이 연 단일 이미지의 첫 Save는 경로를 묻는다. 첫 저장에 성공한 뒤 일반 Save는 이미지 옆에 쓴다. Save As는 지정한 경로를 사용한다. COCO는 아래 데이터셋 대상을 사용한다.
-- 자동 탐색은 **위치 우선, 포맷은 그다음**이다. 기본 위치에서 XML → TXT → JSON 순으로 존재하는 첫 파일을 고른다. 빈 파일도 선택되며 읽기에 실패해도 그 선택을 유지한다. JSON은 내용을 보고 CreateML과 COCO를 구분한다. 사이드카가 선택되지 않으면 COCO 데이터셋을 확인한다(`resolve_annotation_sidecar`, `labelImg.py:126-172`, 디스패치 `labelImg.py:1545-1564`).
+- 자동 탐색은 **위치 우선, 포맷은 그다음**이다. 기본 위치에서 XML → TXT → JSON 순으로 존재하는 첫 파일을 고른다. 빈 파일도 선택되며 읽기에 실패해도 그 선택을 유지한다. JSON은 내용을 보고 CreateML과 COCO를 구분한다. 사이드카가 선택되지 않으면 COCO 데이터셋을 확인한다(`resolve_annotation_sidecar`, `labelImg.py:129-175`, 디스패치 `labelImg.py:1548-1567`).
 - 별도 플랫 위치의 VOC는 루트 `annotation` 바로 아래 `<path>` 하나의 절대 경로가 일치할 때 로드한다. `<path>`가 없는 VOC와 YOLO·CreateML은 현재 이미지가 스캔 목록에 있고 확장자를 뺀 이름의 소유자가 그 목록에서 유일해야 로드한다. 비어 있거나 현재 시스템에서 절대 경로가 아닌 `<path>`, 복수 `<path>`, 잘못된 XML, 다른 이미지 경로의 VOC는 제외한 뒤 다음 포맷을 확인한다. 제외한 플랫 파일의 경로와 사유를 상태바에 표시한다. 기록된 경로가 현재 시스템에서 절대 경로가 아니면 `its recorded image path (<recorded>) is not a path on this system (written on another computer or OS?)`로 기록된 값을 함께 표시한다. 다른 OS나 컴퓨터에서 작성했거나 데이터셋을 이동·복사해 절대 경로가 달라진 플랫 VOC는 File → Open Annotation에서 직접 열 수 있다.
 - 스캔에서 원래 이미지가 빠지면 플랫 YOLO·CreateML·경로 없는 VOC가 남은 이미지의 유일한 stem으로 보일 수 있다. 최상위 이미지처럼 기본 경로와 플랫 경로가 겹치면 기본 사이드카로 읽고 쓰고 분류한다. 같은 폴더의 서로 다른 확장자가 같은 stem을 공유하면 출력 경로도 겹친다.
 
@@ -121,7 +121,7 @@ dog
 주의:
 - **difficult는 저장되지 않으며 읽을 때 항상 `False`** (`yolo_io.py:340-341`).
 - (2026-07-08 통일) 저장(`yolo_io.py:231,252`)은 라벨 txt와 `classes.txt` 모두 `DEFAULT_ENCODING`(utf-8)으로 고정됐다 — 비ASCII 클래스명이 플랫폼과 무관하게 라운드트립된다. (이전에는 `classes.txt`와 읽기 경로가 OS 로케일을 따라 한국어 Windows(cp949)에서 mojibake/크래시 위험이 있었다.) 읽기는 둘로 나뉜다: 라벨 txt는 `ENCODE_METHOD`(=`DEFAULT_ENCODING`)으로 읽고(`yolo_io.py:318`), `classes.txt`는 하드코딩된 `utf-8-sig`로 읽어(`yolo_io.py:289`) 첫 클래스명 앞의 Windows/Notepad BOM을 제거한다.
-- `parse_yolo_format`은 공백 분리 5필드를 검증하고 **불량 라인(필드 수·숫자 변환·NaN/inf·클래스 인덱스 범위 오류)은 건너뛰며** `skipped_lines`로 집계한다(`yolo_io.py:317-341`, 포크 견고화 2026-07-07 — 상류는 단일 공백 5필드 강제 언패킹이라 한 줄만 틀려도 크래시). 비어 있거나 공백 줄만 있는 TXT는 `classes.txt` 없이도 박스 0개로 읽는다. 내용이 있는 TXT에는 사전이 필요하며 없으면 `YoloParseError`를 던진다(`yolo_io.py:275-286`). 호출부는 이를 에러 대화상자로 보여준다(`labelImg.py:2423-2427`).
+- `parse_yolo_format`은 공백 분리 5필드를 검증하고 **불량 라인(필드 수·숫자 변환·NaN/inf·클래스 인덱스 범위 오류)은 건너뛰며** `skipped_lines`로 집계한다(`yolo_io.py:317-341`, 포크 견고화 2026-07-07 — 상류는 단일 공백 5필드 강제 언패킹이라 한 줄만 틀려도 크래시). 비어 있거나 공백 줄만 있는 TXT는 `classes.txt` 없이도 박스 0개로 읽는다. 내용이 있는 TXT에는 사전이 필요하며 없으면 `YoloParseError`를 던진다(`yolo_io.py:275-286`). 호출부는 이를 에러 대화상자로 보여준다(`labelImg.py:2426-2430`).
 
 ---
 
@@ -164,7 +164,7 @@ dog
 
 구현: `libs/coco_io.py` (`COCOWriter` / `COCOReader`).
 
-**CRITICAL**: COCO는 앞의 세 포맷과 달리 이미지별 사이드카가 아니라 **데이터셋 레벨** 포맷이다 — 하나의 json이 여러 이미지의 `images`/`annotations`/`categories`를 함께 담는다(설계 노트, `coco_io.py:11-17`). 기본 타깃은 `<save dir>/annotations.json`(`COCO_DEFAULT_DATASET_NAME`, `coco_io.py:17`; 타깃 결정 로직 `MainWindow.coco_dataset_target`, `labelImg.py:862-879`)이고, File 메뉴의 **Import COCO...** / **Export COCO...**(`labelImg.py:376-379, 2487-2537`)로 다른 파일을 명시적으로 고를 수 있다. `save_labels`가 COCO를 저장할 때는 이 공유 파일을 **read-modify-write**로 병합한다 — 매 저장마다 파일 전체를 읽어 현재 이미지의 `images`/`annotations` 항목만 교체하고 다시 쓴다(`COCOWriter.save`, `coco_io.py:216-256`; 대상 결정 `labelImg.py:1219-1222`, 디스패치 `labelImg.py:1261-1266`). 자동 탐색에서 사이드카가 없으면 이 데이터셋을 확인한다(`labelImg.py:1562-1564`). 별도로 발견한 `<stem>.json`도 내용이 COCO이면 COCO Reader로 열린다.
+**CRITICAL**: COCO는 앞의 세 포맷과 달리 이미지별 사이드카가 아니라 **데이터셋 레벨** 포맷이다 — 하나의 json이 여러 이미지의 `images`/`annotations`/`categories`를 함께 담는다(설계 노트, `coco_io.py:11-17`). 기본 타깃은 `<save dir>/annotations.json`(`COCO_DEFAULT_DATASET_NAME`, `coco_io.py:17`; 타깃 결정 로직 `MainWindow.coco_dataset_target`, `labelImg.py:865-882`)이고, File 메뉴의 **Import COCO...** / **Export COCO...**(`labelImg.py:379-382, 2487-2537`)로 다른 파일을 명시적으로 고를 수 있다. `save_labels`가 COCO를 저장할 때는 이 공유 파일을 **read-modify-write**로 병합한다 — 매 저장마다 파일 전체를 읽어 현재 이미지의 `images`/`annotations` 항목만 교체하고 다시 쓴다(`COCOWriter.save`, `coco_io.py:216-256`; 대상 결정 `labelImg.py:1222-1225`, 디스패치 `labelImg.py:1264-1269`). 자동 탐색에서 사이드카가 없으면 이 데이터셋을 확인한다(`labelImg.py:1565-1567`). 별도로 발견한 `<stem>.json`도 내용이 COCO이면 COCO Reader로 열린다.
 
 ```json
 {
@@ -195,11 +195,11 @@ dog
 
 COCO가 담지 **않는** 것:
 - `difficult` — COCO 스키마에 필드가 없어 저장 시 버려지고, 읽으면 항상 `False`로 복원된다(`COCOWriter.add_bnd_box` 주석, `coco_io.py:131-138`; `COCOReader.add_shape`, `coco_io.py:330-336`).
-- `verified` — writer/reader 모두 `verified=False`로 고정된다(`coco_io.py:129, 273`). `MainWindow.verify_image`는 COCO 포맷으로 저장할 때 "COCO는 verified/difficult를 저장하지 않는다"는 상태바 안내를 띄운다(`labelImg.py:1809-1815`).
+- `verified` — writer/reader 모두 `verified=False`로 고정된다(`coco_io.py:129, 273`). `MainWindow.verify_image`는 COCO 포맷으로 저장할 때 "COCO는 verified/difficult를 저장하지 않는다"는 상태바 안내를 띄운다(`labelImg.py:1812-1818`).
 
 `.json` 콘텐츠 스니핑 (COCO vs CreateML):
 
-COCO와 CreateML은 둘 다 확장자가 `.json`이라 확장자만으로는 리더를 고를 수 없다. 그래서 모든 `.json` 로드 경로는 **먼저 파싱한 내용을 살펴** 리더를 정한다 — 최상위가 `images`/`annotations`/`categories` 키를 가진 dict면 COCO, 리스트면 CreateML(`is_coco_dict`, `coco_io.py:82-91`; 파일 단위 래퍼 `is_coco_json`, `coco_io.py:94-102`). 자동 로드 디스패치는 `MainWindow.load_json_by_filename`(`labelImg.py:2435-2445`)이 맡는다(주석: `CreateMLReader`는 디코드 오류만 잡으므로 이 스니핑 없이는 COCO 데이터셋을 조용히 "박스 0개"로 오독했을 것). `load_coco_json_by_filename`(`labelImg.py:2460-2485`)은 데이터셋에 이 이미지가 없으면(`found_image=False`) 포맷을 바꾸지 않고 조용히 물러난다 — 저장 디렉터리에 우연히 있는 COCO 데이터셋이 무관한 이미지들의 포맷까지 바꾸지 않게 하기 위함이다. **Import COCO...** 다이얼로그도 같은 스니핑으로 고른 파일을 검증한다(`import_coco_dialog`, `labelImg.py:2487-2514`).
+COCO와 CreateML은 둘 다 확장자가 `.json`이라 확장자만으로는 리더를 고를 수 없다. 그래서 모든 `.json` 로드 경로는 **먼저 파싱한 내용을 살펴** 리더를 정한다 — 최상위가 `images`/`annotations`/`categories` 키를 가진 dict면 COCO, 리스트면 CreateML(`is_coco_dict`, `coco_io.py:82-91`; 파일 단위 래퍼 `is_coco_json`, `coco_io.py:94-102`). 자동 로드 디스패치는 `MainWindow.load_json_by_filename`(`labelImg.py:2438-2448`)이 맡는다(주석: `CreateMLReader`는 디코드 오류만 잡으므로 이 스니핑 없이는 COCO 데이터셋을 조용히 "박스 0개"로 오독했을 것). `load_coco_json_by_filename`(`labelImg.py:2463-2488`)은 데이터셋에 이 이미지가 없으면(`found_image=False`) 포맷을 바꾸지 않고 조용히 물러난다 — 저장 디렉터리에 우연히 있는 COCO 데이터셋이 무관한 이미지들의 포맷까지 바꾸지 않게 하기 위함이다. **Import COCO...** 다이얼로그도 같은 스니핑으로 고른 파일을 검증한다(`import_coco_dialog`, `labelImg.py:2490-2517`).
 
 ---
 

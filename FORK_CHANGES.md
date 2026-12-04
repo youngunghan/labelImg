@@ -16,13 +16,27 @@
   only for version-tag pushes; master/dispatch runs build and smoke-test only.
 - Updated the documented PyInstaller command to use `labelImg.spec`, which
   bundles `data/` and the onnxruntime runtime.
-- Fixed a Windows frozen-exe crash in `import onnxruntime`: PyQt5-Qt5's private
-  MSVC 14.26 runtime could be loaded before onnxruntime, which requires 14.40 or
-  newer. `labelImg.spec` removes those Qt copies and fails an AI build when its
-  bundled `msvcp140` runtime is older than 14.40 or cannot be version-checked.
-- **Known issue in v1.8.6-fork.6:** the published exe bundles the 14.26 runtime,
-  so its AI assist cannot load onnxruntime (it reports onnxruntime as not
-  installed or may crash); rebuild from a fixed tag.
+- Windows runner investigation reproduced the MSVC conflict on the python.org
+  Python layout, which has no `msvcp140.dll` in its install directory:
+  PyQt5-Qt5 5.15.2 loads its private 14.26 runtime before onnxruntime (which
+  needs at least 14.40). PyInstaller Analysis crashed in its isolated
+  `onnxruntime.capi` import, and `pip install ".[ai]"` followed by launching
+  labelImg also crashed. The release workflow now verifies System32's runtime
+  version and removes Qt's private MSVC DLL copies from the build environment;
+  `libs/msvc_runtime.py` preloads a suitable System32 runtime at source startup
+  before PyQt5 imports. Windows source users with a redistributable older than
+  14.40 can still hit the crash and should install the current VC++ 2015-2022
+  redistributable.
+- The release workflow prevents the reproduced Windows PyInstaller Analysis
+  crash by checking System32's MSVC runtime version and removing PyQt5-Qt5's
+  private 14.26 runtime copies before the build. The build also fails if the
+  resulting bundled `msvcp140` runtime is older than 14.40 or cannot be
+  version-checked.
+- **Known issue in the v1.8.6-fork.6 Windows exe:** it bundles PyQt5's 14.26
+  MSVC runtime, which is expected to keep onnxruntime from loading (reproduced
+  by preloading that runtime before onnxruntime 1.27 outside PyInstaller; the
+  published exe's AI assist itself was not exercised), so AI assist should be
+  treated as unavailable; rebuild from a fixed tag.
 
 ## At a glance
 
@@ -74,7 +88,7 @@ plus capability flags):
   pure display filter).
 - **`libs/shape.py`** gained `provisional` / `confidence` / `shape_type`. A
   model's guess is drawn dashed and translucent and is **never written to disk** — one
-  filter at the single save choke point (`save_labels`, `labelImg.py:1247`) drops every
+  filter at the single save choke point (`save_labels`, `labelImg.py:1250`) drops every
   provisional shape, so accepting one is exactly "clear the flag" and every existing
   VOC/YOLO/CreateML/COCO writer stays byte-for-byte the same for real annotations.
 - **No model weights ship with this fork.** Ultralytics YOLOv5/v8 weights are
@@ -225,7 +239,7 @@ Effort: **S** small / **M** medium / **L** large.
 
 1. ~~**[M] YOLO reader crash-safety**~~ — **done (2026-07-07)**: missing `classes.txt`
    raises `YoloParseError` → error dialog; malformed lines are skipped and counted
-   (`libs/yolo_io.py:275-341`, `labelImg.py:2412-2433`), with regression tests.
+   (`libs/yolo_io.py:275-341`, `labelImg.py:2415-2436`), with regression tests.
 2. ~~**[S] Consistent text encodings**~~ — **done (2026-07-08)**: all YOLO and
    CreateML I/O call sites now read/write UTF-8; non-ASCII labels round-trip
    (regression-tested with Korean labels).

@@ -232,10 +232,12 @@ If you want to package it into a separate EXE file
     pyinstaller labelImg.spec
 
 Use ``labelImg.spec`` for PyInstaller builds; it bundles ``data/`` and the
-onnxruntime runtime and fixes the MSVC runtime clash with onnxruntime. ``pip install .`` now
-compiles Qt resources during the build (the PyQt5 build requirement needs
-network access); running from source and editable installs still need
-``make qt5py3``.
+onnxruntime runtime and fixes the MSVC runtime clash with onnxruntime.
+
+``pip install .`` now compiles Qt resources during the build (the PyQt5 build
+requirement needs network access); running from source and editable installs
+still need ``make qt5py3``. On Windows, AI from source also requires the current
+Microsoft Visual C++ 2015-2022 Redistributable (14.40 or newer).
 
 Set ``LABELIMG_SELF_TEST`` to a report path to check Qt resources, the main
 window, strings, the bundled predefined-classes file, and ONNX inference. The
