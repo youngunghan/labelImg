@@ -24,7 +24,7 @@ COCO는 이 포크가 지원하는 4번째 포맷이며, 나머지 셋(PascalVOC
   (`coco_dataset_target`, `labelImg.py:865-882`).
 - **File → Import COCO...** / **File → Export COCO...**(`labelImg.py:379-382`, 단축키 없음)로 다른 json을
   명시적으로 고를 수 있다. 한 번 고르면 그 파일이 이후 저장·자동저장의 대상으로 세션 내내 고정된다
-  (`self.coco_dataset_path`, `labelImg.py:2513, 2535`).
+  (`self.coco_dataset_path`, `labelImg.py:2495, 2524`).
   - **Import COCO...**: 기존 COCO 데이터셋 json을 열어 그 안에서 **현재 이미지에 해당하는 항목**만 불러온다.
     데이터셋에 이 이미지가 없으면 상태바에 "No annotations for ..." 로 알리고 포맷만 COCO로 바뀐다.
   - **Export COCO...**: 저장 대상 json을 고른 뒤(없는 파일이면 새로 만들어짐) **즉시 현재 이미지를 그 파일에
@@ -83,9 +83,9 @@ COCO는 이 포크가 지원하는 4번째 포맷이며, 나머지 셋(PascalVOC
 - 최상위가 **list**면 → CreateML
 
 이미지를 열 때는 기본 위치, 소유권이 확인된 플랫 위치 순으로 사이드카를 확인한다. 각 위치에서는 XML → TXT → JSON 순서다.
-사이드카가 선택되지 않으면 COCO 데이터셋을 확인한다(`show_bounding_box_from_annotation_file`, `labelImg.py:1576-1583`).
+사이드카가 선택되지 않으면 COCO 데이터셋을 확인한다(`_annotation_source`, `labelImg.py:1561`).
 [저장 경로와 자동 탐색](../reference/formats.md#저장-경로와-자동-탐색)
-유효한 COCO 데이터셋에 현재 이미지 항목이 있으면 자동 로드 시 COCO로 전환한다. 섹션이 생략되면 빈 목록으로 처리한다. 목록이 아닌 섹션이나 형식이 잘못된 `bbox`는 로드와 병합 모두에서 오류로 처리한다.
+저장 대상으로 따로 지정하지 않은 기본 `annotations.json`이 다른 용도의 파일이면 조용히 건너뛰므로 COCO로 전환되지 않는다. COCO 구조의 기본 파일이 검증에 실패하면 오류를 표시하고 해당 파일에 덮어쓰기를 막으며 기존 포맷을 유지한다. 유효한 COCO 데이터셋에 현재 이미지 항목이 있으면 자동 로드 시 COCO로 전환한다. 섹션이 생략되면 빈 목록으로 처리한다. 목록이 아닌 섹션이나 형식이 잘못된 `bbox`는 로드와 병합 모두에서 오류로 처리한다.
 
 ## 한계 (정직하게 밝힘)
 
@@ -93,7 +93,7 @@ COCO는 이 포크가 지원하는 4번째 포맷이며, 나머지 셋(PascalVOC
   읽으면 항상 `difficult=False`(`COCOReader.add_shape`, `libs/coco_io.py:344-350`) /
   `verified=False`(`COCOReader.__init__`, `libs/coco_io.py:292`)로 들어온다. `verify_image`(Space)로
   검증해도 캔버스에는 반영되지만 저장 후 상태바에 "COCO stores no verified/difficult flag" 라는 안내가
-  뜬다(`labelImg.py:1812-1818`) — 다음 로드에서 조용히 사라지는 대신 그 자리에서 알려준다.
+  뜬다(`labelImg.py:1823-1827`) — 다음 로드에서 조용히 사라지는 대신 그 자리에서 알려준다.
 - **이미지 분류(Good/Bad, `g`/`b`)로 이미지를 옮기면 COCO 데이터셋의 항목은 그대로 남는다.** COCO는
   이미지별 사이드카가 없어서(다른 이미지들의 항목까지 들어있는 공용 파일이라) 함께 옮길 파일이 없다.
   분류 후 상태바에 "COCO dataset entry left in place; boxes were not moved" 라고 명시적으로 알린다

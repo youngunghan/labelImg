@@ -115,7 +115,7 @@ class PascalVocWriter:
             root = self.gen_xml()
             self.append_objects(root)
             data = self.prettify(root)
-        except (etree.LxmlError, TypeError, ValueError) as error:
+        except (etree.LxmlError, TypeError, ValueError, OverflowError) as error:
             raise ValueError('Could not serialize "%s": %s' % (target_file, error)) from error
         atomic_write_bytes(target_file, data)
 

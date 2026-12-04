@@ -56,6 +56,7 @@ def atomic_write_bytes(target, data):
     except BaseException:
         try:
             os.unlink(temp_path)
-        except FileNotFoundError:
+        except OSError:
+            # Cleanup is best-effort and must preserve the write error.
             pass
         raise

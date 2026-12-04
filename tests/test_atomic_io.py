@@ -63,6 +63,30 @@ def test_failure_keeps_original_and_removes_temp(tmp_path, monkeypatch, stage):
     assert list(tmp_path.iterdir()) == [target]
 
 
+def test_cleanup_permission_error_preserves_original_exception(tmp_path, monkeypatch):
+    target = tmp_path / 'labels.xml'
+    target.write_bytes(b'old')
+    cleanup_attempts = []
+
+    def fail_sync(fd):
+        raise OSError('injected sync failure')
+
+    def fail_unlink(path):
+        cleanup_attempts.append(Path(path))
+        raise PermissionError('temp file busy')
+
+    with monkeypatch.context() as patch:
+        patch.setattr(atomic_io.os, 'fsync', fail_sync)
+        patch.setattr(atomic_io.os, 'unlink', fail_unlink)
+        with pytest.raises(OSError, match='injected sync failure') as error:
+            atomic_io.atomic_write_bytes(target, b'new')
+
+    assert type(error.value) is OSError
+    assert target.read_bytes() == b'old'
+    assert len(cleanup_attempts) == 1
+    cleanup_attempts[0].unlink()
+
+
 @pytest.mark.skipif(os.name != 'posix', reason='POSIX permission bits')
 def test_preserves_existing_posix_mode(tmp_path):
     target = tmp_path / 'labels.xml'

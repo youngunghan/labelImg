@@ -5,10 +5,14 @@ import re
 import pytest
 from PyQt5.QtWidgets import QFileDialog
 
+from labelImg import __appname__
 from libs import atomic_io
 from libs.coco_io import COCOParseError, COCOReader, COCOWriter, load_coco_dataset
 from libs.constants import FORMAT_COCO, FORMAT_CREATEML, FORMAT_PASCALVOC, FORMAT_YOLO
 from libs.create_ml_io import CreateMLReader, CreateMLWriter
+from libs.labelFile import LabelFileFormat
+from libs.pascal_voc_io import PascalVocWriter
+from libs.yolo_io import YoloReader
 from test_save_integrity import _canvas_labels, _edit, _make_images, open_session, qt_app
 
 
@@ -76,6 +80,20 @@ def test_voc_control_character_preserves_existing_file(open_session, folders):
     assert str(target) in session.errors[0][1]
 
 
+def test_voc_writer_reports_coordinate_overflow_as_serialization_error(tmp_path):
+    target = tmp_path / 'frame.xml'
+    target.write_bytes(VOC)
+    writer = PascalVocWriter('photos', 'frame.png', (16, 16, 3))
+    writer.add_bnd_box(2, 3, 11, float('inf'), 'existing', False)
+
+    with pytest.raises(ValueError, match='Could not serialize') as error:
+        writer.save(target)
+
+    assert str(target) in str(error.value)
+    assert isinstance(error.value.__cause__, OverflowError)
+    assert target.read_bytes() == VOC
+
+
 @pytest.mark.parametrize('name, original, format_', [
     ('frame.xml', VOC, FORMAT_PASCALVOC),
     ('frame.json', b'[]', FORMAT_CREATEML),
@@ -139,6 +157,28 @@ def test_malformed_voc_load_and_refusal(open_session, folders, original):
     assert (target.parent / 'frame.json').is_file()
 
 
+def test_format_switch_onto_valid_other_sidecar_documents_current_behaviour(open_session, folders):
+    broken_voc = folders[1] / 'frame.xml'
+    broken_voc.write_bytes(BROKEN)
+    yolo = folders[1] / 'frame.txt'
+    yolo.write_bytes(b'0 0.5 0.5 0.5 0.5\n')
+    (folders[1] / 'classes.txt').write_bytes(b'existing\n')
+    session, _ = _open(open_session, folders)
+    window = session.window
+    _assert_load_error(session, broken_voc)
+    assert [shape[0] for shape in YoloReader(str(yolo), window.image).get_shapes()] == ['existing']
+    session.errors.clear()
+
+    # U3-PRIO's overwrite guard will flip this expectation.
+    window.change_format()
+    assert window.label_file_format == LabelFileFormat.YOLO
+    assert window.save_file() is True
+
+    assert session.errors == [] and not window.dirty
+    assert yolo.read_bytes() == b''
+    assert broken_voc.read_bytes() == BROKEN
+
+
 @pytest.mark.parametrize('filename', [b'', b'<filename/>'])
 def test_voc_loads_without_filename(open_session, folders, filename):
     (folders[1] / 'frame.xml').write_bytes(b'<annotation>' + filename + OBJECT + b'</annotation>')
@@ -197,7 +237,40 @@ def test_malformed_coco_is_rejected_by_loader_writer_and_window(open_session, fo
     with pytest.raises(COCOParseError, match=field):
         COCOWriter('photos', image.name, (16, 16, 3)).save(target_file=target)
     _assert_load_error(session, target)
+    session.window.set_format(FORMAT_COCO)
     _assert_refused(session, target, original, session.window.save_file)
+
+
+def test_non_coco_default_dataset_is_ignored_in_voc_session(open_session, folders):
+    target = folders[1] / 'annotations.json'
+    original = b'{"unrelated": true}'
+    target.write_bytes(original)
+    session, _ = _open(open_session, folders)
+    window = session.window
+
+    assert session.errors == []
+    assert window.label_file_format == LabelFileFormat.PASCAL_VOC
+    assert not window._unreadable_annotations
+
+    _edit(session, ['pending'], 'pending')
+    assert window.save_file() is True
+    assert b'<name>pending</name>' in (folders[1] / 'frame.xml').read_bytes()
+    assert target.read_bytes() == original
+    assert session.errors == []
+
+
+def test_invalid_default_coco_dataset_is_refused_without_switching_format(open_session, folders):
+    target = folders[1] / 'annotations.json'
+    original = b'{"images": null}'
+    target.write_bytes(original)
+    session, _ = _open(open_session, folders)
+    window = session.window
+
+    _assert_load_error(session, target)
+    assert window.label_file_format == LabelFileFormat.PASCAL_VOC
+    assert window.coco_dataset_path is None
+    window.set_format(FORMAT_COCO)
+    _assert_refused(session, target, original, window.save_file)
 
 
 def test_coco_missing_sections_default_to_empty_lists(tmp_path):
@@ -211,9 +284,10 @@ def test_coco_missing_sections_default_to_empty_lists(tmp_path):
 
 def test_coco_repair_requires_image_reload(open_session, folders):
     target = folders[1] / 'annotations.json'
-    target.write_bytes(b'{broken')
+    target.write_bytes(b'{"images":null}')
     session, (image,) = _open(open_session, folders)
     _assert_load_error(session, target)
+    session.window.set_format(FORMAT_COCO)
 
     repaired = b'{"images":[]}'
     target.write_bytes(repaired)
@@ -222,6 +296,18 @@ def test_coco_repair_requires_image_reload(open_session, folders):
     assert not session.window._unreadable_annotations
     assert session.window.save_file() is True
     assert load_coco_dataset(target)['images'][0]['file_name'].endswith('frame.png')
+
+
+def test_coco_writer_uses_platform_line_endings(tmp_path, monkeypatch):
+    target = tmp_path / 'annotations.json'
+    writer = COCOWriter('photos', 'frame.png', (16, 16, 3))
+    monkeypatch.setattr(os, 'linesep', '\r\n')
+
+    writer.save(target_file=target)
+
+    data = target.read_bytes()
+    expected = json.dumps(load_coco_dataset(target), ensure_ascii=False, indent=2)
+    assert data == expected.replace('\n', '\r\n').encode('utf-8')
 
 
 @pytest.mark.parametrize('alias_type', ['relative', 'dot', 'symlink', 'case'])
@@ -321,6 +407,34 @@ def test_copy_previous_checks_source_and_destination(open_session, folders, prev
     assert not (current.parent / 'b.json').exists()
 
 
+def test_copy_previous_coco_keeps_dataset_target_relative_to_current_image(open_session, folders):
+    photos, _ = folders
+    previous, current = _make_images(photos, 'A/0001.png', 'B/0002.png')
+    source = previous.with_name('annotations.json')
+    destination = current.with_name('annotations.json')
+    writer = COCOWriter('A', previous.name, (16, 16, 3), local_img_path=str(previous))
+    writer.add_bnd_box(2, 3, 11, 12, 'existing', False)
+    writer.save(target_file=source)
+    original = source.read_bytes()
+
+    session = open_session(format_=FORMAT_COCO)
+    window = session.window
+    window.import_dir_images(str(photos))
+    assert window.default_save_dir is None
+    assert window.file_path == str(previous) and _canvas_labels(window) == ['existing']
+    window.open_next_image()
+    assert window.file_path == str(current) and not window.canvas.shapes
+
+    assert window.copy_previous_bounding_boxes() is True
+    assert window.save_file() is True
+
+    assert session.errors == []
+    assert window.coco_dataset_path is None
+    assert source.read_bytes() == original
+    assert [image['file_name'] for image in load_coco_dataset(destination)['images']] == ['0002.png']
+    assert [shape[0] for shape in COCOReader(destination, current).get_shapes()] == ['existing']
+
+
 def test_failed_import_coco_leaves_active_annotation_unchanged(open_session, folders, monkeypatch):
     broken_voc = folders[1] / 'frame.xml'
     broken_voc.write_bytes(BROKEN)
@@ -373,7 +487,7 @@ def test_createml_shapes_are_not_difficult(tmp_path):
     assert [shape[4] for shape in CreateMLReader(target, 'frame.png').get_shapes()] == [False, False]
 
 
-@pytest.mark.parametrize('entry', ['open', 'change-dir', 'yolo'])
+@pytest.mark.parametrize('entry', ['change-dir', 'yolo'])
 def test_current_annotation_reload_paths_record_failures(open_session, folders, monkeypatch, entry):
     session, (image,) = _open(open_session, folders)
     window = session.window
@@ -387,15 +501,71 @@ def test_current_annotation_reload_paths_record_failures(open_session, folders, 
     original = b'0 0.5 0.5 0.2 0.2\n' if entry == 'yolo' else BROKEN
     target.write_bytes(original)
 
-    if entry == 'change-dir':
-        monkeypatch.setattr(QFileDialog, 'getExistingDirectory', lambda *args: str(other))
-        assert window.change_save_dir_dialog()
-    else:
-        monkeypatch.setattr(QFileDialog, 'getOpenFileName', lambda *args: (str(target), ''))
-        assert window.open_annotation_dialog() is False
+    monkeypatch.setattr(QFileDialog, 'getExistingDirectory', lambda *args: str(other))
+    assert window.change_save_dir_dialog()
 
     _assert_load_error(session, target)
     _assert_refused(session, target, original, lambda: window._save_file(str(target)))
+
+
+def test_open_unrelated_annotation_failure_preserves_current_edits(open_session, folders, monkeypatch):
+    session, (image,) = _open(open_session, folders)
+    window = session.window
+    window.set_format(FORMAT_CREATEML)
+    _edit(session, ['pending'], 'pending')
+    window.canvas.verified = True
+    before = window.canvas.shapes
+    target = folders[1] / 'other.json'
+    target.write_bytes(b'{"images": null}')
+    dialog_calls = []
+
+    def choose(parent, caption, directory, filters):
+        dialog_calls.append((caption, directory, filters))
+        return str(target), ''
+
+    monkeypatch.setattr(QFileDialog, 'getOpenFileName', choose)
+
+    assert window.open_annotation_dialog() is False
+
+    assert window.canvas.shapes is before and _canvas_labels(window) == ['pending']
+    assert window.dirty and window.canvas.verified
+    assert window.label_file_format == LabelFileFormat.CREATE_ML
+    assert window.coco_dataset_path is None
+    assert not window._unreadable_annotations
+    assert len(session.errors) == 1 and str(target) in session.errors[0][1]
+    assert dialog_calls == [('%s - Choose a json file' % __appname__, str(image.parent),
+                             'Open Annotation JSON file (*.json)')]
+
+
+def test_open_resolved_current_annotation_failure_clears_canvas_and_refuses_save(open_session, folders, monkeypatch):
+    session, (image,) = _open(open_session, folders)
+    window = session.window
+    _edit(session, ['pending'], 'pending')
+    window.canvas.verified = True
+    target = folders[1] / 'frame.xml'
+    target.write_bytes(BROKEN)
+
+    def choose(parent, caption, directory, filters):
+        assert (caption, directory, filters) == (
+            '%s - Choose a xml file' % __appname__, str(image.parent), 'Open Annotation XML file (*.xml)')
+        return str(target), ''
+
+    monkeypatch.setattr(QFileDialog, 'getOpenFileName', choose)
+
+    assert window.open_annotation_dialog() is False
+
+    _assert_load_error(session, target)
+    assert not window.canvas.verified
+    _assert_refused(session, target, BROKEN, window.save_file)
+
+
+def test_open_annotation_in_yolo_format_does_not_open_dialog(open_session, folders, monkeypatch):
+    session, _ = _open(open_session, folders)
+    session.window.set_format(FORMAT_YOLO)
+    monkeypatch.setattr(QFileDialog, 'getOpenFileName',
+                        lambda *args: pytest.fail('Unexpected Open Annotation dialog in YOLO format'))
+
+    assert session.window.open_annotation_dialog() is None
 
 
 def test_verify_and_export_refuse_unreadable_coco_target(open_session, folders, monkeypatch):
@@ -404,6 +574,7 @@ def test_verify_and_export_refuse_unreadable_coco_target(open_session, folders, 
     session, _ = _open(open_session, folders)
     window = session.window
     _assert_load_error(session, target)
+    window.set_format(FORMAT_COCO)
     original = b'{"images":[]}'
     target.write_bytes(original)
     monkeypatch.setattr(QFileDialog, 'getSaveFileName', lambda *args: (str(target.with_suffix('')), ''))

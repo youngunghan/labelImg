@@ -14,8 +14,8 @@
 | `MainWindow` | `:197` | 앱 컨트롤러(God-object). `QMainWindow`+`WindowMixin` 다중상속 |
 | `inverted(color)` | `:2559` | RGB 반전 `QColor` |
 | `read(filename, default)` | `:2563` | `QImageReader`(autoTransform=EXIF 회전)로 `QImage` 읽기 |
-| `get_main_app(argv)` | `:2577` | `QApplication`(기존 인스턴스 재사용)+argparse(image_dir/class_file/save_dir)+`MainWindow` |
-| `main()` | `:2588` | `LABELIMG_SELF_TEST`가 있으면 `libs.self_test.run_self_test`에 보고서 경로·앱 팩토리·번들 클래스 파일 경로를 전달하고, 없으면 `get_main_app` → `exec_` |
+| `get_main_app(argv)` | `:2568` | `QApplication`(기존 인스턴스 재사용)+argparse(image_dir/class_file/save_dir)+`MainWindow` |
+| `main()` | `:2603` | `LABELIMG_SELF_TEST`가 있으면 `libs.self_test.run_self_test`에 보고서 경로·앱 팩토리·번들 클래스 파일 경로를 전달하고, 없으면 `get_main_app` → `exec_` |
 
 `MainWindow` 주요 메서드:
 
@@ -31,17 +31,17 @@
 | `shape_selection_changed` / `label_selection_changed` / `label_item_changed` | `:1120` / `:1305` / `:1314` | 선택/체크 상태 상호 동기화 |
 | `zoom_request` / `light_request` / `scroll_request` / `paint_canvas` | `:1380` / `:1432` / `:1364` / `:1578` | 줌·밝기·스크롤·스케일·페인트 |
 | `load_file` | `:1460` | 이미지/라벨파일 판별·로드, `canvas.load_pixmap`, 어노테이션 자동 로드 |
-| `show_bounding_box_from_annotation_file` | `:1548` | `resolve_annotation_sidecar`(`:129-175`)가 기본 위치 → 소유권이 확인된 플랫 위치 순으로 탐색. 각 위치는 XML → TXT → JSON 순서. 사이드카가 없으면 COCO 데이터셋을 확인 |
+| `show_bounding_box_from_annotation_file` | `:1577` | `resolve_annotation_sidecar`(`:129-175`)가 기본 위치 → 소유권이 확인된 플랫 위치 순으로 탐색. 각 위치는 XML → TXT → JSON 순서. 사이드카가 없으면 COCO 데이터셋을 확인 |
 | `is_same_path` / `coco_dataset_target` | `:793` / `:865` | (포크, COCO) 대소문자 무시 경로 비교(staticmethod) · 이 세션이 병합해 쓸 COCO 데이터셋 json 경로 결정 — 명시적으로 고른 `coco_dataset_path` 우선, 없으면 `<save dir>/annotations.json`(save dir도 없으면 이미지 폴더), 그마저 없으면 `None`(`:865-882`) → [formats.md](formats.md) |
-| `open_dir_dialog` | `:1735` | 폴더 선택 후 기존 상태에서 한 번만 저장 여부를 확인. 동의하면 새 저장 루트를 정하고 이미 확인된 상태로 import. 시작 시의 명령줄 `save_dir`가 우선(`:1739-1762`) |
-| `import_dir_images` / `scan_all_images` / `open_next_image` / `open_prev_image` | `:1764` / `:1669` / `:1845` / `:1820` | 디렉터리를 스캔한 뒤 첫 이미지를 직접 로드. 탐색은 미저장 자동 저장이 실패하면 중단하고 기본 저장 폴더가 없으면 선택 창만 연다 |
-| `save_file` / `save_file_as` / `_save_file` | `:1890` / `:1909` / `:1937` | 일반 저장은 `annotation_stems`(`:83-99`)로 경로를 계산. Save As는 지정 경로. `_save_file`은 성공 후 수정 상태를 지우고 실제 경로를 표시 |
-| `yolo_dataset_classes_context` / `may_continue` | `:834` / `:2273` | YOLO 사전 및 고아 후보 전달 · 미저장 확인에서 Yes의 경우 저장 성공 여부 반환 |
-| `classify_current_image` / `undo_classify` / `create_classify_actions` / `edit_classify_categories` / `rebuild_classify_actions` | `:1970` / `:2140` / `:2179` / `:2192` / `:2251` | (로컬 확장) 사용자 정의 카테고리(기본 g→good·b→bad, `SETTING_CLASSIFY_TARGETS`) 단축키로 현재 이미지+라벨(.xml/.txt/.json)을 형제 폴더 `<폴더>_<이름>`으로 이동 후 다음 이미지 표시, Ctrl+Z로 직전 분류 원복. File > Edit Classify Categories로 카테고리를 라이브 편집(메뉴/단축키 재구성, 재시작 불필요). 기본 사이드카 또는 선택된 절대 경로 일치 플랫 VOC를 함께 옮기고, 남은 플랫 파일은 상태바에 경로를 표시한다. 내부 헬퍼 `_cleanup_dest_dir` `:2002` / `_taken` `:2017` / `_rollback` `:2030` |
-| `get_persistent_classes_file` / `edit_default_classes` / `reload_predefined_classes` | `:2348` / `:2368` / `:2387` | (로컬 확장) `predefined_classes.txt` 영속 경로 결정(frozen exe면 exe 옆 파일, 없으면 번들 기본으로 부트스트랩) · Edit Default Classes 다이얼로그(Ctrl+Shift+E, 저장 후 리로드) · 클래스 목록 리로드(`label_hist`·`default_label`·`LabelDialog`·기본라벨 콤보 갱신) |
-| `_read_annotation` / `_load_annotation` | `:2403` / `:2431` | 리더를 선택하고 검증된 박스를 표시한다. 현재 이미지에서 로드에 실패한 파일의 경로는 저장 거부 집합에 들어간다. |
-| `import_coco_dialog` / `export_coco_dialog` | `:2458` / `:2490` | Import는 선택한 데이터셋을 검증한 후 포맷과 저장 대상을 갱신한다. Export는 현재 이미지를 지정한 파일에 병합한다. |
-| `closeEvent` | `:1607` | 대부분의 `SETTING_*` 키(창 크기/위치, 색상, 마지막 포맷 등) 기록 후 `Settings.save()`(`:1676`). 저장 실패나 취소로 닫기가 거부되어도 창 설정은 기록한다. `SETTING_MODEL_BACKEND`만 예외로 **조건부** 기록이다 — `self.assist.backend_name`이 실제로 설정된 값일 때만 쓰고, 아무것도 설정되지 않았으면 그 키를 아예 쓰지 않는다(레거시 키가 남아 있으면 지운다, `:1639-1662`) → [settings.md](settings.md) |
+| `open_dir_dialog` | `:1743` | 폴더 선택 후 기존 상태에서 한 번만 저장 여부를 확인. 동의하면 새 저장 루트를 정하고 이미 확인된 상태로 import. 시작 시의 명령줄 `save_dir`가 우선(`:1747-1770`) |
+| `import_dir_images` / `scan_all_images` / `open_next_image` / `open_prev_image` | `:1772` / `:1683` / `:1854` / `:1829` | 디렉터리를 스캔한 뒤 첫 이미지를 직접 로드. 탐색은 미저장 자동 저장이 실패하면 중단하고 기본 저장 폴더가 없으면 선택 창만 연다 |
+| `save_file` / `save_file_as` / `_save_file` | `:1899` / `:1918` / `:1945` | 일반 저장은 `annotation_stems`(`:83-99`)로 경로를 계산. Save As는 지정 경로. `_save_file`은 성공 후 수정 상태를 지우고 실제 경로를 표시 |
+| `yolo_dataset_classes_context` / `may_continue` | `:834` / `:2281` | YOLO 사전 및 고아 후보 전달 · 미저장 확인에서 Yes의 경우 저장 성공 여부 반환 |
+| `classify_current_image` / `undo_classify` / `create_classify_actions` / `edit_classify_categories` / `rebuild_classify_actions` | `:1978` / `:2148` / `:2187` / `:2200` / `:2259` | (로컬 확장) 사용자 정의 카테고리(기본 g→good·b→bad, `SETTING_CLASSIFY_TARGETS`) 단축키로 현재 이미지+라벨(.xml/.txt/.json)을 형제 폴더 `<폴더>_<이름>`으로 이동 후 다음 이미지 표시, Ctrl+Z로 직전 분류 원복. File > Edit Classify Categories로 카테고리를 라이브 편집(메뉴/단축키 재구성, 재시작 불필요). 기본 사이드카 또는 선택된 절대 경로 일치 플랫 VOC를 함께 옮기고, 남은 플랫 파일은 상태바에 경로를 표시한다. 내부 헬퍼 `_cleanup_dest_dir` `:2010` / `_taken` `:2025` / `_rollback` `:2038` |
+| `get_persistent_classes_file` / `edit_default_classes` / `reload_predefined_classes` | `:2356` / `:2376` / `:2395` | (로컬 확장) `predefined_classes.txt` 영속 경로 결정(frozen exe면 exe 옆 파일, 없으면 번들 기본으로 부트스트랩) · Edit Default Classes 다이얼로그(Ctrl+Shift+E, 저장 후 리로드) · 클래스 목록 리로드(`label_hist`·`default_label`·`LabelDialog`·기본라벨 콤보 갱신) |
+| `_read_annotation` / `_load_annotation` | `:2410` / `:2438` | 리더를 선택하고 검증된 박스를 표시한다. 현재 이미지에서 로드에 실패한 파일의 경로는 저장 거부 집합에 들어간다. |
+| `import_coco_dialog` / `export_coco_dialog` | `:2473` / `:2505` | Import는 선택한 데이터셋을 검증한 후 포맷과 저장 대상을 갱신한다. Export는 현재 이미지를 지정한 파일에 병합한다. |
+| `closeEvent` | `:1621` | 대부분의 `SETTING_*` 키(창 크기/위치, 색상, 마지막 포맷 등) 기록 후 `Settings.save()`(`:1677`). 저장 실패나 취소로 닫기가 거부되어도 창 설정은 기록한다. `SETTING_MODEL_BACKEND`만 예외로 **조건부** 기록이다 — `self.assist.backend_name`이 실제로 설정된 값일 때만 쓰고, 아무것도 설정되지 않았으면 그 키를 아예 쓰지 않는다(레거시 키가 남아 있으면 지운다, `:1654-1675`) → [settings.md](settings.md) |
 
 주의: 소스가 수정되면 (특히 후반부) 라인 번호가 밀릴 수 있다 — 정확한 위치는 심볼명 검색으로 재확인한다.
 
@@ -86,7 +86,7 @@
 | `libs/pascal_voc_io.py` (161줄) | `PascalVocWriter` / `PascalVocReader` | `:15` / `:127` |
 | `libs/yolo_io.py` (341줄) | `YoloParseError` / `YoloSaveError` / `parse_yolo_classes` / `YOLOWriter` / `YoloReader` | `:18` / `:22` / `:26` / `:151` / `:256` |
 | `libs/create_ml_io.py` (160줄) | `CreateMLWriter` / `CreateMLReader` | `:13` / `:96` |
-| `libs/coco_io.py` (353줄, 포크) | `COCOParseError` / `COCOWriter` / `COCOReader` | `:20` / `:120` / `:259` |
+| `libs/coco_io.py` (354줄, 포크) | `COCOParseError` / `COCOWriter` / `COCOReader` | `:22` / `:137` / `:279` |
 
 상세 포맷 → [formats.md](formats.md).
 

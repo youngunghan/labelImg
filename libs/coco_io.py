@@ -269,7 +269,8 @@ class COCOWriter:
 
         # Keep non-ASCII class names readable in the UTF-8 dataset.
         try:
-            data = json.dumps(dataset, ensure_ascii=False, indent=2).encode(ENCODE_METHOD)
+            data = json.dumps(dataset, ensure_ascii=False, indent=2)
+            data = data.replace('\n', os.linesep).encode(ENCODE_METHOD)
         except (TypeError, ValueError) as error:
             raise ValueError('Could not serialize "%s": %s' % (target_file, error)) from error
         atomic_write_bytes(target_file, data)
