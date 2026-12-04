@@ -104,8 +104,8 @@ graph TD
 | `libs/labelFile.py` | `LabelFileFormat.COCO` 추가(`libs/labelFile.py:19-24`) + `save_coco_format`(`:56-83`) |
 | `libs/constants.py` | `FORMAT_COCO`(`libs/constants.py:15-18`) + `SETTING_MODEL_BACKEND`/`SETTING_MODEL_PATH`/`SETTING_CONF_THRESHOLD`(`:22-26`) |
 | `labelImg.py` | 컨트롤러 배선(`:563-565`), `&AI` 메뉴(`:597`·`:623`), **저장 초크포인트의 provisional 필터 1줄**(`:1247`), `get_format_meta` COCO 분기 + **방어적 기본값**(`:406-421`), COCO 데이터셋 레인(`coco_dataset_target` `:862-879`, Import/Export COCO 액션 `:374-379`), `.json` 내용 스니핑 디스패치(`load_json_by_filename` `:2435-2445`) |
-| `setup.py` | Python 지원 하한을 `>=3.7`로 올렸다(dataclass·f-string 요구, Phase 1). **`extras_require`의 `'ai'`(`onnxruntime>=1.15`·`numpy`)는 Phase 2에서 추가됐다**(`setup.py:27`) |
-| `.github/workflows/ci.yml` | 코어 잡은 여전히 AI 의존성 없이 green. **선택적 `[ai]` 잡(`test-ai`)은 Phase 2에서 추가됐다**(`.github/workflows/ci.yml:44-68`) |
+| `setup.py` | Phase 1에서 dataclass 사용에 맞춰 Python 지원 하한을 `>=3.7`로 올렸다. **`extras_require`의 `'ai'`(`onnxruntime>=1.15`·`numpy`)는 Phase 2에서 추가됐다**(`setup.py:28-30`) |
+| `.github/workflows/ci.yml` | 코어 잡은 여전히 AI 의존성 없이 green. **선택적 `[ai]` 잡(`test-ai`)은 Phase 2에서 추가됐다**(`.github/workflows/ci.yml:121-145`) |
 
 ## 핵심 인터페이스
 
@@ -221,8 +221,8 @@ shapes = [format_shape(shape) for shape in self.canvas.shapes if not shape.provi
 - **지연 import.** AI 관련 import는 모듈 최상단이 아니라 함수 안에 둔다(`registry`의 백엔드 팩토리 `_build_stub`, `to_model_image`의 numpy `libs/inference/service.py:131-134`). `build_backend()`는 의존성이 없으면 예외가 아니라 **`None`을 돌려주고**(`libs/inference/registry.py`) 컨트롤러가 "`pip install -e ".[ai]"`" 힌트와 함께 AI 액션을 꺼 둔다(`NO_BACKEND_CONFIGURED_HINT`/`BACKEND_UNAVAILABLE_HINT` `libs/assist/controller.py:90-97`, `refresh_actions` `libs/assist/controller.py:608-688`) — AI 없이 실행해도 앱은 정상 동작한다.
 - **`StubBackend`가 테스트를 구동한다.** 모델 파일도, `onnxruntime`도 없이 어시스트 로직(수락/거부, provisional 필터, stale 폐기)을 결정론적으로 검증한다 — `tests/test_inference_core.py`, `tests/test_assist.py`. 테스트는 30개에서 **316개**(테스트 파일 15개)로 늘었고 코어 매트릭스는 AI 의존성 없이 green이다.
 - **COCO 라운드트립 테스트**(`tests/test_coco_io.py`)는 `tests/test_io.py`의 기존 패턴을 따른다.
-- **Python 하한은 `>=3.7`** 로 올라갔다(`setup.py`) — 코어가 dataclass를 쓰기 때문이다.
-- **선택적 `[ai]` extra**(`onnxruntime`·`numpy`, `setup.py:27`)와 CI의 선택적 `[ai]` 잡(`test-ai`, `.github/workflows/ci.yml:44-68`)은 **Phase 2에서 들어왔다.** 현재 기본 설치는 여전히 `pyqt5`+`lxml`뿐이다.
+- **현재 Python 하한은 `>=3.8`** 이다(`setup.py:16-19`). `[ai]`의 `onnxruntime>=1.15`는 Python 3.8 이상용 wheel을 제공하며, CI는 Python 3.8, 3.9, 3.12를 테스트한다.
+- **선택적 `[ai]` extra**(`onnxruntime`·`numpy`, `setup.py:28-30`)와 CI의 선택적 `[ai]` 잡(`test-ai`, `.github/workflows/ci.yml:121-145`)은 **Phase 2에서 들어왔다.** 현재 기본 설치는 여전히 `pyqt5`+`lxml`뿐이다.
 
 ## 확장성 증명 — 심이 진짜인지
 
@@ -310,7 +310,7 @@ Ultralytics YOLOv5/v8 **가중치는 AGPL-3.0**이고, 이 앱의 MIT 라이선�
 
 `[ai]` extra + 지연 import + **StubBackend만 쓰는 코어 테스트** 세 가지가 함께 있어야 `pip install labelImg`가 가벼운 채로 남는다. 하나라도 빠지면 `onnxruntime`(수백 MB)이 기본 의존성으로 새어 들어온다.
 
-셋 다 됐다: **지연 import와 스텁 기반 코어 테스트는 Phase 1**부터(기본 의존성은 여전히 `pyqt5`+`lxml`뿐이고, 전체 316개 테스트 중 코어 284개는 numpy조차 없이 돈다 — 나머지 32개는 onnxruntime/numpy가 필요해 **skip**되지 error는 아니다), **`[ai]` extra(`onnxruntime`·`numpy`)는 Phase 2**에서 추가됐다(`setup.py:27`).
+셋 다 됐다: **지연 import와 스텁 기반 코어 테스트는 Phase 1**부터(기본 의존성은 여전히 `pyqt5`+`lxml`뿐이고, 전체 316개 테스트 중 코어 284개는 numpy조차 없이 돈다 — 나머지 32개는 onnxruntime/numpy가 필요해 **skip**되지 error는 아니다), **`[ai]` extra(`onnxruntime`·`numpy`)는 Phase 2**에서 추가됐다(`setup.py:28-30`).
 
 ### 6. 사각형 결합의 벽 — 가장 비싼 미래 리워크
 
@@ -421,7 +421,7 @@ Phase 1 산출물도 병합 전에 같은 방식으로 교차엔진 리뷰를 �
 | **제안 추적이 프로세스를 죽인다** | 컨트롤러가 `_shapes` dict를 "화면에 뭐가 있나"의 진실로 믿었다. 사용자가 제안을 평범한 Delete로 지우면 죽은 참조가 남고, 다음 임계값 변경이 그것을 두 번째로 지우려다 `ValueError` — **슬라이더를 끄는 도중에** 터진다 | `provisional_shapes()`가 **캔버스를 직접 읽는다**(`libs/assist/controller.py:884-904`), `remove_label`은 모든 삭제를 컨트롤러에 되돌려 보고한다(`labelImg.py:1163-1164`) |
 | **COCO basename 충돌이 박스를 조용히 오염시킨다** | 데이터셋 항목을 파일명(basename)으로만 키잉했다. labelImg는 폴더를 **재귀 스캔**하므로 `train/0001.jpg`와 `val/0001.jpg`가 서로의 항목을 덮어쓰고 주석을 합집합으로 읽었다 — 예외 없이 **박스가 섞인다** | 키가 **데이터셋 상대경로**다(`dataset_relative_name` `libs/coco_io.py:34-61`). 남의 도구가 쓴 bare basename 항목은 **후보가 유일할 때만** 채택·마이그레이션한다(`libs/coco_io.py:174-214`, `:306-313`) |
 | **Import COCO가 라벨 리스트를 어긋나게 한다** | `load_labels`가 캔버스는 통째로 갈아치우면서 라벨 리스트에는 **덧붙였다.** `load_file`은 먼저 리셋하지만 Import COCO·이전 박스 복사는 아니라서, 캔버스에 없는 도형의 리스트 항목이 남고 그걸 선택/삭제하면 `ValueError`·저장 누락 | `load_labels`가 매핑 3개를 **먼저 비운다**(`labelImg.py:1175-1177`) |
-| **Python 지원 하한 회귀** | 코어가 dataclass(3.7+)를 쓰는데 패키지 메타데이터는 더 낮은 파이썬을 계속 허용했다 — 설치는 되고 **import에서 죽는** 조합 | `setup.py`의 `REQUIRES_PYTHON`이 `>=3.7`, classifier도 함께 정리 |
+| **Python 지원 하한 회귀** | 코어가 dataclass(3.7+)를 쓰는데 패키지 메타데이터는 더 낮은 파이썬을 계속 허용했다 — 설치는 되고 **import에서 죽는** 조합 | Phase 1에서 `REQUIRES_PYTHON`을 `>=3.7`로 올리고 classifier를 함께 정리했다. 현재 하한은 `>=3.8`이다(`setup.py:16-19`). |
 
 리뷰 이후에도 남은 것이 하나 있다 — [§리스크 10](#10-_dismissed의-스코프--제안-라운드-경계). 비차단이라 Phase 3으로 넘겼다.
 

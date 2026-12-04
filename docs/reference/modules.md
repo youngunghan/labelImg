@@ -147,7 +147,7 @@
 | `Makefile` | `qt5py3`(pyrcc5 컴파일)·`testpy3`(pytest)·`clean`·`pip_upload` |
 | `libs/self_test.py` | `run_self_test(report_path, get_main_app, bundled_class_file)` — Qt 리소스/창/문자열/클래스 파일/ONNX smoke 검사. 번들 모델 파일은 onnxruntime의 `datasets/mul_1.onnx` 경로에서 찾고, 누락은 `error:`로 기록한다 |
 | `libs/build_resources.py` | `compile_qt_resources(qrc, output, repo_root)` — `setup.py build_py` 훅이 패키징용 Qt 리소스 모듈을 생성 |
-| `setup.py` | PyPI 패키징. `REQUIRES_PYTHON='>=3.7'`(포크에서 상향 — `libs.inference`/`libs.assist`가 `from __future__ import annotations`·dataclasses를 쓰므로 3.6 이하는 임포트 자체가 실패, `setup.py:12-17`). 필수 deps `pyqt5`,`lxml`(그대로); 선택 익스트라 `EXTRA_DEP={'ai': ['onnxruntime>=1.15', 'numpy']}` → 이 이름이 `pip install labelImg[ai]`로 매핑되는 것은 PyPI에 배포된 패키지 기준이며, 이 포크는 그 이름으로 배포되어 있지 **않으므로** 로컬 체크아웃에서 `pip install -e ".[ai]"`로 설치해야 한다(`setup.py:19-28`). 진입점 `labelImg.labelImg:main` |
+| `setup.py` | PyPI 패키징. `REQUIRES_PYTHON='>=3.8'`(`[ai]`의 ONNX Runtime wheel 지원 범위, `setup.py:16-19`). 필수 의존성은 `pyqt5`, `lxml`(`setup.py:20`). 선택 extra는 `EXTRA_DEP={'ai': ['onnxruntime>=1.15', 'numpy']}`(`setup.py:28-30`). 이 포크의 extra는 로컬 체크아웃에서 `pip install -e ".[ai]"`로 설치한다. 진입점 `labelImg.labelImg:main` |
 | `resources.qrc` | 아이콘 + `strings*.properties`(en/zh-TW/zh-CN/ja-JP) 매니페스트 |
 | `libs/__init__.py` | 버전 `1.8.6` |
 | `data/models/README.md` (포크) | AI 백엔드용 `.onnx` 안내. **모델 가중치는 번들되지 않음**(Ultralytics YOLOv5/v8 가중치는 AGPL-3.0이라 MIT 앱과 라이선스 충돌) — 사용자가 직접 `.onnx`를 공급. YOLOX(Apache-2.0) 등 permissive 대안 소개 |

@@ -13,12 +13,10 @@ sys.path.insert(0, here)
 from libs.build_resources import compile_qt_resources
 
 NAME = 'labelImg'
-# 3.7+, not 3.0+: labelImg.py imports libs.inference / libs.assist at module top,
-# and those use `from __future__ import annotations` (3.7+) and dataclasses (3.7+).
-# On 3.3-3.6 the app would not merely lose the AI feature, it would fail to import
-# at all (SyntaxError / ImportError), so the declared support matrix has to move
-# with the code. Keep this in step with the classifiers below.
-REQUIRES_PYTHON = '>=3.7'
+# The [ai] extra's onnxruntime>=1.15 has wheels for Python 3.8 and later.
+# CI tests Python 3.8, 3.9, and 3.12.
+# Keep the minimum in step with the classifiers below.
+REQUIRES_PYTHON = '>=3.8'
 REQUIRED_DEP = ['pyqt5', 'lxml']
 # `pip install -e ".[ai]"`: what the ONNX model backends (libs/inference/yolo_onnx.py)
 # need, and nothing else. Deliberately OUT of REQUIRED_DEP -- labelImg stays a plain
@@ -140,7 +138,6 @@ setup(
         'Natural Language :: English',
         'Programming Language :: Python :: 3',
         # 3.3-3.6 dropped: see REQUIRES_PYTHON above.
-        'Programming Language :: Python :: 3.7',
         'Programming Language :: Python :: 3.8',
         'Programming Language :: Python :: 3.9',
         'Programming Language :: Python :: 3.10',

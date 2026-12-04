@@ -135,9 +135,8 @@ Linux/Ubuntu/Mac requires at least `Python
 4.8 <https://www.riverbankcomputing.com/software/pyqt/intro>`__. However, `Python
 3 or above <https://www.python.org/getit/>`__ and  `PyQt5 <https://pypi.org/project/PyQt5/>`__ are strongly recommended.
 
-This fork requires **Python 3.7+** (``labelImg.py`` imports the AI-assist core at
-module load time, and that core uses dataclasses and postponed annotation
-evaluation, both 3.7+ features — this applies even if you never use the AI menu).
+This fork requires **Python 3.8+**. The ``[ai]`` extra's ``onnxruntime>=1.15``
+has wheels for Python 3.8 and later, and CI tests Python 3.8, 3.9, and 3.12.
 The AI-assisted auto-labeling *model backend* itself is an additional, optional
 extra on top of the ``pyqt5``/``lxml`` base install below:
 
@@ -488,6 +487,12 @@ License
 `Free software: MIT license <https://github.com/tzutalin/labelImg/blob/master/LICENSE>`_
 
 Citation: Tzutalin. LabelImg. Git code (2015). https://github.com/tzutalin/labelImg
+
+Third-party software
+~~~~~~~~~~~~~~~~~~~~
+The Windows release exe bundles the components listed in
+`THIRD_PARTY_NOTICES.md <THIRD_PARTY_NOTICES.md>`__. This notice file is kept in
+the repository only. This repository's own source is MIT-licensed.
 
 Related and additional tools
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~

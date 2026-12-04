@@ -21,7 +21,7 @@ pip install -e ".[ai]"
 (`pip install labelImg[ai]`는 이 포크와 무관한 업스트림 패키지를 PyPI에서 받아오므로 쓰지 말 것 —
 그 패키지에는 이 문서가 설명하는 AI 코드가 전혀 없다.)
 
-이 extra는 `onnxruntime>=1.15`와 `numpy`를 설치한다(`setup.py:26-28`). 기본 설치에는 포함되지 않는다 —
+이 extra는 `onnxruntime>=1.15`와 `numpy`를 설치한다(`setup.py:28-30`). 기본 설치에는 포함되지 않는다 —
 `labelImg`는 이 extra 없이도 순수 라벨링 도구로 완전히 동작한다.
 
 **GitHub Release의 Windows exe를 쓰는 경우**는 이 단계가 필요 없다 — `labelImg.spec`이 빌드 시점에

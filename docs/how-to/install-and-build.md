@@ -6,14 +6,12 @@
 
 ## 의존성
 
-- **Python 3.7 이상**. `setup.py`의 `REQUIRES_PYTHON='>=3.7'`.
-  - 3.7이 하한인 이유: `labelImg.py`가 모듈 최상단에서 `libs.inference`·`libs.assist`를 import하고,
-    이들이 `from __future__ import annotations`(3.7+)와 `dataclasses`(3.7+)를 쓴다. 3.6 이하에서는
-    AI 기능만 빠지는 게 아니라 `import labelImg` 자체가 SyntaxError/ImportError로 실패한다.
+- **Python 3.8 이상**(`setup.py:16-19`). 선택 extra `[ai]`의 `onnxruntime>=1.15`는
+  Python 3.8 이상용 wheel을 제공한다. CI는 Python 3.8, 3.9, 3.12를 테스트한다.
 - `pyqt5`, `lxml`.
 - 핀 고정(`requirements/requirements-linux-python3.txt`): `pyqt5==5.14.1`, `lxml==4.9.1`.
   - (루트 README 본문은 `pyqt5==5.15.2`를 권장한다 — 핀은 재현용, 본문은 일반 권장값.)
-- **선택 extra `[ai]`**: `onnxruntime>=1.15`, `numpy`(`setup.py:26-28`, `EXTRA_DEP`). AI 자동 라벨링의
+- **선택 extra `[ai]`**: `onnxruntime>=1.15`, `numpy`(`setup.py:28-30`, `EXTRA_DEP`). AI 자동 라벨링의
   실제 ONNX 모델 백엔드(`libs/inference/yolo_onnx.py`)에만 필요하고 기본 설치(`REQUIRED_DEP`)에는
   들어가지 않는다 — 설치 안 해도 `pyqt5`+`lxml`만으로 앱은 완전히 동작한다. 다만 기본 설치는
   **백엔드가 전혀 설정되지 않은 상태**라 AI 메뉴는 처음부터 비활성화돼 있다(설치/설정 안내 툴팁만
@@ -161,6 +159,6 @@ pytest를 먼저 설치해야 한다(`pip install pytest`).
 
 ## F. 패키징/배포(PyPI)
 
-`setup.py`가 버전을 `libs/__init__.py`(현재 `1.8.6`)에서 동적으로 읽고, 콘솔 스크립트 진입점 `labelImg=labelImg.labelImg:main`을 등록한다. 배포는 `make pip_upload`(= `python3 setup.py upload`, `UploadCommand`가 sdist/bdist_wheel 빌드 후 twine upload + git tag — 로컬 태그만 생성하며, `git push --tags`는 `setup.py:79`에서 주석 처리돼 원격에 푸시되지 않는다).
+`setup.py`가 버전을 `libs/__init__.py`(현재 `1.8.6`)에서 동적으로 읽고, 콘솔 스크립트 진입점 `labelImg=labelImg.labelImg:main`을 등록한다. 배포는 `make pip_upload`(= `python3 setup.py upload`, `UploadCommand`가 sdist/bdist_wheel 빌드 후 twine upload + git tag — 로컬 태그만 생성하며, `git push --tags`는 `setup.py:96`에서 주석 처리돼 원격에 푸시되지 않는다).
 
 관련: [../explanation/architecture.md](../explanation/architecture.md)(리소스 파이프라인) · [reset-and-troubleshoot.md](reset-and-troubleshoot.md)
