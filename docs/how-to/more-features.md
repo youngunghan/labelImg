@@ -59,7 +59,7 @@ g/good·b/bad는 **기본값**일 뿐이다. **File > Edit Classify Categories**
 
 ## 밝기 조절 (LightWidget, `Ctrl+Shift++` / `-` / `=`)
 
-툴바의 **밝기 스핀박스(0~100%)** 와 `Ctrl+Shift++`(밝게)/`Ctrl+Shift+-`(어둡게)/`Ctrl+Shift+=`(리셋), `Ctrl+Shift+휠`로 어두운 이미지를 밝게 보며 검수할 수 있다. **비파괴적**이다 — 화면 오버레이(`canvas.overlay_color`)만 바꾸고 저장 픽셀은 건드리지 않는다(`LightWidget.color()` → `paint_canvas`, `labelImg.py:2100`). 기본값 50%는 "변화 없음". 밝기 스핀박스는 기본(초보) 모드 툴바에만 표시된다 — 고급 모드에서는 툴바에서 사라지므로 단축키나 View 메뉴로 조절한다(`labelImg.py:755-765, 1008-1028`).
+툴바의 **밝기 스핀박스(0~100%)** 와 `Ctrl+Shift++`(밝게)/`Ctrl+Shift+-`(어둡게)/`Ctrl+Shift+=`(리셋), `Ctrl+Shift+휠`로 어두운 이미지를 밝게 보며 검수할 수 있다. **비파괴적**이다 — 화면 오버레이(`canvas.overlay_color`)만 바꾸고 저장 픽셀은 건드리지 않는다(`LightWidget.color()` → `paint_canvas`, `labelImg.py:2101`). 기본값 50%는 "변화 없음". 밝기 스핀박스는 기본(초보) 모드 툴바에만 표시된다 — 고급 모드에서는 툴바에서 사라지므로 단축키나 View 메뉴로 조절한다(`labelImg.py:755-765, 1008-1028`).
 
 ## 박스 색 변경 (`Ctrl+L`)
 

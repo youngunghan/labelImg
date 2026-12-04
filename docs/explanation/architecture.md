@@ -81,16 +81,16 @@ Canvas는 윈도우에 **7개 시그널**로 보고한다(`libs/canvas.py:24-31`
 
 `Shape`(`libs/shape.py:23`)는 어노테이션 하나를 표현한다: `points`(꼭짓점, 사각형은 최대 4점 — `reach_max_points`가 `len>=4`로 제한, `libs/shape.py:85-88`), `label`, `difficult` 플래그, 닫힘 상태 `_closed`, 선택/하이라이트 상태, 색상. 자기 자신을 `paint(painter)`로 그리고(`libs/shape.py:105`), `contains_point`·`nearest_vertex`로 히트테스트, `move_by`·`move_vertex_by`로 이동, `copy()`로 복제한다.
 
-색상·`point_size`·`scale`·`label_font_size`는 **클래스 변수**라(`libs/shape.py:36-47`) 한 곳에서 바꾸면 모든 `Shape`에 적용된다. MainWindow는 이를 전역 설정처럼 갱신한다(`Shape.line_color`/`Shape.difficult` 등). 단, 인스턴스에 `line_color`를 대입하면 인스턴스 속성이 클래스 색을 가린다 — `__init__` 인자는 그리기 중인 펜딩 라인 색에 쓰이고(`libs/canvas.py:47`), 라벨별 색(`generate_color_by_text`)은 `add_label`과 라벨 변경 시 도형 인스턴스에 직접 대입된다(`labelImg.py:1253-1255, 1324-1329`).
+색상·`point_size`·`scale`·`label_font_size`는 **클래스 변수**라(`libs/shape.py:36-47`) 한 곳에서 바꾸면 모든 `Shape`에 적용된다. MainWindow는 이를 전역 설정처럼 갱신한다(`Shape.line_color`/`Shape.difficult` 등). 단, 인스턴스에 `line_color`를 대입하면 인스턴스 속성이 클래스 색을 가린다 — `__init__` 인자는 그리기 중인 펜딩 라인 색에 쓰이고(`libs/canvas.py:47`), 라벨별 색(`generate_color_by_text`)은 `add_label`과 라벨 변경 시 도형 인스턴스에 직접 대입된다(`labelImg.py:1324-1329`).
 
-포크 확장(신규)으로 `Shape`는 `provisional`/`confidence`/`shape_type` 필드도 갖는다(`libs/shape.py:57`). `provisional=True`인 도형은 AI가 제안했을 뿐 사용자가 아직 받아들이지 않은 박스로, `paint()`가 점선 윤곽 + 반투명 채움으로 다르게 그린다(`libs/shape.py:132-135`, `:183-185`). 자세한 수명주기는 아래 **AI 어시스트 컨트롤러** 절과 [ml-assist-architecture.md](ml-assist-architecture.md) §provisional Shape 수명주기를 참고.
+포크 확장(신규)으로 `Shape`는 `provisional`/`confidence`/`shape_type` 필드도 갖는다(`libs/shape.py:57`). `provisional=True`인 도형은 AI가 제안했을 뿐 사용자가 아직 받아들이지 않은 박스로, `paint()`가 점선 윤곽 + 반투명 채움으로 다르게 그린다(`libs/shape.py:111-112`, `:162-164`). 자세한 수명주기는 아래 **AI 어시스트 컨트롤러** 절과 [ml-assist-architecture.md](ml-assist-architecture.md) §provisional Shape 수명주기를 참고.
 
 ## 저장/로드 — LabelFile 파사드와 Reader/Writer
 
 `MainWindow.save_labels`(`labelImg.py:1582`)가 입출력 디스패처다. 각 `Shape`를 `format_shape`로 `dict(label, line_color, fill_color, points, difficult)`로 직렬화한 뒤, 현재 포맷에 따라 `LabelFile`(`libs/labelFile.py:30`)의 메서드를 호출한다:
 
 - `LabelFileFormat.PASCAL_VOC` → `save_pascal_voc_format` → `PascalVocWriter`
-- `LabelFileFormat.YOLO` → `save_yolo_format(..., label_hist, **context)` → `YOLOWriter` (루트·인접 사전과 고아 후보 경로를 전달, `labelImg.py:943-973, 1491-1493`)
+- `LabelFileFormat.YOLO` → `save_yolo_format(..., label_hist, **context)` → `YOLOWriter` (루트·인접 사전과 고아 후보 경로를 전달, `labelImg.py:943-973, 1622-1631`)
 - `LabelFileFormat.CREATE_ML` → `save_create_ml_format(..., label_hist)` → `CreateMLWriter`
 - `LabelFileFormat.COCO` → `save_coco_format(..., label_hist)` → `COCOWriter`(이미지별 파일이 아니라 **데이터셋 json 병합**. `annotation_save_target`이 `coco_dataset_target()`을 사용하고 `save_labels`가 데이터셋 JSON을 저장한다(`labelImg.py:1354-1356, 1582-1658`). writer는 기존 이미지 행을 유지·패치하고 새 ordinary box만 추가한다. 자세한 내용은 [annotation-formats.md](annotation-formats.md) §COCO)
 
