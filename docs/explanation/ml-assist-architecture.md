@@ -221,7 +221,7 @@ shapes = [format_shape(shape) for shape in self.canvas.shapes if not shape.provi
 - **지연 import.** AI 관련 import는 모듈 최상단이 아니라 함수 안에 둔다(`registry`의 백엔드 팩토리 `_build_stub`, `to_model_image`의 numpy `libs/inference/service.py:131-134`). `build_backend()`는 의존성이 없으면 예외가 아니라 **`None`을 돌려주고**(`libs/inference/registry.py`) 컨트롤러가 "`pip install -e ".[ai]"`" 힌트와 함께 AI 액션을 꺼 둔다(`NO_BACKEND_CONFIGURED_HINT`/`BACKEND_UNAVAILABLE_HINT` `libs/assist/controller.py:90-97`, `refresh_actions` `libs/assist/controller.py:608-688`) — AI 없이 실행해도 앱은 정상 동작한다.
 - **`StubBackend`가 테스트를 구동한다.** 모델 파일도, `onnxruntime`도 없이 어시스트 로직(수락/거부, provisional 필터, stale 폐기)을 결정론적으로 검증한다 — `tests/test_inference_core.py`, `tests/test_assist.py`. 테스트는 30개에서 **316개**(테스트 파일 15개)로 늘었고 코어 매트릭스는 AI 의존성 없이 green이다.
 - **COCO 라운드트립 테스트**(`tests/test_coco_io.py`)는 `tests/test_io.py`의 기존 패턴을 따른다.
-- **현재 Python 하한은 `>=3.8`** 이다(`setup.py:16-19`). `[ai]`의 `onnxruntime>=1.15`는 Python 3.8 이상용 wheel을 제공하며, CI는 Python 3.8, 3.9, 3.12를 테스트한다.
+- **현재 Python 하한은 `>=3.8`** 이다(`setup.py:16-19`). `[ai]`의 `onnxruntime>=1.15` 릴리스 중 Python 3.8용 wheel이 있어 pip는 3.8에서 호환되는 이전 버전을 고른다. CI는 Python 3.8, 3.9, 3.12에서 기본 의존성을 설치하고 테스트 스위트를 실행하며, `[ai]`는 3.12에서만 검증한다.
 - **선택적 `[ai]` extra**(`onnxruntime`·`numpy`, `setup.py:28-30`)와 CI의 선택적 `[ai]` 잡(`test-ai`, `.github/workflows/ci.yml:121-145`)은 **Phase 2에서 들어왔다.** 현재 기본 설치는 여전히 `pyqt5`+`lxml`뿐이다.
 
 ## 확장성 증명 — 심이 진짜인지

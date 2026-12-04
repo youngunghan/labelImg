@@ -135,8 +135,9 @@ Linux/Ubuntu/Mac requires at least `Python
 4.8 <https://www.riverbankcomputing.com/software/pyqt/intro>`__. However, `Python
 3 or above <https://www.python.org/getit/>`__ and  `PyQt5 <https://pypi.org/project/PyQt5/>`__ are strongly recommended.
 
-This fork requires **Python 3.8+**. The ``[ai]`` extra's ``onnxruntime>=1.15``
-has wheels for Python 3.8 and later, and CI tests Python 3.8, 3.9, and 3.12.
+The **Python 3.8+** floor comes from ``[ai]``'s ``onnxruntime>=1.15`` (pip selects
+an older compatible wheel on 3.8). CI tests with base dependencies on 3.8, 3.9, and
+3.12, and with ``[ai]`` only on 3.12.
 The AI-assisted auto-labeling *model backend* itself is an additional, optional
 extra on top of the ``pyqt5``/``lxml`` base install below:
 

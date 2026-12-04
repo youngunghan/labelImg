@@ -13,9 +13,9 @@ sys.path.insert(0, here)
 from libs.build_resources import compile_qt_resources
 
 NAME = 'labelImg'
-# The [ai] extra's onnxruntime>=1.15 has wheels for Python 3.8 and later.
-# CI tests Python 3.8, 3.9, and 3.12.
-# Keep the minimum in step with the classifiers below.
+# The [ai] extra sets the Python 3.8 floor because onnxruntime>=1.15 includes
+# 3.8 wheels. On Python 3.8, pip picks an older compatible release.
+# CI pip-installs base dependencies and runs the suite on 3.8, 3.9, and 3.12 ([ai] on 3.12 only).
 REQUIRES_PYTHON = '>=3.8'
 REQUIRED_DEP = ['pyqt5', 'lxml']
 # `pip install -e ".[ai]"`: what the ONNX model backends (libs/inference/yolo_onnx.py)
@@ -137,7 +137,7 @@ setup(
         'License :: OSI Approved :: MIT License',
         'Natural Language :: English',
         'Programming Language :: Python :: 3',
-        # 3.3-3.6 dropped: see REQUIRES_PYTHON above.
+        # 3.7 and older dropped: see REQUIRES_PYTHON above.
         'Programming Language :: Python :: 3.8',
         'Programming Language :: Python :: 3.9',
         'Programming Language :: Python :: 3.10',

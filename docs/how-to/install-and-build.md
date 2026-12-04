@@ -6,8 +6,9 @@
 
 ## 의존성
 
-- **Python 3.8 이상**(`setup.py:16-19`). 선택 extra `[ai]`의 `onnxruntime>=1.15`는
-  Python 3.8 이상용 wheel을 제공한다. CI는 Python 3.8, 3.9, 3.12를 테스트한다.
+- **Python 3.8 이상**(`setup.py:16-19`). 선택 extra `[ai]`의 `onnxruntime>=1.15` 릴리스 중 Python 3.8용
+  wheel이 있어 pip는 3.8에서 호환되는 이전 버전을 고른다. CI는 Python 3.8, 3.9, 3.12에서 기본 의존성을
+  설치하고 테스트 스위트를 실행하며, `[ai]`는 3.12에서만 검증한다.
 - `pyqt5`, `lxml`.
 - 핀 고정(`requirements/requirements-linux-python3.txt`): `pyqt5==5.14.1`, `lxml==4.9.1`.
   - (루트 README 본문은 `pyqt5==5.15.2`를 권장한다 — 핀은 재현용, 본문은 일반 권장값.)
