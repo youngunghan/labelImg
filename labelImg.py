@@ -1929,22 +1929,22 @@ class MainWindow(QMainWindow, WindowMixin):
 
         notices = self._lookup_notices(lookup)
         reported_error = False
-        if self._lookup_conflict(lookup):
+        conflict = self._lookup_conflict(lookup)
+        if conflict:
             bad_paths = tuple(item.path for item in candidates if item.read is None)
             self._annotation_choices = candidates + masked
             for item in self._annotation_choices:
                 self._refuse_annotation(item.path, bad_paths)
+        if selected is not None:
             if selected.read is None:
-                self._clear_annotation_canvas(selected)
-            else:
-                self._load_annotation(selected.path, selected.format, file_path, candidate=selected, owned=True)
-        elif selected is not None:
-            if selected.read is None:
-                self._refuse_annotation(selected.path)
+                if not conflict:
+                    self._refuse_annotation(selected.path)
                 if not (reload and selected.location == 'default COCO'):
                     self._clear_annotation_canvas(selected)
-                self._report_annotation_error(selected.path, selected.error)
-                reported_error = True
+                # Only candidates in the active tier count toward dialog suppression.
+                if len(candidates) <= 1:
+                    self._report_annotation_error(selected.path, selected.error)
+                    reported_error = True
             else:
                 self._load_annotation(selected.path, selected.format, file_path, candidate=selected, owned=True)
         if notices:
@@ -3062,15 +3062,15 @@ class MainWindow(QMainWindow, WindowMixin):
         current_index = self.m_img_list.index(self.file_path)
         if current_index - 1 >= 0:
             prev_file_path = self.m_img_list[current_index - 1]
-            lookup = self._annotation_source(prev_file_path)
+            lookup = self._annotation_source(prev_file_path, image=self.image)
             candidate = lookup.selected
             notices = self._lookup_notices(lookup)
             if candidate is not None:
                 if candidate.read is None:
-                    if self._lookup_conflict(lookup):
-                        self.status(' '.join(notices))
-                    else:
+                    if len(lookup.candidates) <= 1:
                         self._report_annotation_error(candidate.path, candidate.error)
+                    if notices:
+                        self.status(' '.join(notices))
                     return False
                 self._load_annotation(candidate.path, candidate.format, prev_file_path,
                                       candidate=candidate, previous=True)

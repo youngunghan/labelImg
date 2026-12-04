@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 
 import pytest
+from PyQt5.QtGui import QImage
 from PyQt5.QtWidgets import QDialog, QFileDialog, QLabel, QListWidget, QMessageBox
 
 import labelImg as labelimg
@@ -363,29 +364,49 @@ def test_conflict_chooser_preserves_state_and_releases_only_repaired_choice(data
     assert window.save_file() is True
 
 
-def test_all_unreadable_tier_blocks_flat_and_coco_fallback(dataset, open_session, monkeypatch):
+@pytest.mark.parametrize('sibling_suffix', [None, '.json', '.txt'],
+                         ids=['sole-unreadable', 'all-unreadable', 'mixed'])
+def test_unreadable_tier_blocks_flat_and_coco_fallback(dataset, open_session, monkeypatch, sibling_suffix):
     root, output = dataset
     [frame] = _make_images(root, 'train/frame.png')
     xml = output / 'train/frame.xml'
     xml.parent.mkdir()
     xml.write_bytes(BROKEN)
-    json_path = xml.with_suffix('.json')
-    json_path.touch()
+    sibling = xml.with_suffix(sibling_suffix) if sibling_suffix else None
+    if sibling_suffix == '.json':
+        sibling.touch()
+    elif sibling_suffix == '.txt':
+        _legacy_file(sibling, frame, label='primary')
     flat = output / 'frame.xml'
     _voc_file(flat, frame, 'flat', str(frame))
     coco = output / 'annotations.json'
     _coco(coco, [(1, dataset_relative_name(frame, coco))], boxes=True)
     session = open_session(root, output)
     window = session.window
-    assert not _canvas_labels(window) and not session.errors
-    assert window._annotation_provenance is None and window.coco_dataset_path is None
-    assert window._unreadable_annotations == {_key(xml), _key(json_path), _key(flat)}
-    assert 'No annotation loaded:' in window.statusBar().currentMessage()
+    expected_refusals = {_key(xml), _key(flat)}
+    if sibling is not None:
+        expected_refusals.add(_key(sibling))
+        assert not session.errors
+    else:
+        [(title, message)] = session.errors
+        assert title == 'Error opening annotation' and str(xml) in message
+    status = window.statusBar().currentMessage()
+    assert f'{flat} (legacy, masked by primary)' in status
+    assert window.coco_dataset_path is None
+    assert window._unreadable_annotations == expected_refusals
+    if sibling_suffix == '.txt':
+        assert _canvas_labels(window) == ['primary']
+        assert 'Annotation conflict:' in status
+    else:
+        assert not _canvas_labels(window) and window._annotation_provenance is None
+        assert 'No annotation loaded:' in status
     _no_prompt(window, monkeypatch)
+    window.set_format(FORMAT_PASCALVOC)
     _edit(session, [], 'pending')
     _save_picker(monkeypatch, window, flat)
     original = flat.read_bytes()
     assert window.save_file_as() is False and window.dirty and flat.read_bytes() == original
+    assert session.errors[-1][0] == 'Error saving label data' and str(flat) in session.errors[-1][1]
 
 
 def test_chooser_repaired_competing_yolo_still_requires_review(dataset, open_session, monkeypatch):
@@ -824,6 +845,32 @@ def test_failed_unrelated_open_keeps_edits_and_source(dataset, open_session, mon
     assert str(bad) in session.errors[-1][1] and bad.read_bytes() == BROKEN
     _no_prompt(window, monkeypatch)
     assert window.save_file() is True and b'<name>pending</name>' in owned.read_bytes()
+
+
+@pytest.mark.parametrize('previous_decodable', [True, False], ids=['decodable', 'undecodable'])
+def test_copy_previous_yolo_uses_current_dimensions(dataset, open_session, monkeypatch, previous_decodable):
+    root, output = dataset
+    previous, current = _make_images(root, 'a.png', 'b.png')
+    image = QImage(64, 64, QImage.Format_RGB32)
+    image.fill(0xffffffff)
+    assert image.save(str(current))
+    (output / 'a.txt').write_text('0 0.5 0.5 0.5 0.5\n', encoding='utf-8')
+    (output / 'classes.txt').write_text('box\n', encoding='utf-8')
+    session = open_session(root, output)
+    window = session.window
+    _select(window, current)
+    if not previous_decodable:
+        previous.write_bytes(b'not an image')
+    _no_prompt(window, monkeypatch)
+
+    copied = window.copy_previous_bounding_boxes()
+
+    assert not session.errors
+    assert copied is True
+    assert _canvas_labels(window) == ['box']
+    assert [(point.x(), point.y()) for point in window.canvas.shapes[0].points] == [
+        (16, 16), (48, 16), (48, 48), (16, 48),
+    ]
 
 
 @pytest.mark.parametrize('failure', [False, True], ids=['readable', 'all-unreadable'])
