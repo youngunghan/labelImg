@@ -5,6 +5,16 @@ name: Release
 on:
   push:
     tags: ['v*']
+    branches: [master]
+    paths:
+      - 'labelImg.spec'
+      - '.github/workflows/release.yml'
+      - 'setup.py'
+      - 'pyproject.toml'
+      - 'MANIFEST.in'
+      - 'libs/self_test.py'
+      - 'resources.qrc'
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -30,6 +40,26 @@ jobs:
         run: pyrcc5 -o libs/resources.py resources.qrc
       - name: Build exe (labelImg.spec bundles data/)
         run: pyinstaller labelImg.spec
+      - name: Smoke-test the built exe
+        shell: pwsh
+        run: |
+          $env:QT_QPA_PLATFORM = 'offscreen'
+          $env:LABELIMG_SELF_TEST = Join-Path $env:RUNNER_TEMP 'selftest.json'
+          $env:LABELIMG_SELF_TEST_REQUIRE_AI = '1'
+          $process = Start-Process -FilePath 'dist/labelImg.exe' -PassThru
+          $null = $process.Handle # Open the process handle before it exits so ExitCode is populated.
+          if (-not $process.WaitForExit(180000)) {
+            Stop-Process -Id $process.Id -Force
+            throw 'Self-test timed out after 180 seconds'
+          }
+          if ($null -eq $process.ExitCode) { throw 'Self-test exit code is unavailable' }
+          if ($process.ExitCode -ne 0) { throw "Self-test exited with $($process.ExitCode)" }
+          if (-not (Test-Path $env:LABELIMG_SELF_TEST)) { throw 'Self-test report is missing' }
+          Get-Content $env:LABELIMG_SELF_TEST
+          $report = Get-Content $env:LABELIMG_SELF_TEST -Raw | ConvertFrom-Json
+          if ($report.frozen -ne $true -or $report.ai -ne 'ok') {
+            throw 'Self-test did not confirm frozen mode and ONNX runtime'
+          }
       - name: Verify artifact and write SHA256
         shell: pwsh
         run: |
@@ -38,6 +68,7 @@ jobs:
             Out-File -Encoding ascii dist/labelImg.exe.sha256
           Get-Content dist/labelImg.exe.sha256
       - name: Create GitHub Release with artifacts
+        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           files: |

@@ -28,6 +28,10 @@ labelImg
 labelImg [IMAGE_PATH] [PRE-DEFINED CLASS FILE] [SAVE_DIR]
 ```
 
+이 포크의 소스 트리에서 `pip install .`을 실행하면 빌드 중 Qt 리소스를 자동 컴파일한다.
+빌드 격리가 PyQt5 빌드 의존성을 설치하므로 네트워크 연결이 필요하다. 소스 실행과
+editable 설치(`pip install -e .`)는 기존처럼 `make qt5py3`가 필요하다.
+
 > ⚠️ 이 PyPI 패키지는 업스트림 `labelImg`이며 **이 포크의 기능(AI 자동 라벨링, COCO
 > 가져오기/내보내기 등)을 전혀 포함하지 않는다** — `[ai]` extra를 추가로 설치해도
 > 업스트림 패키지에는 애초에 이 포크의 AI 코드가 없으므로 아무 의미가 없다. AI 자동
@@ -76,7 +80,7 @@ pip install -e ".[ai]"
 labelImg[ai]`(A절)를 실행하면 이 저장소와 무관한 업스트림 패키지를 받게 되므로, extra는
 반드시 위처럼 로컬 체크아웃에서 설치해야 한다. 자세한 사용법은 [auto-label.md](auto-label.md).
 
-> `make qt5py3`이 하는 일은 한 줄이다(`Makefile:23-24`): `pyrcc5 -o libs/resources.py resources.qrc`. 이 `libs/resources.py`(약 654KB 자동생성)가 없으면 아이콘·문자열 로딩이 실패한다.
+> `make qt5py3`이 하는 일은 한 줄이다(`Makefile:23-24`): `pyrcc5 -o libs/resources.py resources.qrc`. 소스 실행·editable 설치는 이 파일이 필요하고, 일반 `pip install .`은 빌드 단계에서 이를 자동 생성한다.
 
 > 위치 인자 3개는 모두 선택적이다(`labelImg.py`의 `get_main_app`, 2585-2589행): ① `IMAGE_PATH` — 이미지 폴더 또는 단일 이미지 파일, ② `PRE-DEFINED CLASS FILE` — 클래스 목록 파일(기본 `data/predefined_classes.txt`), ③ `SAVE_DIR` — 어노테이션 저장 폴더. `IMAGE_PATH`가 폴더여도 `SAVE_DIR`는 유효하다 — 시작 시 `open_dir_dialog(silent=True)`가 명령줄 `save_dir`를 `default_save_dir`로 유지한다(`labelImg.py:1754-1755`). 단, 실행 후 메뉴의 Open Dir로 폴더를 열면 `default_save_dir`가 그 폴더로 재설정되므로, 저장 폴더를 따로 쓰려면 Open Dir **이후에** Change Save Dir를 실행해야 한다.
 
@@ -94,12 +98,15 @@ labelImg[ai]`(A절)를 실행하면 이 저장소와 무관한 업스트림 패�
 
 ```shell
 pip install pyinstaller
-pyinstaller --hidden-import=pyqt5 --hidden-import=lxml -F -n "labelImg" -c labelImg.py -p ./libs -p ./
+pyrcc5 -o libs/resources.py resources.qrc
+pyinstaller labelImg.spec
 ```
 
-`labelImg.spec`도 함께 제공된다. macOS는 `setup.py`의 `py2app` 경로로 `.app`을 만들 수 있다(`build-tools/build-for-macos.sh`).
+spec은 `data/`와 onnxruntime 런타임을 번들한다. 릴리스 workflow는 빌드한 exe를 최대 180초 실행해 self-test를 수행하고, frozen 모드와 AI 추론 성공을 확인한다. macOS는 `setup.py`의 `py2app` 경로로 `.app`을 만들 수 있다(`build-tools/build-for-macos.sh`).
 
-> 참고(이 포크의 커스텀 동작): frozen exe는 `predefined_classes.txt`를 exe 옆 경로에 만들어 영속화한다(`labelImg.py`의 `get_persistent_classes_file`, 2345-2364행). 파일이 없으면 번들 기본값을 복사하고, 그것도 없으면 `person` 한 줄로 생성한다. Edit Default Classes(Ctrl+Shift+E)로 저장한 클래스 목록은 이 파일에 남는다. 위 원시 명령은 `data/`를 번들하지 않으므로, 번들 기본값까지 포함하려면 `pyinstaller labelImg.spec`(`datas=[(os.path.join(SPECPATH, 'data'), 'data')]`, `labelImg.spec:9`) 사용을 권장. 또한 원시 명령은 `-c`(콘솔 창 표시)인 반면 spec은 `console=False`(`labelImg.spec:109`)라 GUI 전용 exe가 만들어진다.
+`LABELIMG_SELF_TEST` 환경 변수에 JSON 보고서 경로를 지정하면 Qt 리소스, 메인 창, 문자열, ONNX 추론을 검사한다. 종료 코드는 성공 0, 검사 실패 1, 보고서 쓰기 실패 2이며, `LABELIMG_SELF_TEST_REQUIRE_AI=1`이면 ONNX 검사가 필수다.
+
+> 참고(이 포크의 커스텀 동작): frozen exe는 `predefined_classes.txt`를 exe 옆 경로에 만들어 영속화한다(`labelImg.py`의 `get_persistent_classes_file`, 2345-2364행). 파일이 없으면 번들 기본값을 복사하고, 그것도 없으면 `person` 한 줄로 생성한다. Edit Default Classes(Ctrl+Shift+E)로 저장한 클래스 목록은 이 파일에 남는다. `labelImg.spec`은 기본 클래스 파일을 `data/`에서 번들하고 `console=False`로 GUI 전용 exe를 만든다.
 
 ### onnxruntime(ONNX 런타임) 번들
 

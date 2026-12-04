@@ -2603,6 +2603,10 @@ def get_main_app(argv=None):
 
 def main():
     """construct main app and run it"""
+    self_test_report = os.environ.get('LABELIMG_SELF_TEST')
+    if self_test_report:
+        from libs.self_test import run_self_test
+        return run_self_test(self_test_report, get_main_app)
     app, _win = get_main_app(sys.argv)
     return app.exec_()
 

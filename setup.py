@@ -4,10 +4,14 @@
 from setuptools import setup, find_packages, Command
 from sys import platform as _platform
 from shutil import rmtree
+from setuptools.command.build_py import build_py as _build_py
 import sys
 import os
 
 here = os.path.abspath(os.path.dirname(__file__))
+sys.path.insert(0, here)
+from libs.build_resources import compile_qt_resources
+
 NAME = 'labelImg'
 # 3.7+, not 3.0+: labelImg.py imports libs.inference / libs.assist at module top,
 # and those use `from __future__ import annotations` (3.7+) and dataclasses (3.7+).
@@ -96,6 +100,16 @@ class UploadCommand(Command):
         sys.exit()
 
 
+class BuildPyCommand(_build_py):
+    """Build Python modules and compile the Qt resource collection."""
+
+    def run(self):
+        super().run()
+        qrc = os.path.join(here, 'resources.qrc')
+        output = os.path.join(self.build_lib, 'libs', 'resources.py')
+        compile_qt_resources(qrc, output, here)
+
+
 setup(
     app=APP,
     name=NAME,
@@ -133,11 +147,12 @@ setup(
         'Programming Language :: Python :: 3.11',
         'Programming Language :: Python :: 3.12',
     ],
-    package_data={'data/predefined_classes.txt': ['data/predefined_classes.txt']},
+    package_data={'labelImg': ['data/predefined_classes.txt']},
     options={'py2app': OPTIONS},
     setup_requires=SET_REQUIRES,
     # $ setup.py publish support.
     cmdclass={
         'upload': UploadCommand,
+        'build_py': BuildPyCommand,
     }
 )

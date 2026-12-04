@@ -2,11 +2,12 @@ include CONTRIBUTING.rst
 include HISTORY.rst
 include LICENSE
 include README.rst
+include pyproject.toml
 
 include resources.qrc
 
 recursive-include data *
-recursive-include icons *
+recursive-include resources *
 recursive-include libs *
 
 recursive-exclude build-tools *
