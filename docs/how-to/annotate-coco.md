@@ -20,7 +20,7 @@ COCO는 이 포크가 지원하는 4번째 포맷이며, 나머지 셋(PascalVOC
 ## 데이터셋 json은 어디에 쓰이나
 
 - **기본 대상**: `<저장 폴더>/annotations.json` — `Change Save Dir`로 지정한 저장 폴더(없으면 이미지가 있는
-  폴더) 밑의 `annotations.json`(`COCO_DEFAULT_DATASET_NAME`, `libs/coco_io.py:19`)이다
+  폴더) 밑의 `annotations.json`(`COCO_DEFAULT_DATASET_NAME`, `libs/coco_io.py:21`)이다
   (`coco_dataset_target`, `labelImg.py:974-992`).
 - **File → Import COCO...** / **File → Export COCO...**(`labelImg.py:488-491`, 단축키 없음)로 다른 json을
   명시적으로 고를 수 있다. 한 번 고르면 그 파일이 이후 저장·자동저장의 대상으로 세션 내내 고정된다

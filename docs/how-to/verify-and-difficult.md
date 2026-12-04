@@ -31,10 +31,10 @@
 
 매번 라벨 입력창을 띄우지 않고 새 박스에 라벨을 자동 부여하는 길은 **두 가지**이며, 코드상 별개의 상태로 동작한다(`new_shape`, `labelImg.py:1696-1736`):
 
-- **Single Class Mode** (`View → Single Class Mode`, 단축키 `Ctrl+Shift+C`, `SETTING_SINGLE_CLASS`로 영속화): 켜면 새 박스가 **직전에 입력/사용한 라벨**(`self.lastLabel`)을 재사용한다(`labelImg.py:1578-1579`). 한 종류만 연속으로 찍을 때 편하다. — 콤보박스 값이 아니라 "마지막 라벨"이라는 점에 주의. (단축키는 업스트림의 `Ctrl+Shift+S`가 Save As와 충돌해 이 포크에서 `Ctrl+Shift+C`로 분리됨.)
-- **Use default label**(라벨 도크의 "use default label" 체크박스 + `DefaultLabelComboBox`): 체크하면 새 박스가 **콤보박스에서 고른 기본 라벨**(`self.default_label`)로 붙는다(`labelImg.py:1584`).
+- **Single Class Mode** (`View → Single Class Mode`, 단축키 `Ctrl+Shift+C`, `SETTING_SINGLE_CLASS`로 영속화): 켜면 새 박스가 **직전에 입력/사용한 라벨**(`self.lastLabel`)을 재사용한다(`labelImg.py:1721-1723`). 한 종류만 연속으로 찍을 때 편하다. — 콤보박스 값이 아니라 "마지막 라벨"이라는 점에 주의. (단축키는 업스트림의 `Ctrl+Shift+S`가 Save As와 충돌해 이 포크에서 `Ctrl+Shift+C`로 분리됨.)
+- **Use default label**(라벨 도크의 "use default label" 체크박스 + `DefaultLabelComboBox`): 체크하면 새 박스가 **콤보박스에서 고른 기본 라벨**(`self.default_label`)로 붙는다(`labelImg.py:1725`).
 
-둘 다 꺼져 있으면 박스를 완성할 때마다 `LabelDialog`가 뜬다. 둘 다 켜져 있으면 **use default label이 우선**한다 — `new_shape`가 체크박스를 먼저 검사하므로(`labelImg.py:1572`) Single Class Mode는 무시된다.
+둘 다 꺼져 있으면 박스를 완성할 때마다 `LabelDialog`가 뜬다. 둘 다 켜져 있으면 **use default label이 우선**한다 — `new_shape`가 체크박스를 먼저 검사하므로(`labelImg.py:1716-1730`) Single Class Mode는 무시된다.
 
 > YOLO 저장에는 이 default class(콤보박스 기본 라벨) 기능이 참조되지 않는다.
 

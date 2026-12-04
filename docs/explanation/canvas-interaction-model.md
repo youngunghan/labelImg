@@ -29,7 +29,7 @@ CREATE, EDIT = list(range(2))   # canvas.py:33
 
 ### 정사각형 그리기(draw_square)
 
-`Ctrl` 키를 누르고 있으면(MainWindow의 `keyPressEvent`/`keyReleaseEvent`가 `set_drawing_shape_to_square` 토글, `labelImg.py:839-846`) 그리기 중 `line[1]`이 시작점 기준 정사각형 좌표로 강제된다(`canvas.py:148-155`).
+`Ctrl` 키를 누르고 있으면(MainWindow의 `keyPressEvent`/`keyReleaseEvent`가 `set_drawing_shape_to_square` 토글, `labelImg.py:853-860`) 그리기 중 `line[1]`이 시작점 기준 정사각형 좌표로 강제된다(`canvas.py:148-155`).
 
 ## EDIT 모드 — 선택·이동·정점편집
 

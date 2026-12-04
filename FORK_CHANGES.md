@@ -42,8 +42,9 @@
   files as a whole instead of leaving partially loaded annotations. A file that
   failed to load for the current image cannot be used as a save target until the
   image is reloaded. Copy Previous and Import COCO leave the current image
-  unchanged if their source cannot be read. CreateML's `False` value is handled
-  correctly, stray non-COCO `annotations.json` files are ignored, and COCO keeps
+  unchanged if their source cannot be read. CreateML boxes now load with
+  `difficult=False` (previously they all loaded with `difficult=True`), stray
+  non-COCO `annotations.json` files are ignored, and COCO keeps
   platform-native line endings.
 - When several sidecars are available, the app loads the newest readable file by
   modification time. Exact ties are resolved VOC → YOLO → CreateML. An unreadable
@@ -79,7 +80,6 @@
   (measured at about 70% longer on a 59 MB dataset with 400,000 annotations).
 - After a COCO readback failure, the “reload the image” message does not name
   the image.
-- The v1.8.6-fork.7 known issue remains as written.
 
 ## At a glance
 
