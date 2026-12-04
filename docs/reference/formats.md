@@ -70,7 +70,7 @@ Windows에서는 더 깊게 미러링된 경로가 `MAX_PATH` 한도를 넘기 �
 - `difficult` = `str(bool(difficult) & 1)` → `'0'`/`'1'` (`pascal_voc_io.py:100-101`).
 - 좌표는 **절대 픽셀, 정규화 없음**.
 - Reader는 `<object>`의 `name`/`difficult`/`bndbox`와 루트 `verified` 속성만 결과에 반영한다. 단 `<filename>`도 파싱하므로(`pascal_voc_io.py:155`) 이 요소가 없으면 예외가 발생해 (아래 예외 삼킴 규칙에 따라) 파일 전체가 빈 결과가 된다 — `<filename>`은 사실상 필수다. `size`/`pose`/`truncated`/`source`는 읽지 않으므로 라운드트립 시 writer 쪽 현재 상태에서 재생성된다.
-- Reader는 파싱 예외를 모두 삼킨다(`try/except: pass`, `pascal_voc_io.py:135-138`) → 손상 파일은 조용히 빈 결과.
+- Reader는 루트가 `<annotation>`인지 확인하고 모든 객체의 이름과 박스 좌표를 검증한다. XML 문법이나 필수 객체 필드에 문제가 있으면 파일 전체를 거부한다. `<filename>`은 생략하거나 비워 둘 수 있다.
 
 ---
 
@@ -153,7 +153,7 @@ dog
 
 주의:
 - Reader는 현재 이미지와 **매칭되는 항목**의 `verified`를 읽는다(`create_ml_io.py:119-123`; 2026-07-08 수정 — 이전에는 첫 항목에서 읽어 다중 이미지 파일에서 오표시).
-- **Reader가 만드는 모든 shape의 difficult가 `True`로 하드코딩**돼 있다(5-튜플 마지막 원소, `create_ml_io.py:133`) — 다른 포맷과 다른 동작이니 주의.
+- CreateML은 difficult를 저장하지 않으며, 읽을 때 모든 박스의 difficult는 `False`다.
 - writer `__init__`은 `verified=False`지만(`create_ml_io.py:21`) 저장 경로 `LabelFile.save_create_ml_format`이 `writer.verified=self.verified`로 덮어쓴다(`labelFile.py:51`) → verified는 보존됨.
 - Reader는 `ValueError`만 잡아 출력하고(빈 결과) 그 외 예외는 전파한다(`create_ml_io.py:102-105`) — VOC reader의 전부-삼킴과 다름.
 - (2026-07-08 통일) 저장(`create_ml_io.py:71`)·병합 읽기(`create_ml_io.py:27`)·Reader 파싱(`create_ml_io.py:108`) 모두 utf-8로 고정 — 비ASCII 라벨이 안전하게 라운드트립된다.
@@ -194,12 +194,12 @@ dog
 - 다른 도구가 만든 데이터셋처럼 basename으로만 키가 잡힌 기존 항목은, 그 basename에 해당하는 후보가 **정확히 하나**일 때만 상대 경로로 마이그레이션해 채택한다(쓰기 쪽 `COCOWriter.sync_image`, `coco_io.py:174-214`; 읽기 쪽 동등한 폴백은 `COCOReader.parse_json`, `coco_io.py:292-317`). 후보가 둘 이상이면(바로 그 basename 충돌 상황) 채택하지 않는다.
 
 COCO가 담지 **않는** 것:
-- `difficult` — COCO 스키마에 필드가 없어 저장 시 버려지고, 읽으면 항상 `False`로 복원된다(`COCOWriter.add_bnd_box` 주석, `coco_io.py:131-138`; `COCOReader.add_shape`, `coco_io.py:330-336`).
+- `difficult` — COCO 스키마에 필드가 없어 저장 시 버려지고, 읽으면 항상 `False`로 복원된다(`COCOWriter.add_bnd_box` 주석, `coco_io.py:131-138`; `COCOReader.add_shape`, `coco_io.py:344-350`).
 - `verified` — writer/reader 모두 `verified=False`로 고정된다(`coco_io.py:129, 273`). `MainWindow.verify_image`는 COCO 포맷으로 저장할 때 "COCO는 verified/difficult를 저장하지 않는다"는 상태바 안내를 띄운다(`labelImg.py:1812-1818`).
 
 `.json` 콘텐츠 스니핑 (COCO vs CreateML):
 
-COCO와 CreateML은 둘 다 확장자가 `.json`이라 확장자만으로는 리더를 고를 수 없다. 그래서 모든 `.json` 로드 경로는 **먼저 파싱한 내용을 살펴** 리더를 정한다 — 최상위가 `images`/`annotations`/`categories` 키를 가진 dict면 COCO, 리스트면 CreateML(`is_coco_dict`, `coco_io.py:82-91`; 파일 단위 래퍼 `is_coco_json`, `coco_io.py:94-102`). 자동 로드 디스패치는 `MainWindow.load_json_by_filename`(`labelImg.py:2438-2448`)이 맡는다(주석: `CreateMLReader`는 디코드 오류만 잡으므로 이 스니핑 없이는 COCO 데이터셋을 조용히 "박스 0개"로 오독했을 것). `load_coco_json_by_filename`(`labelImg.py:2463-2488`)은 데이터셋에 이 이미지가 없으면(`found_image=False`) 포맷을 바꾸지 않고 조용히 물러난다 — 저장 디렉터리에 우연히 있는 COCO 데이터셋이 무관한 이미지들의 포맷까지 바꾸지 않게 하기 위함이다. **Import COCO...** 다이얼로그도 같은 스니핑으로 고른 파일을 검증한다(`import_coco_dialog`, `labelImg.py:2490-2517`).
+사이드카와 Open Annotation의 `.json` 파일은 내용으로 구분한다. 최상위 객체에 `images`·`annotations`·`categories` 중 한 키라도 있으면 COCO 리더를 사용하고, 그 외에는 CreateML 리스트를 기대한다. 유효한 COCO 데이터셋에 현재 이미지가 없으면 자동 로드는 기존 포맷을 유지한다. **Import COCO...**는 데이터셋을 읽고 검증한 후 저장 대상으로 채택한다.
 
 ---
 

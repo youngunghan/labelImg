@@ -1,10 +1,9 @@
 #!/usr/bin/env python
 # -*- coding: utf8 -*-
-import sys
 from xml.etree import ElementTree
 from xml.etree.ElementTree import Element, SubElement
 from lxml import etree
-import codecs
+from libs.atomic_io import atomic_write_bytes
 from libs.constants import DEFAULT_ENCODING
 from libs.ustr import ustr
 
@@ -110,18 +109,15 @@ class PascalVocWriter:
             y_max.text = str(each_object['ymax'])
 
     def save(self, target_file=None):
-        root = self.gen_xml()
-        self.append_objects(root)
-        out_file = None
         if target_file is None:
-            out_file = codecs.open(
-                self.filename + XML_EXT, 'w', encoding=ENCODE_METHOD)
-        else:
-            out_file = codecs.open(target_file, 'w', encoding=ENCODE_METHOD)
-
-        prettify_result = self.prettify(root)
-        out_file.write(prettify_result.decode('utf8'))
-        out_file.close()
+            target_file = self.filename + XML_EXT
+        try:
+            root = self.gen_xml()
+            self.append_objects(root)
+            data = self.prettify(root)
+        except (etree.LxmlError, TypeError, ValueError) as error:
+            raise ValueError('Could not serialize "%s": %s' % (target_file, error)) from error
+        atomic_write_bytes(target_file, data)
 
 
 class PascalVocReader:
@@ -132,40 +128,34 @@ class PascalVocReader:
         self.shapes = []
         self.file_path = file_path
         self.verified = False
-        try:
-            self.parse_xml()
-        except:
-            pass
+        self.parse_xml()
 
     def get_shapes(self):
         return self.shapes
 
-    def add_shape(self, label, bnd_box, difficult):
-        x_min = int(float(bnd_box.find('xmin').text))
-        y_min = int(float(bnd_box.find('ymin').text))
-        x_max = int(float(bnd_box.find('xmax').text))
-        y_max = int(float(bnd_box.find('ymax').text))
+    @staticmethod
+    def _parse_object(obj):
+        label = obj.findtext('name')
+        if not label or obj.find('bndbox') is None:
+            raise ValueError('each object needs a name and a bndbox')
+        x_min, y_min, x_max, y_max = (
+            int(float(obj.findtext('bndbox/' + field, '')))
+            for field in ('xmin', 'ymin', 'xmax', 'ymax')
+        )
+        difficult = obj.find('difficult')
+        difficult = bool(int(difficult.text)) if difficult is not None else False
         points = [(x_min, y_min), (x_max, y_min), (x_max, y_max), (x_min, y_max)]
-        self.shapes.append((label, points, None, None, difficult))
+        return label, points, None, None, difficult
 
     def parse_xml(self):
-        assert self.file_path.endswith(XML_EXT), "Unsupported file format"
-        parser = etree.XMLParser(encoding=ENCODE_METHOD)
-        xml_tree = ElementTree.parse(self.file_path, parser=parser).getroot()
-        filename = xml_tree.find('filename').text
         try:
-            verified = xml_tree.attrib['verified']
-            if verified == 'yes':
-                self.verified = True
-        except KeyError:
-            self.verified = False
-
-        for object_iter in xml_tree.findall('object'):
-            bnd_box = object_iter.find("bndbox")
-            label = object_iter.find('name').text
-            # Add chris
-            difficult = False
-            if object_iter.find('difficult') is not None:
-                difficult = bool(int(object_iter.find('difficult').text))
-            self.add_shape(label, bnd_box, difficult)
+            parser = etree.XMLParser(encoding=ENCODE_METHOD, resolve_entities=False, no_network=True)
+            root = etree.parse(self.file_path, parser=parser).getroot()
+            if root.tag != 'annotation':
+                raise ValueError('expected an <annotation> root')
+            shapes = [self._parse_object(obj) for obj in root.findall('object')]
+        except (etree.LxmlError, OSError, TypeError, ValueError, OverflowError) as error:
+            raise ValueError('Invalid VOC annotation "%s": %s' % (self.file_path, error)) from error
+        self.shapes = shapes
+        self.verified = root.get('verified') == 'yes'
         return True

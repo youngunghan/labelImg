@@ -39,11 +39,11 @@ PyQt5는 `pyrcc5`, 구버전 PyQt4는 `pyrcc4`다. 섞으면 안 된다. → [in
 
 ### difficult/verify가 사라진다
 
-포맷별 지원이 다르다. YOLO는 difficult를 저장하지 않고, CreateML은 읽을 때 difficult를 모두 True로 만든다. verify는 YOLO에 저장되지 않는다. → [verify-and-difficult.md](verify-and-difficult.md) · [../reference/formats.md](../reference/formats.md)
+YOLO와 CreateML은 difficult를 저장하지 않으며, 읽을 때 모든 박스의 difficult는 `False`다. verify는 YOLO에 저장되지 않는다. → [verify-and-difficult.md](verify-and-difficult.md) · [../reference/formats.md](../reference/formats.md)
 
-### 라벨 파일이 안 열리는데 에러도 없다
+### 라벨 파일을 읽지 못했다는 오류가 뜬다
 
-`PascalVocReader`는 모든 파싱 예외를, `CreateMLReader`는 JSON 디코드 실패(ValueError)를 삼키고 **빈 결과**를 돌려준다(조용한 실패). 단 CreateML JSON이 문법은 맞지만 구조가 다르면(필수 키 누락 등) 예외가 그대로 전파된다. 라벨 파일이 손상됐거나 포맷이 안 맞으면 박스가 그냥 안 뜬다. 파일을 직접 열어 구조를 확인하라. → [../reference/formats.md](../reference/formats.md)
+현재 이미지의 VOC·CreateML·COCO 파일을 읽지 못하면 파일 경로가 상태바와 오류 대화상자에 표시되고 화면에는 박스가 표시되지 않는다. 해당 경로가 저장 대상이면 저장을 거부한다. 파일을 고치거나 다른 곳으로 옮긴 뒤 이미지를 다시 열거나 편집 내용을 버릴 수 있다. 다른 경로로 저장할 수도 있다. → [../reference/formats.md](../reference/formats.md)
 
 라벨 파일이 멀쩡한데도 박스가 안 뜨면 `Change Save Dir`의 저장 루트와 이미지의 상대 경로를 확인하라. 기본 위치에 빈 파일이나 읽을 수 없는 파일이 있으면 예전 플랫 파일이 가려질 수 있다. 플랫 VOC의 절대 `<path>`가 달라진 경우에는 File → Open Annotation으로 직접 열 수 있다. 플랫 YOLO·CreateML·경로 없는 VOC는 스캔 목록에서 stem의 소유자가 유일해야 자동 로드된다. [위치 우선 탐색과 남겨 둔 플랫 파일](../reference/formats.md#저장-경로와-자동-탐색)
 

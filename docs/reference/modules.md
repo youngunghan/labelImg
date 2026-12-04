@@ -15,7 +15,7 @@
 | `inverted(color)` | `:2559` | RGB 반전 `QColor` |
 | `read(filename, default)` | `:2563` | `QImageReader`(autoTransform=EXIF 회전)로 `QImage` 읽기 |
 | `get_main_app(argv)` | `:2577` | `QApplication`(기존 인스턴스 재사용)+argparse(image_dir/class_file/save_dir)+`MainWindow` |
-| `main()` | `:2612` | `LABELIMG_SELF_TEST`가 있으면 `libs.self_test.run_self_test`에 보고서 경로·앱 팩토리·번들 클래스 파일 경로를 전달하고, 없으면 `get_main_app` → `exec_` |
+| `main()` | `:2588` | `LABELIMG_SELF_TEST`가 있으면 `libs.self_test.run_self_test`에 보고서 경로·앱 팩토리·번들 클래스 파일 경로를 전달하고, 없으면 `get_main_app` → `exec_` |
 
 `MainWindow` 주요 메서드:
 
@@ -39,10 +39,9 @@
 | `yolo_dataset_classes_context` / `may_continue` | `:834` / `:2273` | YOLO 사전 및 고아 후보 전달 · 미저장 확인에서 Yes의 경우 저장 성공 여부 반환 |
 | `classify_current_image` / `undo_classify` / `create_classify_actions` / `edit_classify_categories` / `rebuild_classify_actions` | `:1970` / `:2140` / `:2179` / `:2192` / `:2251` | (로컬 확장) 사용자 정의 카테고리(기본 g→good·b→bad, `SETTING_CLASSIFY_TARGETS`) 단축키로 현재 이미지+라벨(.xml/.txt/.json)을 형제 폴더 `<폴더>_<이름>`으로 이동 후 다음 이미지 표시, Ctrl+Z로 직전 분류 원복. File > Edit Classify Categories로 카테고리를 라이브 편집(메뉴/단축키 재구성, 재시작 불필요). 기본 사이드카 또는 선택된 절대 경로 일치 플랫 VOC를 함께 옮기고, 남은 플랫 파일은 상태바에 경로를 표시한다. 내부 헬퍼 `_cleanup_dest_dir` `:2002` / `_taken` `:2017` / `_rollback` `:2030` |
 | `get_persistent_classes_file` / `edit_default_classes` / `reload_predefined_classes` | `:2348` / `:2368` / `:2387` | (로컬 확장) `predefined_classes.txt` 영속 경로 결정(frozen exe면 exe 옆 파일, 없으면 번들 기본으로 부트스트랩) · Edit Default Classes 다이얼로그(Ctrl+Shift+E, 저장 후 리로드) · 클래스 목록 리로드(`label_hist`·`default_label`·`LabelDialog`·기본라벨 콤보 갱신) |
-| `load_pascal_xml_by_filename` / `load_yolo_txt_by_filename` | `:2402` / `:2415` | 각 Reader 인스턴스화 → `load_labels`. YOLO는 로드 실패(`YoloParseError` 등)를 에러 대화상자로 처리하고 불량 라인 수를 상태바에 표시(`:2426-2435`) |
-| `load_json_by_filename` / `load_create_ml_json_by_filename` / `load_coco_json_by_filename` | `:2438` / `:2450` / `:2463` | (포크, COCO) `load_json_by_filename`이 `is_coco_json`으로 콘텐츠를 먼저 스니핑해 COCO/CreateML 리더를 고른다(`:2439-2448`) → [formats.md](formats.md). `load_coco_json_by_filename`은 데이터셋에 이 이미지가 없으면(`found_image=False`) 포맷을 바꾸지 않고 `False`를 반환한다(`:2470-2488`) |
-| `import_coco_dialog` / `export_coco_dialog` | `:2490` / `:2519` | (포크, COCO) File > Import/Export COCO... 핸들러 — 데이터셋 json을 골라 현재 이미지를 불러오거나(Import) 병합 저장(Export)하고, 고른 경로를 이후 저장의 타깃으로 고정한다(`coco_dataset_path`) |
-| `closeEvent` | `:1607` | 대부분의 `SETTING_*` 키(창 크기/위치, 색상, 마지막 포맷 등) 기록 후 `Settings.save()`(`:1663`). 저장 실패나 취소로 닫기가 거부되어도 창 설정은 기록한다. `SETTING_MODEL_BACKEND`만 예외로 **조건부** 기록이다 — `self.assist.backend_name`이 실제로 설정된 값일 때만 쓰고, 아무것도 설정되지 않았으면 그 키를 아예 쓰지 않는다(레거시 키가 남아 있으면 지운다, `:1639-1662`) → [settings.md](settings.md) |
+| `_read_annotation` / `_load_annotation` | `:2403` / `:2431` | 리더를 선택하고 검증된 박스를 표시한다. 현재 이미지에서 로드에 실패한 파일의 경로는 저장 거부 집합에 들어간다. |
+| `import_coco_dialog` / `export_coco_dialog` | `:2458` / `:2490` | Import는 선택한 데이터셋을 검증한 후 포맷과 저장 대상을 갱신한다. Export는 현재 이미지를 지정한 파일에 병합한다. |
+| `closeEvent` | `:1607` | 대부분의 `SETTING_*` 키(창 크기/위치, 색상, 마지막 포맷 등) 기록 후 `Settings.save()`(`:1676`). 저장 실패나 취소로 닫기가 거부되어도 창 설정은 기록한다. `SETTING_MODEL_BACKEND`만 예외로 **조건부** 기록이다 — `self.assist.backend_name`이 실제로 설정된 값일 때만 쓰고, 아무것도 설정되지 않았으면 그 키를 아예 쓰지 않는다(레거시 키가 남아 있으면 지운다, `:1639-1662`) → [settings.md](settings.md) |
 
 주의: 소스가 수정되면 (특히 후반부) 라인 번호가 밀릴 수 있다 — 정확한 위치는 심볼명 검색으로 재확인한다.
 
@@ -65,7 +64,7 @@
 
 메서드: `add_point`(`:89`)·`pop_point`(`:93`)·`close`(`:81`)·`is_closed`(`:98`)·`set_open`(`:101`)·`reach_max_points`(`:84`, `len>=4`)·`paint`(`:104`)·`draw_vertex`(`:166`)·`nearest_vertex`(`:184`)·`contains_point`(`:193`)·`make_path`(`:196`)·`bounding_rect`(`:202`)·`move_by`(`:205`)·`move_vertex_by`(`:208`)·`highlight_vertex`/`highlight_clear`(`:211`)·`copy`(`:218`)·`__len__/__getitem__/__setitem__`(`:239`).
 
-## `libs/labelFile.py` (210줄)
+## `libs/labelFile.py` (216줄)
 
 | 심볼 | 위치 | 역할 |
 |---|---|---|
@@ -84,10 +83,10 @@
 
 | 파일 | 클래스 | 위치 |
 |---|---|---|
-| `libs/pascal_voc_io.py` (171줄) | `PascalVocWriter` / `PascalVocReader` | `:15` / `:127` |
+| `libs/pascal_voc_io.py` (161줄) | `PascalVocWriter` / `PascalVocReader` | `:15` / `:127` |
 | `libs/yolo_io.py` (341줄) | `YoloParseError` / `YoloSaveError` / `parse_yolo_classes` / `YOLOWriter` / `YoloReader` | `:18` / `:22` / `:26` / `:151` / `:256` |
-| `libs/create_ml_io.py` (136줄) | `CreateMLWriter` / `CreateMLReader` | `:13` / `:96` |
-| `libs/coco_io.py` (339줄, 포크) | `COCOParseError` / `COCOWriter` / `COCOReader` | `:20` / `:120` / `:259` |
+| `libs/create_ml_io.py` (160줄) | `CreateMLWriter` / `CreateMLReader` | `:13` / `:96` |
+| `libs/coco_io.py` (353줄, 포크) | `COCOParseError` / `COCOWriter` / `COCOReader` | `:20` / `:120` / `:259` |
 
 상세 포맷 → [formats.md](formats.md).
 

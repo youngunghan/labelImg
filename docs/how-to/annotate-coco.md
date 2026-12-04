@@ -76,26 +76,22 @@ COCO는 이 포크가 지원하는 4번째 포맷이며, 나머지 셋(PascalVOC
 
 ## `.json` 확장자 충돌 (COCO vs CreateML)
 
-CreateML도 `.json`을 쓰므로, 확장자만으로는 어느 리더를 써야 할지 알 수 없다. 그래서 `.json`을 여는 모든
-경로(폴더 스캔 시 자동 로드, Import 대화상자)가 **파일을 열어 내용을 스니핑**한 뒤 리더를 고른다
-(`load_json_by_filename`, `labelImg.py:2438-2448`):
+사이드카나 Open Annotation에서 `.json`을 열면 파일 내용을 확인해 COCO와 CreateML 리더 중 하나를 선택한다. Import COCO는 선택한 파일을 COCO로 검증하고, 성공한 뒤 포맷과 저장 대상을 갱신한다.
 
 - 최상위가 `images`/`annotations`/`categories` 중 하나라도 가진 **dict**면 → COCO (`is_coco_dict`,
   `libs/coco_io.py:82-91`)
 - 최상위가 **list**면 → CreateML
 
 이미지를 열 때는 기본 위치, 소유권이 확인된 플랫 위치 순으로 사이드카를 확인한다. 각 위치에서는 XML → TXT → JSON 순서다.
-사이드카가 선택되지 않으면 COCO 데이터셋을 확인한다(`show_bounding_box_from_annotation_file`, `labelImg.py:1548-1567`).
+사이드카가 선택되지 않으면 COCO 데이터셋을 확인한다(`show_bounding_box_from_annotation_file`, `labelImg.py:1576-1583`).
 [저장 경로와 자동 탐색](../reference/formats.md#저장-경로와-자동-탐색)
-COCO 데이터셋 json은 **그 이미지에 대한 항목이 실제로 있을 때만** 채택된다 — 저장 폴더에 우연히 다른
-용도의 `annotations.json`이 있어도 앱이 멋대로 COCO로 전환되지는 않는다(`load_coco_json_by_filename`,
-`labelImg.py:2463-2488`).
+유효한 COCO 데이터셋에 현재 이미지 항목이 있으면 자동 로드 시 COCO로 전환한다. 섹션이 생략되면 빈 목록으로 처리한다. 목록이 아닌 섹션이나 형식이 잘못된 `bbox`는 로드와 병합 모두에서 오류로 처리한다.
 
 ## 한계 (정직하게 밝힘)
 
 - **`difficult`와 `verified`는 COCO 스키마에 저장 슬롯이 없다.** 두 플래그 모두 저장 시 버려지고, 다시
-  읽으면 항상 `difficult=False`(`COCOReader.add_shape`, `libs/coco_io.py:330-336`) /
-  `verified=False`(`COCOReader.__init__`, `libs/coco_io.py:273`)로 들어온다. `verify_image`(Space)로
+  읽으면 항상 `difficult=False`(`COCOReader.add_shape`, `libs/coco_io.py:344-350`) /
+  `verified=False`(`COCOReader.__init__`, `libs/coco_io.py:292`)로 들어온다. `verify_image`(Space)로
   검증해도 캔버스에는 반영되지만 저장 후 상태바에 "COCO stores no verified/difficult flag" 라는 안내가
   뜬다(`labelImg.py:1812-1818`) — 다음 로드에서 조용히 사라지는 대신 그 자리에서 알려준다.
 - **이미지 분류(Good/Bad, `g`/`b`)로 이미지를 옮기면 COCO 데이터셋의 항목은 그대로 남는다.** COCO는

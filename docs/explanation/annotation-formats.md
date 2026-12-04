@@ -23,7 +23,7 @@ labelImg는 같은 화면 작업 결과를 **네 가지 포맷**으로 저장할
 | 좌표 단위 | 절대 픽셀 | 0~1 정규화 | 절대 픽셀 | 절대 픽셀 |
 | 좌표 원점 | 모서리(xmin,ymin,xmax,ymax) | **중심**(cx,cy)+w,h | **중심**(x,y)+w,h | 모서리(x,y)+w,h — `bbox=[x,y,width,height]` |
 | 클래스 표현 | 이름 문자열 | 인덱스(↔`classes.txt`) | 이름 문자열 | 이름 문자열 ↔ `category_id`(`categories[]` 매핑) |
-| difficult | 보존(0/1) | **폐기** | 코드상 항상 True로 로드(주의) | **폐기**(스키마에 슬롯 없음, 항상 False로 로드) |
+| difficult | 보존(0/1) | **폐기** | **폐기**(항상 False로 로드) | **폐기**(스키마에 슬롯 없음, 항상 False로 로드) |
 | verified | `verified="yes"` 속성 | 없음 | `verified` 필드 | **폐기**(스키마에 슬롯 없음, 항상 False로 로드) |
 
 ### PASCAL VOC — 메타데이터가 풍부한 XML
@@ -64,26 +64,27 @@ COCO는 `images[]`·`annotations[]`·`categories[]`에 여러 이미지의 데�
 - `category_id ↔ name` 매핑은 병합에도 **안정적**이다 — `sync_categories`(`libs/coco_io.py:140-161`)는 파일에 이미 있는 이름은 기존 id를 재사용하고, 새 이름에만 다음 id를 새로 붙인다. 매 저장마다 카테고리를 다시 번호 매기면 이미 저장된 다른 이미지의 주석이 조용히 재라벨링되기 때문이다.
 - COCO 스키마에는 `difficult`/`verified` 슬롯이 없다 — 둘 다 저장 시 폐기되고(`add_bnd_box`가 difficult를 받아도 버림, `libs/coco_io.py:131-138`; writer에 verified 필드 자체가 없음) 읽을 때는 항상 `False`로 돌아온다(`libs/coco_io.py:271-273`, `:335-336`). `verify_image`가 COCO 포맷일 때 이 사실을 상태바로 알린다(`labelImg.py:1812-1818`).
 
-`.json` 확장자는 CreateML과 COCO가 공유한다. 로드 경로는 확장자만으로 리더를 고를 수 없으므로 **내용을 먼저 스니핑**한다: 모든 `.json` 디스패치가 `load_json_by_filename`(`labelImg.py:2438-2448`) 하나로 모이고, `is_coco_json`(`libs/coco_io.py:94-102`, 판정 로직은 `is_coco_dict` `:82-91`)이 최상위가 `images`/`annotations`/`categories` 키를 가진 **dict**인지 본다 — 맞으면 COCO, 아니면(최상위가 **list**) CreateML로 분기한다. 이 순서가 필수인 이유는 `CreateMLReader`가 **`ValueError`만** 잡기 때문이다(`libs/create_ml_io.py:102-105`): COCO dict를 그대로 물리면 `parse_json`의 `for image in output_list`(`libs/create_ml_io.py:119-120`)가 dict의 키(문자열)를 순회하다 `image["image"]`에서 `TypeError`를 내는데, 이는 잡히지 않고 앱까지 올라간다. 즉 스니핑 없이는 CreateML 리더가 COCO 파일을 **우아하게 거부하지 못한다.**
+CreateML과 COCO는 `.json` 확장자를 공유한다. 사이드카와 Open Annotation은 최상위 객체에 `images`·`annotations`·`categories` 중 한 키라도 있으면 COCO로 읽고, 그 외에는 CreateML 리스트를 기대한다.
 
-거꾸로 COCO 리더도 방어적이다: 데이터셋 json이 열려는 이미지를 **모르면** 포맷을 바꾸지 않고 `False`를 돌려준다(`load_coco_json_by_filename`, `labelImg.py:2463-2488`) — 저장 폴더에 우연히 놓인 남의 `annotations.json`이 앱을 COCO로 끌고 가지 못한다.
+유효한 COCO 데이터셋에 현재 이미지가 없으면 자동 로드는 기존 포맷을 유지한다. Import COCO는 데이터셋을 검증한 후 저장 대상으로 채택한다.
 
 ## 포맷 전환
 
-현재 포맷은 `MainWindow.label_file_format`(`LabelFileFormat` enum, `libs/labelFile.py:19-24` — `PASCAL_VOC`/`YOLO`/`CREATE_ML`/`COCO`)으로 추적된다. 툴바의 포맷 버튼(`change_format`, `labelImg.py:779`)을 누르면 **`PASCAL_VOC → YOLO → CREATE_ML → COCO → PASCAL_VOC` 순으로 4단계 순환**하고(`labelImg.py:779-789` — COCO는 세 번째가 아니라 네 번째로 추가됐다), `set_format`(`labelImg.py:754`)이 버튼의 텍스트/아이콘과 함께 클래스 변수 `LabelFile.suffix`(`.xml`/`.txt`/`.json`)를 바꾼다. COCO도 `.json`을 쓰므로 `LabelFile.suffix`만으로는 COCO와 CreateML을 구분할 수 없다 — `is_label_file`(`libs/labelFile.py:182-185`)이 확장자만 보는 것은 여전하고, 실제 구분은 위 `.json` 내용 스니핑이 담당한다. 마지막 사용 포맷은 `SETTING_LABEL_FILE_FORMAT` 키로 영속화된다.
+현재 포맷은 `MainWindow.label_file_format`(`LabelFileFormat` enum, `libs/labelFile.py:19-24` — `PASCAL_VOC`/`YOLO`/`CREATE_ML`/`COCO`)으로 추적된다. 툴바의 포맷 버튼(`change_format`, `labelImg.py:785`)을 누르면 **`PASCAL_VOC → YOLO → CREATE_ML → COCO → PASCAL_VOC` 순으로 4단계 순환**하고(`labelImg.py:779-789` — COCO는 세 번째가 아니라 네 번째로 추가됐다), `set_format`(`labelImg.py:760`)이 버튼의 텍스트/아이콘과 함께 클래스 변수 `LabelFile.suffix`(`.xml`/`.txt`/`.json`)를 바꾼다. COCO도 `.json`을 쓰므로 `LabelFile.suffix`만으로는 COCO와 CreateML을 구분할 수 없다 — `is_label_file`(`libs/labelFile.py:188-191`)이 확장자만 보는 것은 여전하고, 실제 구분은 위 `.json` 내용 스니핑이 담당한다. 마지막 사용 포맷은 `SETTING_LABEL_FILE_FORMAT` 키로 영속화된다.
 
 ## Reader/Writer 대칭과 공통 인터페이스
 
 네 Reader는 모두 **같은 5-튜플** `(label, points, line_color, fill_color, difficult)`을 반환한다(주석으로 명시, 예: `libs/pascal_voc_io.py:130-131`, COCO는 `libs/coco_io.py:262-263`). 색 두 자리는 `None`이라 색 결정은 상위(MainWindow/Shape 기본색·`generate_color_by_text`)에 위임된다. `points`는 `[(xmin,ymin),(xmax,ymin),(xmax,ymax),(xmin,ymax)]` 시계방향 4코너로 통일돼, MainWindow의 라벨 로드 경로가 포맷과 무관하게 동작한다.
 
-writer 인터페이스는 완전히 대칭이 아니다. `PascalVocWriter`·`YOLOWriter`·`COCOWriter`는 `add_bnd_box(x_min, y_min, x_max, y_max, name, difficult)`로 박스를 모은 뒤 `save()`로 직렬화한다(COCO는 `libs/coco_io.py:131-138`, `:216`). `YOLOWriter.save()`와 `COCOWriter.save()`는 둘 다 `class_list`를 추가로 받지만(`libs/yolo_io.py:184`, `libs/coco_io.py:216`) 쓰임이 다르다 — YOLO는 인덱스를 매기려고, COCO는 `category_id` 매핑을 만들려고(`sync_categories`, `libs/coco_io.py:140-161`) 받는다. 셋 다 `target_file`을 받지만 VOC/YOLO는 `None`이면 `self.filename` 기반 경로로 조용히 대체하는 데 반해(`libs/pascal_voc_io.py:116-118`, `libs/yolo_io.py:190-191`), COCO는 `target_file`이 없으면 **바로 예외**를 던진다(`COCOParseError`, `libs/coco_io.py:219-220`) — 데이터셋 레인에는 "이미지 stem으로 대체" 같은 폴백 경로 자체가 없기 때문이다. 반면 `CreateMLWriter`는 `add_bnd_box`가 없다 — 생성자에서 `shapes` 리스트를 통째로 받아(`libs/create_ml_io.py:14`) `write()`(`libs/create_ml_io.py:25`)로 직렬화하고, `class_list`는 받지 않는다(`LabelFile.save_create_ml_format`이 인자로 받지만 writer에 전달하지 않음, `libs/labelFile.py:41-53`).
+writer 인터페이스는 완전히 대칭이 아니다. `PascalVocWriter`·`YOLOWriter`·`COCOWriter`는 `add_bnd_box(x_min, y_min, x_max, y_max, name, difficult)`로 박스를 모은 뒤 `save()`로 직렬화한다(COCO는 `libs/coco_io.py:131-138`, `:216`). `YOLOWriter.save()`와 `COCOWriter.save()`는 둘 다 `class_list`를 추가로 받지만(`libs/yolo_io.py:184`, `libs/coco_io.py:216`) 쓰임이 다르다 — YOLO는 인덱스를 매기려고, COCO는 `category_id` 매핑을 만들려고(`sync_categories`, `libs/coco_io.py:140-161`) 받는다. 셋 다 `target_file`을 받지만 VOC/YOLO는 `None`이면 `self.filename` 기반 경로로 조용히 대체하는 데 반해(`libs/pascal_voc_io.py:116-118`, `libs/yolo_io.py:190-191`), COCO는 `target_file`이 없으면 **바로 예외**를 던진다(`COCOParseError`, `libs/coco_io.py:236-237`) — 데이터셋 레인에는 "이미지 stem으로 대체" 같은 폴백 경로 자체가 없기 때문이다. 반면 `CreateMLWriter`는 `add_bnd_box`가 없다 — 생성자에서 `shapes` 리스트를 통째로 받아(`libs/create_ml_io.py:14`) `write()`(`libs/create_ml_io.py:55`)로 직렬화하고, `class_list`는 받지 않는다(`LabelFile.save_create_ml_format`이 인자로 받지만 writer에 전달하지 않음, `libs/labelFile.py:41-53`).
 
 ## 설계상 함정 / 비대칭 (요약)
 
-- **difficult 비대칭**: VOC만 difficult를 온전히 라운드트립한다. YOLO·COCO는 폐기(둘 다 읽을 때 `False`), CreateML reader는 모든 박스를 `difficult=True`로 로드한다(`libs/create_ml_io.py:133` — 의도와 다를 수 있는 동작).
+- VOC는 difficult를 보존한다. YOLO·CreateML·COCO는 다시 읽을 때 모든 박스의 difficult가 `False`다.
 - **verified 비대칭**: VOC(XML 속성)·CreateML(JSON 필드)만 verified를 저장한다. YOLO는 애초에 슬롯이 없고, COCO는 슬롯이 없어 폐기된다(`verify_image`가 COCO일 때 상태바로 알림, `labelImg.py:1812-1818`).
 - **색상은 어떤 포맷에도 안 들어간다**: `format_shape`는 색을 직렬화하지만 어떤 writer도 색을 기록하지 않는다 — 색은 화면 표시용일 뿐 라벨 파일엔 없다.
-- **Reader 실패 처리는 포맷마다 다름**: `PascalVocReader`는 `try/except: pass`로 **모든** 예외를 삼켜 그 시점까지 파싱된 shapes만 돌려준다(`libs/pascal_voc_io.py:135-138`) — 파일 수준 파싱 오류면 빈 리스트, object 순회 도중 실패면 부분 결과다(append가 순회 중 즉시 일어나므로, `libs/pascal_voc_io.py:163-170`). `CreateMLReader`는 **`ValueError`만** 잡아 "JSON decoding failed"를 출력하고(빈 결과), 그 외 예외(KeyError/IOError 등)는 전파한다(`libs/create_ml_io.py:102-105`) — 이 좁은 catch가 위 `.json` 스니핑을 필수로 만든 이유다. `YoloReader`는 (포크 견고화 2026-07-07) 내용이 있는 TXT에 `classes.txt`가 없으면 `YoloParseError`를 던지고(`libs/yolo_io.py:275-286`) 호출부가 에러 대화상자로 처리하며(`load_yolo_txt_by_filename`, `labelImg.py:2415-2436`), 불량 라인(NaN/inf 좌표 포함)은 건너뛰고 `skipped_lines`로 집계해 상태바에 알린다(`libs/yolo_io.py:317-341`). `COCOReader`는 데이터셋 파싱 실패를 `COCOParseError`(`ValueError` 서브클래스, `libs/coco_io.py:20-27`)로 좁혀 잡아 출력만 하고(`libs/coco_io.py:277-282`) 빈 결과로 남으며, 이 이미지가 데이터셋에 아예 없는 경우와 있지만 박스가 0개인 경우를 `found_image` 플래그로 구분한다(`libs/coco_io.py:276`, `:315-317`).
+- VOC와 CreateML은 파일 전체의 필수 필드를 검증하고, COCO는 데이터셋 섹션과 제공된 `bbox`를 검증한다. 파싱 실패 시 오류를 표시하고 그 파일의 박스는 로드하지 않는다. 현재 이미지에서 읽기에 실패한 경로는 이미지를 다시 열 때까지 저장할 수 없다. YOLO는 파일 수준 오류를 표시하고, 개별 불량 라인(NaN/inf 좌표 포함)은 건너뛰어 상태바에 개수를 표시한다.
+- VOC·CreateML·COCO 저장은 직렬화한 전체 내용을 대상 폴더의 임시 파일에 기록하고 동기화한 뒤 교체한다. 교체가 성공할 때까지 기존 파일의 바이트가 유지된다. CreateML과 COCO는 기존 파일을 검증한 뒤 병합한다.
 - **CreateML verified는 보존된다**: `CreateMLWriter.__init__`은 `verified=False`로 시작하지만(`libs/create_ml_io.py:21`), 실제 저장 경로인 `LabelFile.save_create_ml_format`이 `writer.verified = self.verified`로 덮어쓴다(`libs/labelFile.py:51`; VOC/YOLO/COCO도 동일한 패턴). 따라서 화면의 verified 상태가 그대로 기록된다(COCO만 애초에 필드가 없어 이 대입이 저장에 영향을 주지 못한다). 단 CreateML reader 쪽은 비대칭이다 — (2026-07-08 수정) `CreateMLReader.parse_json`은 verified를 현재 이미지와 매칭된 엔트리에서 읽는다(`libs/create_ml_io.py:121`) — 이전에는 리스트 첫 엔트리에서 읽어 다중 이미지 JSON에서 오표시됐다.
 
 

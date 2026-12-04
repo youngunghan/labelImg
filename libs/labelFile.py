@@ -49,8 +49,10 @@ class LabelFile(object):
         writer = CreateMLWriter(img_folder_name, img_file_name,
                                 image_shape, shapes, filename, local_img_path=image_path)
         writer.verified = self.verified
-        writer.write()
-        return
+        try:
+            writer.write()
+        except (OSError, TypeError, ValueError, OverflowError) as error:
+            raise LabelFileError(str(error)) from error
 
 
     def save_coco_format(self, filename, shapes, image_path, image_data, class_list,
@@ -79,8 +81,10 @@ class LabelFile(object):
             bnd_box = LabelFile.convert_points_to_bnd_box(points)
             writer.add_bnd_box(bnd_box[0], bnd_box[1], bnd_box[2], bnd_box[3], label, difficult)
 
-        writer.save(target_file=filename, class_list=class_list)
-        return
+        try:
+            writer.save(target_file=filename, class_list=class_list)
+        except (OSError, TypeError, ValueError, OverflowError) as error:
+            raise LabelFileError(str(error)) from error
 
     def save_pascal_voc_format(self, filename, shapes, image_path, image_data,
                                line_color=None, fill_color=None, database_src=None):
@@ -109,8 +113,10 @@ class LabelFile(object):
             bnd_box = LabelFile.convert_points_to_bnd_box(points)
             writer.add_bnd_box(bnd_box[0], bnd_box[1], bnd_box[2], bnd_box[3], label, difficult)
 
-        writer.save(target_file=filename)
-        return
+        try:
+            writer.save(target_file=filename)
+        except (OSError, ValueError) as error:
+            raise LabelFileError(str(error)) from error
 
     def save_yolo_format(self, filename, shapes, image_path, image_data, class_list,
                          line_color=None, fill_color=None, database_src=None, *,

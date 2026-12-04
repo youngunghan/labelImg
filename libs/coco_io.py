@@ -1,8 +1,10 @@
 #!/usr/bin/env python
 # -*- coding: utf8 -*-
 import json
+import math
 import os
 
+from libs.atomic_io import atomic_write_bytes
 from libs.constants import DEFAULT_ENCODING
 
 JSON_EXT = '.json'
@@ -97,23 +99,38 @@ def is_coco_json(json_path):
     try:
         with open(json_path, 'r', encoding=ENCODE_METHOD) as file:
             data = json.load(file)
-    except (ValueError, OSError, UnicodeError):
+    except (ValueError, OSError, RecursionError):
         return False
     return is_coco_dict(data)
 
 
 def load_coco_dataset(json_path):
-    """Read a COCO dataset json, normalising the three sections we touch."""
-    with open(json_path, 'r', encoding=ENCODE_METHOD) as file:
-        data = json.load(file)
+    """Read a COCO dataset and validate its sections before use."""
+    try:
+        with open(json_path, 'r', encoding=ENCODE_METHOD) as file:
+            data = json.load(file)
+    except (OSError, ValueError, RecursionError) as error:
+        raise COCOParseError('Invalid COCO dataset "%s": %s' % (json_path, error)) from error
 
     if not is_coco_dict(data):
         raise COCOParseError('"%s" is not a COCO dataset json (expected a dict '
                              'with images/annotations/categories).' % json_path)
 
     for key in ('images', 'annotations', 'categories'):
-        if not isinstance(data.get(key), list):
-            data[key] = []
+        section = data.setdefault(key, [])
+        if not isinstance(section, list) or not all(isinstance(row, dict) for row in section):
+            raise COCOParseError('Invalid COCO dataset "%s": %s must be a list of objects' % (json_path, key))
+    for annotation in data['annotations']:
+        if 'bbox' not in annotation:
+            continue
+        bbox = annotation['bbox']
+        try:
+            valid = isinstance(bbox, list) and len(bbox) == 4 and all(
+                type(value) in (int, float) and math.isfinite(value) for value in bbox)
+        except OverflowError:
+            valid = False
+        if not valid:
+            raise COCOParseError('Invalid COCO dataset "%s": bbox must be a list of four numbers' % json_path)
     return data
 
 
@@ -250,10 +267,12 @@ class COCOWriter:
             })
             next_id += 1
 
-        with open(target_file, 'w', encoding=ENCODE_METHOD) as file:
-            # ensure_ascii=False keeps non-ASCII class names readable in the
-            # file; it round-trips because the file is UTF-8 on both ends.
-            json.dump(dataset, file, ensure_ascii=False, indent=2)
+        # Keep non-ASCII class names readable in the UTF-8 dataset.
+        try:
+            data = json.dumps(dataset, ensure_ascii=False, indent=2).encode(ENCODE_METHOD)
+        except (TypeError, ValueError) as error:
+            raise ValueError('Could not serialize "%s": %s' % (target_file, error)) from error
+        atomic_write_bytes(target_file, data)
 
 
 class COCOReader:
@@ -274,12 +293,7 @@ class COCOReader:
         # A dataset covers many images and may not contain this one at all —
         # the caller needs to tell "no entry" from "entry with no boxes".
         self.found_image = False
-        try:
-            self.parse_json()
-        except COCOParseError as e:
-            print(e)
-        except ValueError:
-            print("JSON decoding failed")
+        self.parse_json()
 
     def parse_json(self):
         dataset = load_coco_dataset(self.json_path)

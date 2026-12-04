@@ -44,7 +44,7 @@ labelImg는 **단일 윈도우 데스크톱 앱**이다. 외부 서버·DB·네�
 
 ### 1. MainWindow — 컨트롤러(God-object)
 
-`MainWindow`(`labelImg.py:197`)는 `QMainWindow`와 `WindowMixin`을 다중 상속한다. `__init__`에서 **모든** 위젯·액션·메뉴·툴바·도크를 구성하고 `Canvas`·`ZoomWidget`·`LightWidget`·`LabelDialog`·`ColorDialog`·콤보박스들을 임베드한다. 포크 확장으로 `InferenceService`·`AssistController`도 여기서 **생성·소유**된다(`labelImg.py:566-568`) — 자세한 내용은 아래 **AI 어시스트 컨트롤러** 절 참고.
+`MainWindow`(`labelImg.py:202`)는 `QMainWindow`와 `WindowMixin`을 다중 상속한다. `__init__`에서 **모든** 위젯·액션·메뉴·툴바·도크를 구성하고 `Canvas`·`ZoomWidget`·`LightWidget`·`LabelDialog`·`ColorDialog`·콤보박스들을 임베드한다. 포크 확장으로 `InferenceService`·`AssistController`도 여기서 **생성·소유**된다(`labelImg.py:566-568`) — 자세한 내용은 아래 **AI 어시스트 컨트롤러** 절 참고.
 
 액션은 `partial(new_action, self)`로 생성하고(`labelImg.py:370`), 만들어진 액션들을 `self.actions = Struct(save=..., create=..., ...)`처럼 키워드 인자로 묶어 둔다(`labelImg.py:571`).
 
@@ -87,7 +87,7 @@ Canvas는 윈도우에 **7개 시그널**로 보고한다(`libs/canvas.py:24-31`
 
 ## 저장/로드 — LabelFile 파사드와 Reader/Writer
 
-`MainWindow.save_labels`(`labelImg.py:1229`)가 입출력 디스패처다. 각 `Shape`를 `format_shape`로 `dict(label, line_color, fill_color, points, difficult)`로 직렬화한 뒤, 현재 포맷에 따라 `LabelFile`(`libs/labelFile.py:30`)의 메서드를 호출한다:
+`MainWindow.save_labels`(`labelImg.py:1235`)가 입출력 디스패처다. 각 `Shape`를 `format_shape`로 `dict(label, line_color, fill_color, points, difficult)`로 직렬화한 뒤, 현재 포맷에 따라 `LabelFile`(`libs/labelFile.py:30`)의 메서드를 호출한다:
 
 - `LabelFileFormat.PASCAL_VOC` → `save_pascal_voc_format` → `PascalVocWriter`
 - `LabelFileFormat.YOLO` → `save_yolo_format(..., label_hist, **context)` → `YOLOWriter` (루트·인접 사전과 고아 후보 경로를 전달, `labelImg.py:834-863, 1254-1257`)
@@ -96,17 +96,17 @@ Canvas는 윈도우에 **7개 시그널**로 보고한다(`libs/canvas.py:24-31`
 
 직렬화 직전, 이 디스패치 자체가 **단일 저장 초크포인트**다: 캔버스의 모든 도형 중 `provisional`(AI가 제안했지만 아직 수락되지 않은 도형, 포크 확장·신규)인 것은 여기서 걸러진다 — `shapes = [format_shape(shape) for shape in self.canvas.shapes if not shape.provisional]`(`labelImg.py:1250`). `Ctrl+S`·Save As·Export COCO...·verify·자동저장 등 **모든** 저장 경로가 `_save_file` → `save_labels`로 수렴하므로, 이 한 줄이 포맷·경로에 상관없이 미확정 AI 추측이 디스크로 새는 것을 막는다. 자세한 수명주기는 아래 **AI 어시스트 컨트롤러** 절.
 
-`LabelFile`은 포맷별 writer를 아는 **얇은 파사드**다. PascalVOC/YOLO/**COCO** 경로에서는 각 writer로 위임하기 전에 `convert_points_to_bnd_box`로 다각형 points를 축 정렬 박스 `(x_min,y_min,x_max,y_max)`로 환원한다(정의 `libs/labelFile.py:188-210`, 호출 `:79`(COCO)·`:109`(VOC)·`:140`(YOLO) — 이때 x_min/y_min<1은 1로 클램프, `:204-208`). 단 CreateML 경로는 예외로, `LabelFile`이 shape dict를 그대로 넘기고 `CreateMLWriter.write()`가 내부에서 꼭짓점 순서를 가정해 중심좌표+폭·높이로 변환한다(`libs/create_ml_io.py:39-58`). 로드는 대칭으로 `PascalVocReader`/`YoloReader`/`CreateMLReader`/`COCOReader`가 라벨 파일을 읽어 `(label, points, None, None, difficult)` 5-튜플 리스트를 돌려주고, MainWindow가 이를 `Shape`로 복원해 Canvas에 싣는다(단 CreateMLReader는 포맷에 difficult 필드가 없어 마지막 요소를 항상 True로 채우고 — `libs/create_ml_io.py:133` — COCOReader는 반대로 항상 False로 채운다, `libs/coco_io.py:335-336`). 포맷별 정확한 구조는 [annotation-formats.md](annotation-formats.md) · [../reference/formats.md](../reference/formats.md).
+`LabelFile`은 포맷별 writer를 아는 **얇은 파사드**다. PascalVOC/YOLO/**COCO** 경로에서는 각 writer로 위임하기 전에 `convert_points_to_bnd_box`로 다각형 points를 축 정렬 박스 `(x_min,y_min,x_max,y_max)`로 환원한다(정의 `libs/labelFile.py:188-210`, 호출 `:79`(COCO)·`:109`(VOC)·`:140`(YOLO) — 이때 x_min/y_min<1은 1로 클램프, `:204-208`). 단 CreateML 경로는 예외로, `LabelFile`이 shape dict를 그대로 넘기고 `CreateMLWriter.write()`가 내부에서 꼭짓점 순서를 가정해 중심좌표+폭·높이로 변환한다(`libs/create_ml_io.py:39-58`). 로드는 대칭으로 `PascalVocReader`/`YoloReader`/`CreateMLReader`/`COCOReader`가 라벨 파일을 읽어 `(label, points, None, None, difficult)` 5-튜플 리스트를 돌려주고, MainWindow가 이를 `Shape`로 복원해 Canvas에 싣는다(CreateML과 COCO는 difficult를 항상 False로 읽는다). 포맷별 정확한 구조는 [annotation-formats.md](annotation-formats.md) · [../reference/formats.md](../reference/formats.md).
 
 
-자동 로드는 `resolve_annotation_sidecar`(`labelImg.py:129-175`)가 위치와 소유권을 결정한 뒤 `show_bounding_box_from_annotation_file`(`labelImg.py:1548-1567`)에서 한 번 디스패치한다. Save는 저장에 성공한 경우에만 수정 상태를 해제하고, `may_continue`는 Yes의 저장 결과를 화면 전환에 전달한다(`labelImg.py:1937-1943, 2270-2276`).
+자동 로드는 `resolve_annotation_sidecar`(`labelImg.py:129-175`)가 위치와 소유권을 결정한 뒤 `show_bounding_box_from_annotation_file`(`labelImg.py:1576-1583`)에서 한 번 디스패치한다. Save는 저장에 성공한 경우에만 수정 상태를 해제하고, `may_continue`는 Yes의 저장 결과를 화면 전환에 전달한다(`labelImg.py:1937-1943, 2270-2276`).
 
 ## AI 어시스트 컨트롤러 — `InferenceService` / `AssistController` (신규)
 
 포크 확장으로 `MainWindow`는 두 개의 얇은 컨트롤러 객체를 **생성·소유·배선**한다(`labelImg.py:566-568`):
 
 - **`InferenceService`**(QObject, `libs/inference/service.py:186`) — 모델 백엔드를 들고 단일 워커 `QThreadPool`에서 추론을 돌리고 결과를 queued 시그널로 낸다.
-- **`AssistController`**(QObject, `libs/assist/controller.py:177`) — AI 액션(Auto-label Image = Ctrl+I, Accept All = Ctrl+Return, Reject All = Ctrl+Backspace, 신뢰도 슬라이더), provisional 도형 수명주기를 소유한다. 만들어진 액션은 새 **AI 메뉴**(`labelImg.py:600`, `:598`)와 이미지-의존 액션 집합 `onLoadActive`(`labelImg.py:590-593`)에 등록되고, `toggle_actions()`가 활성화 여부를 정리한 뒤 `AssistController.refresh_actions()`가 모델 유무에 따라 다시 손본다(`labelImg.py:941`).
+- **`AssistController`**(QObject, `libs/assist/controller.py:177`) — AI 액션(Auto-label Image = Ctrl+I, Accept All = Ctrl+Return, Reject All = Ctrl+Backspace, 신뢰도 슬라이더), provisional 도형 수명주기를 소유한다. 만들어진 액션은 새 **AI 메뉴**(`labelImg.py:600`, `:598`)와 이미지-의존 액션 집합 `onLoadActive`(`labelImg.py:596-599`)에 등록되고, `toggle_actions()`가 활성화 여부를 정리한 뒤 `AssistController.refresh_actions()`가 모델 유무에 따라 다시 손본다(`labelImg.py:941`).
 
 핵심은 **경계**다: 두 컨트롤러 안의 코드가 `MainWindow`로 새어 들어오지 않는다 — `MainWindow`가 만지는 것은 생성·소유·배선과 위 저장 초크포인트의 필터 한 줄뿐이다. `libs/inference/`의 코어(`types`/`backend`/`stub`/`registry`)는 PyQt5를 import하지 않으며, 모델 백엔드는 `ModelBackend` ABC(`libs/inference/backend.py:36`, `predict`/`segment`/`embed`)라는 하나의 심(seam) 뒤에 있다 — 결정론적인 `StubBackend`와 실제 ONNX YOLO 추론을 하는 `YoloOnnxBackend`(`libs/inference/yolo_onnx.py`)가 같은 인터페이스로 교체 가능하다.
 
@@ -126,4 +126,4 @@ Canvas는 윈도우에 **7개 시그널**로 보고한다(`libs/canvas.py:24-31`
 
 ## 진입점
 
-`main()`(`labelImg.py:2612`) → `get_main_app()`(`labelImg.py:2577`)가 `QApplication`을 만들고(이미 살아 있는 인스턴스가 있으면 재사용 — 테스트에서 여러 번 호출 가능) `argparse`로 `image_dir`/`class_file`/`save_dir`를 파싱한 뒤 `MainWindow`를 생성·`show()`한다. `LABELIMG_SELF_TEST`가 설정되면 일반 이벤트 루프 대신 `libs.self_test.run_self_test`에 보고서 경로, 앱 팩토리, 번들 클래스 파일 경로를 전달한다. 콘솔 스크립트 진입점은 `setup.py`의 `labelImg=labelImg.labelImg:main`. 단, `class_file` 인자는 그대로 사용되지 않고 `MainWindow.__init__`(`labelImg.py:200`) 안의 `labelImg.py:264`에서 `get_persistent_classes_file`을 거친다 — frozen exe에서는 exe 옆 영속 사본으로 대체되고, 소스 실행에서는 인자 경로가 영속 파일로 사용되며 부재 시 자동 생성된다.
+`main()`(`labelImg.py:2588`) → `get_main_app()`(`labelImg.py:2577`)가 `QApplication`을 만들고(이미 살아 있는 인스턴스가 있으면 재사용 — 테스트에서 여러 번 호출 가능) `argparse`로 `image_dir`/`class_file`/`save_dir`를 파싱한 뒤 `MainWindow`를 생성·`show()`한다. `LABELIMG_SELF_TEST`가 설정되면 일반 이벤트 루프 대신 `libs.self_test.run_self_test`에 보고서 경로, 앱 팩토리, 번들 클래스 파일 경로를 전달한다. 콘솔 스크립트 진입점은 `setup.py`의 `labelImg=labelImg.labelImg:main`. 단, `class_file` 인자는 그대로 사용되지 않고 `MainWindow.__init__`(`labelImg.py:205`) 안의 `labelImg.py:264`에서 `get_persistent_classes_file`을 거친다 — frozen exe에서는 exe 옆 영속 사본으로 대체되고, 소스 실행에서는 인자 경로가 영속 파일로 사용되며 부재 시 자동 생성된다.

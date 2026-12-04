@@ -16,7 +16,7 @@
 - `b` (Classify Bad) → `<연 폴더>_bad/` 으로 이동
 - `Ctrl+Z` (Undo Classify) → 가장 최근 이동을 원위치로 되돌림(`undo_classify`, `labelImg.py:2140`)
 
-분류 동작들은 File 메뉴(카테고리별 `Classify <이름> (<키> → _<이름>)` / Undo Classify / Edit Classify Categories, `labelImg.py:622-625`)에도 있으며, `g`/`b`는 이미지가 로드되기 전에는 비활성이다(`onLoadActive`, `labelImg.py:590-593`).
+분류 동작들은 File 메뉴(카테고리별 `Classify <이름> (<키> → _<이름>)` / Undo Classify / Edit Classify Categories, `labelImg.py:622-625`)에도 있으며, `g`/`b`는 이미지가 로드되기 전에는 비활성이다(`onLoadActive`, `labelImg.py:596-599`).
 
 동작 상세:
 - **`Open Dir`로 폴더를 먼저 열어야** 한다(아니면 상태바에 안내만 뜨고 아무 일도 안 함).
@@ -45,7 +45,7 @@ g/good·b/bad는 **기본값**일 뿐이다. **File > Edit Classify Categories**
 
 ## 이전 이미지의 박스 복사 (`Ctrl+V`)
 
-`Copy Previous Bounding Boxes`(`copy_previous_bounding_boxes`, `labelImg.py:2542`)는 **바로 이전 이미지의 어노테이션을 현재 이미지에 그대로 올리고 즉시 저장**한다. 연속 프레임/영상 캡처처럼 객체 위치가 거의 같은 이미지를 빠르게 라벨링할 때 유용하다. **File 메뉴**에 등록돼 있다(`labelImg.py:623`). **`Open Dir`로 연 이미지 목록 안에서만 동작**한다(목록의 이전 이미지를 참조하므로) — `Open File`로 단독으로 연 파일에서는 조용히 무시된다(현재 파일이 `m_img_list`에 없으면 그대로 반환하는 가드, `labelImg.py:2544-2545`).
+`Copy Previous Bounding Boxes`(`copy_previous_bounding_boxes`, `labelImg.py:2513`)는 **바로 이전 이미지의 어노테이션을 현재 이미지에 그대로 올리고 즉시 저장**한다. 이전 파일을 읽지 못하면 오류를 표시하고 현재 박스와 저장 대상을 유지한다. 연속 프레임/영상 캡처처럼 객체 위치가 거의 같은 이미지를 빠르게 라벨링할 때 유용하다. **File 메뉴**에 등록돼 있다(`labelImg.py:623`). **`Open Dir`로 연 이미지 목록 안에서만 동작**한다(목록의 이전 이미지를 참조하므로) — `Open File`로 단독으로 연 파일에서는 조용히 무시된다(현재 파일이 `m_img_list`에 없으면 그대로 반환하는 가드, `labelImg.py:2515-2516`).
 
 ## 사전 정의 클래스 앱에서 편집 (`Ctrl+Shift+E`)
 
@@ -55,11 +55,11 @@ g/good·b/bad는 **기본값**일 뿐이다. **File > Edit Classify Categories**
 
 ## 고급 모드 (`Ctrl+Shift+A`)
 
-`View → Advanced Mode`(`toggle_advanced_mode`, `labelImg.py:887`, 체크형)는 초보/고급 UI를 전환한다. 고급 모드는 **Create RectBox / Edit 모드를 분리된 액션으로 노출**하고 도크 패널을 더 자유롭게 다룰 수 있게 한다. [explanation/canvas-interaction-model.md](../explanation/canvas-interaction-model.md)에서 말하는 CREATE/EDIT 모드가 UI에 드러나는 통로다.
+`View → Advanced Mode`(`toggle_advanced_mode`, `labelImg.py:893`, 체크형)는 초보/고급 UI를 전환한다. 고급 모드는 **Create RectBox / Edit 모드를 분리된 액션으로 노출**하고 도크 패널을 더 자유롭게 다룰 수 있게 한다. [explanation/canvas-interaction-model.md](../explanation/canvas-interaction-model.md)에서 말하는 CREATE/EDIT 모드가 UI에 드러나는 통로다.
 
 ## 밝기 조절 (LightWidget, `Ctrl+Shift++` / `-` / `=`)
 
-툴바의 **밝기 스핀박스(0~100%)** 와 `Ctrl+Shift++`(밝게)/`Ctrl+Shift+-`(어둡게)/`Ctrl+Shift+=`(리셋), `Ctrl+Shift+휠`로 어두운 이미지를 밝게 보며 검수할 수 있다. **비파괴적**이다 — 화면 오버레이(`canvas.overlay_color`)만 바꾸고 저장 픽셀은 건드리지 않는다(`LightWidget.color()` → `paint_canvas`, `labelImg.py:1578`). 기본값 50%는 "변화 없음". 밝기 스핀박스는 기본(초보) 모드 툴바에만 표시된다 — 고급 모드에서는 툴바에서 사라지므로 단축키나 View 메뉴로 조절한다(`labelImg.py:647-655`).
+툴바의 **밝기 스핀박스(0~100%)** 와 `Ctrl+Shift++`(밝게)/`Ctrl+Shift+-`(어둡게)/`Ctrl+Shift+=`(리셋), `Ctrl+Shift+휠`로 어두운 이미지를 밝게 보며 검수할 수 있다. **비파괴적**이다 — 화면 오버레이(`canvas.overlay_color`)만 바꾸고 저장 픽셀은 건드리지 않는다(`LightWidget.color()` → `paint_canvas`, `labelImg.py:1591`). 기본값 50%는 "변화 없음". 밝기 스핀박스는 기본(초보) 모드 툴바에만 표시된다 — 고급 모드에서는 툴바에서 사라지므로 단축키나 View 메뉴로 조절한다(`labelImg.py:647-655`).
 
 ## 박스 색 변경 (`Ctrl+L`)
 

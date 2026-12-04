@@ -9,6 +9,7 @@ import sys
 import webbrowser as wb
 from collections import namedtuple
 from functools import partial
+from html import escape
 
 # Before any PyQt5 import (here and in libs/*): on Windows this binds the
 # process to a current msvcp140.dll so onnxruntime can load alongside Qt.
@@ -70,6 +71,10 @@ _AnnotationScan = namedtuple('_AnnotationScan', 'image_keys stem_index dictionar
 
 def _path_key(path):
     return os.path.normcase(os.path.abspath(ustr(path)))
+
+
+def _annotation_key(path):
+    return os.path.normcase(os.path.realpath(os.path.abspath(path)))
 
 
 def _path_is_within(path, root):
@@ -226,6 +231,7 @@ class MainWindow(QMainWindow, WindowMixin):
         # per-image sidecar. None means "use the default target next to the
         # annotations" (see coco_dataset_target); Import/Export COCO... override it.
         self.coco_dataset_path = None
+        self._unreadable_annotations = set()
 
         # For loading all image under a directory
         self.m_img_list = []
@@ -1226,7 +1232,17 @@ class MainWindow(QMainWindow, WindowMixin):
         suffix = SIDECAR_EXTENSIONS.get(self.label_file_format)
         return path + suffix if suffix and not path.lower().endswith(suffix) else path
 
-    def save_labels(self, annotation_file_path):
+    def save_labels(self, annotation_file_path, *, autosave=False):
+        annotation_file_path = self.annotation_save_target(annotation_file_path)
+        if annotation_file_path and _annotation_key(annotation_file_path) in self._unreadable_annotations:
+            message = ('Cannot overwrite "%s" because it failed to load. '
+                       'Fix the file or move it aside and reload the image, or discard your edits.'
+                       % annotation_file_path)
+            self.status(message)
+            if not autosave:
+                self.error_message('Error saving label data', escape(message, quote=False))
+            return False
+
         label_file = self.label_file
         if label_file is None:
             label_file = LabelFile()
@@ -1249,7 +1265,6 @@ class MainWindow(QMainWindow, WindowMixin):
         # (AssistController.accept_all clears `provisional`).
         shapes = [format_shape(shape) for shape in self.canvas.shapes if not shape.provisional]
         try:
-            annotation_file_path = self.annotation_save_target(annotation_file_path)
             colors = self.line_color.getRgb(), self.fill_color.getRgb()
             if self.label_file_format == LabelFileFormat.PASCAL_VOC:
                 label_file.save_pascal_voc_format(annotation_file_path, shapes, self.file_path, self.image_data,
@@ -1269,9 +1284,6 @@ class MainWindow(QMainWindow, WindowMixin):
                                             self.label_hist, *colors)
             else:
                 raise LabelFileError('Unsupported label file format: %s' % self.label_file_format)
-        # ValueError covers a corrupt/mis-encoded existing CreateML JSON that
-        # the writer merge-reads (incl. UnicodeDecodeError); EnvironmentError
-        # covers unwritable paths. Neither may crash the app mid-save.
         except (LabelFileError, EnvironmentError, ValueError) as e:
             self.error_message(u'Error saving label data', u'<b>%s</b>' % e)
             return False
@@ -1459,6 +1471,7 @@ class MainWindow(QMainWindow, WindowMixin):
 
     def load_file(self, file_path=None):
         """Load the specified file, or the last opened file if None."""
+        self._unreadable_annotations.clear()
         self.reset_state()
         self.canvas.setEnabled(False)
         if file_path is None:
@@ -1545,26 +1558,26 @@ class MainWindow(QMainWindow, WindowMixin):
         """
         return '[{} / {}]'.format(self.cur_img_idx + 1, self.img_count)
 
-    def show_bounding_box_from_annotation_file(self, file_path):
-        skipped = []
+    def _annotation_source(self, file_path, report_skip=None):
         sidecar = resolve_annotation_sidecar(file_path, self.m_img_list, self.dir_name, self.default_save_dir,
                                              stem_index=self._annotation_scan().stem_index,
-                                             report_skip=skipped.append)
+                                             report_skip=report_skip)
         if sidecar is not None:
             location, format_ = sidecar
             primary, legacy = annotation_stems(file_path, self.dir_name, self.default_save_dir)
             stem = primary if location == 'primary' else legacy
             path = stem + SIDECAR_EXTENSIONS[format_]
-            if format_ == LabelFileFormat.PASCAL_VOC:
-                self.load_pascal_xml_by_filename(path)
-            elif format_ == LabelFileFormat.YOLO:
-                self.load_yolo_txt_by_filename(path)
-            else:
-                self.load_json_by_filename(path, file_path)
-        else:
-            coco_path = self.coco_dataset_target(file_path)
-            if coco_path is not None and os.path.isfile(coco_path):
-                self.load_coco_json_by_filename(coco_path, file_path)
+            return path, format_
+        coco_path = self.coco_dataset_target(file_path)
+        if coco_path is not None and os.path.isfile(coco_path):
+            return coco_path, LabelFileFormat.COCO
+        return None, None
+
+    def show_bounding_box_from_annotation_file(self, file_path):
+        skipped = []
+        path, format_ = self._annotation_source(file_path, report_skip=skipped.append)
+        if path and not self._load_annotation(path, format_, file_path):
+            return True
         if skipped:
             self.status(' — '.join(skipped))
         return bool(skipped)
@@ -1709,27 +1722,15 @@ class MainWindow(QMainWindow, WindowMixin):
             self.statusBar().show()
             return
 
-        path = os.path.dirname(ustr(self.file_path))\
-            if self.file_path else '.'
-        if self.label_file_format == LabelFileFormat.PASCAL_VOC:
-            filters = "Open Annotation XML file (%s)" % ' '.join(['*.xml'])
-            filename = ustr(QFileDialog.getOpenFileName(self, '%s - Choose a xml file' % __appname__, path, filters))
-            if filename:
-                if isinstance(filename, (tuple, list)):
-                    filename = filename[0]
-            self.load_pascal_xml_by_filename(filename)
-
-        elif self.label_file_format in (LabelFileFormat.CREATE_ML, LabelFileFormat.COCO):
-
-            filters = "Open Annotation JSON file (%s)" % ' '.join(['*.json'])
-            filename = ustr(QFileDialog.getOpenFileName(self, '%s - Choose a json file' % __appname__, path, filters))
-            if filename:
-                if isinstance(filename, (tuple, list)):
-                    filename = filename[0]
-
-            # Both CreateML and COCO use .json — the chosen file decides which
-            # reader runs, not the currently selected format.
-            self.load_json_by_filename(filename, self.file_path)
+        format_ = self.label_file_format
+        suffix = SIDECAR_EXTENSIONS.get(format_, JSON_EXT)
+        filename, _ = QFileDialog.getOpenFileName(
+            self, '%s - Open Annotation' % __appname__, self.current_path(),
+            'Annotation (*%s)' % suffix)
+        if filename:
+            if suffix == JSON_EXT:
+                format_ = LabelFileFormat.CREATE_ML  # _load_annotation sniffs JSON content.
+            return self._load_annotation(ustr(filename), format_, self.file_path)
 
 
     def open_dir_dialog(self, _value=False, dir_path=None, silent=False):
@@ -1801,14 +1802,14 @@ class MainWindow(QMainWindow, WindowMixin):
     def verify_image(self, _value=False):
         if self.file_path is not None:
             if self.label_file is None and not self.save_file():
-                return
+                return False
 
             self.label_file.toggle_verify()
             self.canvas.verified = self.label_file.verified
             self.paint_canvas()
             self.set_dirty()
             if not self.save_file():
-                return
+                return False
             if self.label_file_format == LabelFileFormat.COCO:
                 # COCO has no schema slot for verified (nor for difficult), so the
                 # writer drops it and the reader reports False. Say so: a flag that
@@ -1816,13 +1817,14 @@ class MainWindow(QMainWindow, WindowMixin):
                 # knows is session-only.
                 self.status('Verified — note: COCO stores no verified/difficult '
                             'flag, so it is not written to the dataset json.')
+            return True
 
     def open_prev_image(self, _value=False):
         # Proceeding prev image without dialog if having any label
         if self.auto_saving.isChecked():
             if self.default_save_dir is not None:
-                if self.dirty and not self.save_file():
-                    return
+                if self.dirty and not self.save_file(autosave=True):
+                    return False
             else:
                 self.change_save_dir_dialog(reload_annotations=False)
                 return
@@ -1846,8 +1848,8 @@ class MainWindow(QMainWindow, WindowMixin):
         # Proceeding next image without dialog if having any label
         if self.auto_saving.isChecked():
             if self.default_save_dir is not None:
-                if self.dirty and not self.save_file():
-                    return
+                if self.dirty and not self.save_file(autosave=True):
+                    return False
             else:
                 self.change_save_dir_dialog(reload_annotations=False)
                 return
@@ -1887,14 +1889,14 @@ class MainWindow(QMainWindow, WindowMixin):
             self.img_count = 1
             self.load_file(filename)
 
-    def save_file(self, _value=False):
+    def save_file(self, _value=False, *, autosave=False):
         if not self.file_path:
             return True
         if self.label_file_format == LabelFileFormat.COCO:
-            return self._save_file(self.coco_dataset_target())
+            return self._save_file(self.coco_dataset_target(), autosave=autosave)
 
         if not self.default_save_dir and self.label_file is None:
-            return self._save_file(self.save_file_dialog(remove_ext=False))
+            return self._save_file(self.save_file_dialog(remove_ext=False), autosave=autosave)
 
         target = self.file_path
         try:
@@ -1904,7 +1906,7 @@ class MainWindow(QMainWindow, WindowMixin):
         except (OSError, ValueError) as error:
             self.error_message('Error saving label data', '<b>%s: %s</b>' % (target, error))
             return False
-        return self._save_file(target)
+        return self._save_file(target, autosave=autosave)
 
     def save_file_as(self, _value=False):
         assert not self.image.isNull(), "cannot save empty image"
@@ -1912,9 +1914,8 @@ class MainWindow(QMainWindow, WindowMixin):
         # exactly Export COCO... — the generic dialog would hand back a per-image
         # path that save_labels has to ignore.
         if self.label_file_format == LabelFileFormat.COCO:
-            self.export_coco_dialog()
-            return
-        self._save_file(self.save_file_dialog())
+            return self.export_coco_dialog()
+        return self._save_file(self.save_file_dialog())
 
     def save_file_dialog(self, remove_ext=True):
         caption = '%s - Choose File' % __appname__
@@ -1934,8 +1935,8 @@ class MainWindow(QMainWindow, WindowMixin):
                 return full_file_path
         return ''
 
-    def _save_file(self, annotation_file_path):
-        if not annotation_file_path or not self.save_labels(annotation_file_path):
+    def _save_file(self, annotation_file_path, *, autosave=False):
+        if not annotation_file_path or not self.save_labels(annotation_file_path, autosave=autosave):
             return False
         self.set_clean()
         self.statusBar().showMessage('Saved to  %s' % self.annotation_save_target(annotation_file_path))
@@ -2399,92 +2400,59 @@ class MainWindow(QMainWindow, WindowMixin):
         except Exception:
             pass
 
-    def load_pascal_xml_by_filename(self, xml_path):
-        if self.file_path is None:
-            return
-        if os.path.isfile(xml_path) is False:
-            return
+    def _read_annotation(self, path, format_, file_path):
+        if format_ == LabelFileFormat.PASCAL_VOC:
+            return PascalVocReader(path)
+        if format_ == LabelFileFormat.YOLO:
+            return YoloReader(path, self.image)
+        if format_ == LabelFileFormat.COCO:
+            return COCOReader(path, file_path)
+        return CreateMLReader(path, file_path)
 
-        self.set_format(FORMAT_PASCALVOC)
+    def _select_annotation_format(self, path, format_):
+        self.set_format({
+            LabelFileFormat.PASCAL_VOC: FORMAT_PASCALVOC,
+            LabelFileFormat.YOLO: FORMAT_YOLO,
+            LabelFileFormat.CREATE_ML: FORMAT_CREATEML,
+            LabelFileFormat.COCO: FORMAT_COCO,
+        }[format_])
+        if format_ == LabelFileFormat.COCO:
+            # Leave the default target dynamic so Change Save Dir can move it.
+            default_target = self.coco_dataset_target()
+            if default_target is None or not self.is_same_path(path, default_target):
+                self.coco_dataset_path = path
 
-        t_voc_parse_reader = PascalVocReader(xml_path)
-        shapes = t_voc_parse_reader.get_shapes()
-        self.load_labels(shapes)
-        self.canvas.verified = t_voc_parse_reader.verified
+    def _report_annotation_error(self, path, error):
+        self.status('Error reading %s' % path)
+        self.error_message('Error opening annotation',
+                           '<b>Could not load "%s"</b>.<br/>%s'
+                           % (escape(path, quote=False), escape(str(error), quote=False)))
 
-    def load_yolo_txt_by_filename(self, txt_path):
-        if self.file_path is None:
-            return
-        if os.path.isfile(txt_path) is False:
-            return
-
-        self.set_format(FORMAT_YOLO)
-        # A missing classes.txt or an unreadable file must not crash the app —
-        # show the image without labels and tell the user what went wrong.
+    def _load_annotation(self, path, format_, file_path, *, previous=False):
+        # CreateML sidecars and COCO datasets share the .json extension.
+        if format_ == LabelFileFormat.CREATE_ML and is_coco_json(path):
+            format_ = LabelFileFormat.COCO
         try:
-            t_yolo_parse_reader = YoloReader(txt_path, self.image)
-        except (YoloParseError, EnvironmentError, UnicodeError) as e:
-            self.error_message(u'Error opening YOLO annotation',
-                               u'<b>Could not load "%s"</b>.<br/>%s'
-                               % (os.path.basename(txt_path), e))
-            return
-        shapes = t_yolo_parse_reader.get_shapes()
-        self.load_labels(shapes)
-        if t_yolo_parse_reader.skipped_lines:
+            reader = self._read_annotation(path, format_, file_path)
+        except (YoloParseError, OSError, TypeError, ValueError, OverflowError) as error:
+            if not previous:
+                self._unreadable_annotations.add(_annotation_key(path))
+                self._select_annotation_format(path, format_)
+                self.load_labels([])
+                self.canvas.verified = False
+            self._report_annotation_error(path, error)
+            return False
+
+        if format_ == LabelFileFormat.COCO and not reader.found_image:
+            return True
+        self._select_annotation_format(path, format_)
+        self.load_labels(reader.get_shapes())
+        self.canvas.verified = reader.verified
+        if format_ == LabelFileFormat.YOLO and reader.skipped_lines:
             self.status('Skipped %d malformed line(s) in %s'
-                        % (t_yolo_parse_reader.skipped_lines, os.path.basename(txt_path)))
-        self.canvas.verified = t_yolo_parse_reader.verified
-
-    def load_json_by_filename(self, json_path, file_path):
-        # CreateML and COCO share the .json extension, so the extension cannot
-        # pick the reader — sniff the content first. CreateMLReader only guards
-        # against a decode error, and would quietly return zero shapes for a COCO
-        # dataset instead of rejecting it.
-        if not json_path or os.path.isfile(json_path) is False:
-            return
-        if is_coco_json(json_path):
-            self.load_coco_json_by_filename(json_path, file_path)
-        else:
-            self.load_create_ml_json_by_filename(json_path, file_path)
-
-    def load_create_ml_json_by_filename(self, json_path, file_path):
-        if self.file_path is None:
-            return
-        if os.path.isfile(json_path) is False:
-            return
-
-        self.set_format(FORMAT_CREATEML)
-
-        create_ml_parse_reader = CreateMLReader(json_path, file_path)
-        shapes = create_ml_parse_reader.get_shapes()
-        self.load_labels(shapes)
-        self.canvas.verified = create_ml_parse_reader.verified
-
-    def load_coco_json_by_filename(self, json_path, file_path):
-        """Load this image's boxes out of a COCO dataset json.
-
-        Returns False when the dataset does not list this image — the format is
-        then left alone, so a dataset that happens to sit in the save directory
-        cannot switch the app to COCO for images it knows nothing about.
-        """
-        if self.file_path is None:
-            return False
-        if os.path.isfile(json_path) is False:
-            return False
-
-        coco_parse_reader = COCOReader(json_path, file_path)
-        if not coco_parse_reader.found_image:
-            return False
-
-        self.set_format(FORMAT_COCO)
-        # Pin the dataset only when it is not the default target: the default is
-        # recomputed from the save dir on every call, so pinning it would make a
-        # later "Change Save Dir" keep writing into the old folder.
-        default_target = self.coco_dataset_target(file_path)
-        if default_target is None or not self.is_same_path(json_path, default_target):
-            self.coco_dataset_path = json_path
-        self.load_labels(coco_parse_reader.get_shapes())
-        self.canvas.verified = coco_parse_reader.verified
+                        % (reader.skipped_lines, os.path.basename(path)))
+        if previous:
+            self.set_dirty()
         return True
 
     def import_coco_dialog(self, _value=False):
@@ -2502,19 +2470,22 @@ class MainWindow(QMainWindow, WindowMixin):
             return
         filename = ustr(filename)
 
-        if not is_coco_json(filename):
-            self.error_message(u'Error opening COCO dataset',
-                               u'<b>"%s" is not a COCO dataset json.</b>'
-                               % os.path.basename(filename))
-            return
+        try:
+            reader = COCOReader(filename, self.file_path)
+        except (OSError, TypeError, ValueError, OverflowError) as error:
+            self._report_annotation_error(filename, error)
+            return False
 
-        # Adopt it as the dataset target even if this image is not in it yet, so
-        # the next save merges into the dataset the user just chose.
+        # Adopt a validated dataset even if this image is not in it yet.
         self.coco_dataset_path = filename
         self.set_format(FORMAT_COCO)
-        if not self.load_coco_json_by_filename(filename, self.file_path):
+        if reader.found_image:
+            self.load_labels(reader.get_shapes())
+            self.canvas.verified = reader.verified
+        else:
             self.status('No annotations for %s in %s'
                         % (os.path.basename(self.file_path), os.path.basename(filename)))
+        return True
 
     def export_coco_dialog(self, _value=False):
         if self.file_path is None:
@@ -2537,7 +2508,7 @@ class MainWindow(QMainWindow, WindowMixin):
         # needed) and keeps it as the target for subsequent saves.
         self.coco_dataset_path = filename
         self.set_format(FORMAT_COCO)
-        self._save_file(filename)
+        return self._save_file(filename)
 
     def copy_previous_bounding_boxes(self):
         # Guard: a standalone image (Open File) isn't in m_img_list; list.index would ValueError.
@@ -2546,8 +2517,13 @@ class MainWindow(QMainWindow, WindowMixin):
         current_index = self.m_img_list.index(self.file_path)
         if current_index - 1 >= 0:
             prev_file_path = self.m_img_list[current_index - 1]
-            self.show_bounding_box_from_annotation_file(prev_file_path)
-            self.save_file()
+            skipped = []
+            path, format_ = self._annotation_source(prev_file_path, report_skip=skipped.append)
+            if path and not self._load_annotation(path, format_, prev_file_path, previous=True):
+                return False
+            if skipped:
+                self.status(' — '.join(skipped))
+            return self.save_file()
 
     def toggle_paint_labels_option(self):
         for shape in self.canvas.shapes:

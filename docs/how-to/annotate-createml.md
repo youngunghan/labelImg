@@ -37,7 +37,7 @@ CreateML 포맷은 Apple CreateML 객체 검출 학습용이다. JSON 최상위�
 
 ## 주의사항
 
-- **로드 시 모든 박스가 `difficult=True`로 들어온다**(`libs/create_ml_io.py:133`) — 코드상 하드코딩이라 다른 포맷과 동작이 다르다. 학습 전처리에서 difficult를 거른다면 유의.
+- CreateML은 difficult를 저장하지 않으며, 읽을 때 모든 박스의 difficult는 `False`다.
 - Reader는 JSON 안에서 `"image"`가 현재 이미지 **basename과 일치하는 항목**의 `verified`를 읽는다(`output_list[0]`이 아니다) — 다중 이미지 JSON에서도 해당 이미지의 verified 플래그를 정확히 찾는다(`libs/create_ml_io.py:114-123`).
 - Reader는 JSON 안에서 `image` 값이 현재 이미지 **basename과 정확히 일치**하는 항목만 로드한다(`libs/create_ml_io.py:120`). 이미지 파일명을 바꾸면 기존 JSON의 박스가 로드되지 않는다.
 - `CreateMLWriter`는 `verified=False`로 시작하지만 저장 경로(`LabelFile.save_create_ml_format`)가 `writer.verified = self.verified`로 덮어쓰므로 verify 상태는 보존된다.

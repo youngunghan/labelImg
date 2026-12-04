@@ -1,13 +1,43 @@
 #!/usr/bin/env python
 # -*- coding: utf8 -*-
 import json
-from pathlib import Path
-
-from libs.constants import DEFAULT_ENCODING
+import math
 import os
+
+from libs.atomic_io import atomic_write_bytes
+from libs.constants import DEFAULT_ENCODING
 
 JSON_EXT = '.json'
 ENCODE_METHOD = DEFAULT_ENCODING
+
+
+def load_create_ml_annotations(path):
+    with open(path, encoding=ENCODE_METHOD) as file:
+        try:
+            entries = json.load(file)
+        except (ValueError, RecursionError) as error:
+            raise ValueError('Invalid CreateML annotation "%s": %s' % (path, error)) from error
+
+    if not isinstance(entries, list):
+        raise ValueError('Invalid CreateML annotation "%s": expected a list of images' % path)
+    for entry in entries:
+        if (not isinstance(entry, dict) or not isinstance(entry.get('image'), str)
+                or not isinstance(entry.get('annotations'), list)):
+            raise ValueError('Invalid CreateML annotation "%s": expected an image name and annotations list' % path)
+        for shape in entry['annotations']:
+            if not isinstance(shape, dict) or not isinstance(shape.get('label'), str):
+                raise ValueError('Invalid CreateML annotation "%s": expected an annotation label' % path)
+            coordinates = shape.get('coordinates')
+            try:
+                shape['label'].encode(ENCODE_METHOD)
+                valid = isinstance(coordinates, dict) and all(
+                    type(coordinates.get(field)) in (int, float) and math.isfinite(coordinates[field])
+                    for field in ('x', 'y', 'width', 'height'))
+            except (UnicodeError, OverflowError) as error:
+                raise ValueError('Invalid CreateML annotation "%s": %s' % (path, error)) from error
+            if not valid:
+                raise ValueError('Invalid CreateML annotation "%s": expected numeric x, y, width and height' % path)
+    return entries
 
 
 class CreateMLWriter:
@@ -24,9 +54,7 @@ class CreateMLWriter:
 
     def write(self):
         if os.path.isfile(self.output_file):
-            with open(self.output_file, "r", encoding=ENCODE_METHOD) as file:
-                input_data = file.read()
-                output_dict = json.loads(input_data)
+            output_dict = load_create_ml_annotations(self.output_file)
         else:
             output_dict = []
 
@@ -68,7 +96,11 @@ class CreateMLWriter:
         if not exists:
             output_dict.append(output_image_dict)
 
-        Path(self.output_file).write_text(json.dumps(output_dict), ENCODE_METHOD)
+        try:
+            data = json.dumps(output_dict).encode(ENCODE_METHOD)
+        except (TypeError, ValueError) as error:
+            raise ValueError('Could not serialize "%s": %s' % (self.output_file, error)) from error
+        atomic_write_bytes(self.output_file, data)
 
     def calculate_coordinates(self, x1, x2, y1, y2):
         if x1 < x2:
@@ -99,23 +131,15 @@ class CreateMLReader:
         self.shapes = []
         self.verified = False
         self.filename = os.path.basename(file_path)
-        try:
-            self.parse_json()
-        except ValueError:
-            print("JSON decoding failed")
+        self.parse_json()
 
     def parse_json(self):
-        with open(self.json_path, "r", encoding=ENCODE_METHOD) as file:
-            input_data = file.read()
-
-        # Returns a list
-        output_list = json.loads(input_data)
+        output_list = load_create_ml_annotations(self.json_path)
 
         # verified is stored per image entry — read it from the entry that
         # matches this image, not from output_list[0] (a multi-image file
         # would otherwise show another image's verified state).
-        if len(self.shapes) > 0:
-            self.shapes = []
+        self.shapes = []
         for image in output_list:
             if image["image"] == self.filename:
                 self.verified = image.get("verified", False)
@@ -130,7 +154,7 @@ class CreateMLReader:
         y_max = bnd_box["y"] + (bnd_box["height"] / 2)
 
         points = [(x_min, y_min), (x_max, y_min), (x_max, y_max), (x_min, y_max)]
-        self.shapes.append((label, points, None, None, True))
+        self.shapes.append((label, points, None, None, False))
 
     def get_shapes(self):
         return self.shapes
