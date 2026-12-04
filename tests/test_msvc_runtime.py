@@ -11,9 +11,12 @@ from libs import msvc_runtime
 def test_pytest_preloads_msvc_runtime_before_collection():
     from pathlib import Path
 
-    assert 'libs.msvc_runtime' in sys.modules
-    conftest = Path(__file__).with_name('conftest.py').read_text(encoding='utf-8')
-    assert 'import libs.msvc_runtime' in conftest
+    text = Path(__file__).with_name('conftest.py').read_text(encoding='utf-8')
+    preload = re.search(r'(?m)^import libs\.msvc_runtime\b', text)
+    first_pyqt_import = re.search(r'(?m)^\s*(from|import)\s+PyQt5', text)
+
+    assert preload is not None
+    assert first_pyqt_import is None or preload.start() < first_pyqt_import.start()
 
 
 def _name(path):
