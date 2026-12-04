@@ -8,6 +8,14 @@ import pytest
 from libs import msvc_runtime
 
 
+def test_pytest_preloads_msvc_runtime_before_collection():
+    from pathlib import Path
+
+    assert 'libs.msvc_runtime' in sys.modules
+    conftest = Path(__file__).with_name('conftest.py').read_text(encoding='utf-8')
+    assert 'import libs.msvc_runtime' in conftest
+
+
 def _name(path):
     return ntpath.basename(path) if '\\' in path else os.path.basename(path)
 
