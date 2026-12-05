@@ -51,7 +51,7 @@ from libs.labelFile import LabelFile, LabelFileError, LabelFileFormat
 from libs.toolBar import ToolBar
 from libs.pascal_voc_io import PascalVocReader
 from libs.pascal_voc_io import XML_EXT
-from libs.yolo_io import YoloReader, YoloParseError
+from libs.yolo_io import YoloReader, YoloParseError, parse_yolo_classes
 from libs.yolo_io import ENCODE_METHOD as YOLO_ENCODING
 from libs.yolo_io import TXT_EXT
 from libs.create_ml_io import CreateMLReader
@@ -199,6 +199,112 @@ def _image_extensions():
 
 def _is_annotation_sidecar(path):
     return os.path.normcase(os.path.basename(path)) != 'classes.txt' and os.path.isfile(path)
+
+
+class _ClassifyMoves(list):
+    """Pairs of destination and original paths, plus an optional copied dictionary."""
+
+    copied_dictionary = None
+
+
+def _read_classify_dictionary(path):
+    if not os.path.isfile(path):
+        raise OSError('Not a readable file: %s' % path)
+    with open(path, 'rb') as source:
+        data = source.read()
+    text = data.decode('utf-8-sig').replace('\r\n', '\n').replace('\r', '\n')
+    return data, parse_yolo_classes(text)
+
+
+def _possible_yolo_orphan(directory):
+    for name in os.listdir(directory):
+        if os.path.normcase(name) == 'classes.txt' or os.path.splitext(name)[1].lower() != TXT_EXT:
+            continue
+        path = os.path.join(directory, name)
+        if not os.path.isfile(path):
+            return path
+        try:
+            with open(path, encoding=YOLO_ENCODING) as annotation:
+                if any(line.strip() for line in annotation):
+                    return path
+        except (OSError, UnicodeError):
+            return path
+    return None
+
+
+def _classify_yolo_dictionary(label_path, dest_dir):
+    """Return (copy, warning), or raise ValueError with a fix before any writes."""
+    source_path = os.path.join(os.path.dirname(os.path.realpath(label_path)), 'classes.txt')
+    dest_path = os.path.join(dest_dir, 'classes.txt')
+    dest_classes = None
+    if os.path.lexists(dest_path):
+        try:
+            _, dest_classes = _read_classify_dictionary(dest_path)
+        except (OSError, ValueError) as error:
+            raise ValueError('Cannot move "%s": destination dictionary "%s" is unreadable. '
+                             'Replace it with a readable matching UTF-8 classes.txt.'
+                             % (label_path, dest_path)) from error
+
+    try:
+        indices = set()
+        with open(label_path, encoding=YOLO_ENCODING) as annotation:
+            for line in annotation:
+                parts = line.split()
+                if not parts:
+                    continue
+                index = int(parts[0])
+                if len(parts) != 5 or index < 0 or not all(math.isfinite(float(v)) for v in parts[1:]):
+                    raise ValueError('Invalid YOLO row')
+                indices.add(index)
+        if not indices:
+            return None, ''
+        source_bytes, source_classes = _read_classify_dictionary(source_path)
+        if max(indices) >= len(source_classes):
+            raise ValueError('Class index outside the source dictionary')
+    except (OSError, ValueError) as error:
+        if dest_classes is not None:
+            raise ValueError('Cannot verify "%s" against "%s". Repair the label or its source '
+                             'dictionary "%s" so the used classes match the destination.'
+                             % (label_path, dest_path, source_path)) from error
+        return None, 'Warning: could not verify "%s" with "%s"; moved without copying classes.txt.' % (
+            label_path, source_path)
+
+    if dest_classes is not None:
+        if any(i >= len(dest_classes) or source_classes[i] != dest_classes[i] for i in indices):
+            raise ValueError('Cannot move "%s": used classes differ between "%s" and "%s". '
+                             'Use a destination with a matching classes.txt.'
+                             % (label_path, source_path, dest_path))
+        return None, ''
+
+    orphan = _possible_yolo_orphan(dest_dir) if os.path.isdir(dest_dir) else None
+    if orphan:
+        raise ValueError('Cannot move "%s": destination label "%s" may already use class indices. '
+                         'Add a matching "%s" after verifying the existing labels.'
+                         % (label_path, orphan, dest_path))
+    return (dest_path, source_bytes), ''
+
+
+def _classify_move_restored(destination, original):
+    return os.path.isfile(original) and not os.path.lexists(destination)
+
+
+def _cleanup_classify_dictionary(moves, restored):
+    if moves.copied_dictionary is None:
+        return ''
+    path, copied_bytes, identity = moves.copied_dictionary
+    if not os.path.lexists(path):
+        return ''
+    try:
+        if restored and os.path.isfile(path):
+            with open(path, 'rb') as dictionary:
+                current = os.fstat(dictionary.fileno())
+                unchanged = os.path.samestat(current, identity) and dictionary.read() == copied_bytes
+            if unchanged and not _possible_yolo_orphan(os.path.dirname(path)):
+                os.remove(path)
+                return ''
+    except OSError:
+        pass
+    return 'Kept copied dictionary at "%s".' % path
 
 
 def read_legacy_voc_path(xml_path):
@@ -1186,18 +1292,40 @@ class MainWindow(QMainWindow, WindowMixin):
 
     # Tzutalin 20160906 : Add file list and dock to move faster
     def file_item_double_clicked(self, item=None):
-        # row(), not text(): AssistController.refresh_file_list annotates a
-        # scored row's text with a rank/score suffix (see
-        # AssistController._list_item_text), so item.text() is no longer
-        # necessarily the bare path. file_list_widget row i always mirrors
-        # m_img_list[i] -- the same invariant load_file's own selection
-        # highlight already relies on (m_img_list.index(path) ->
-        # file_list_widget.item(index)) -- so row() is not just a workaround,
-        # it is the more direct expression of that invariant.
-        self.cur_img_idx = self.file_list_widget.row(item)
-        filename = self.m_img_list[self.cur_img_idx]
-        if filename:
-            self.load_file(filename)
+        widget = self.file_list_widget
+
+        def restore_selection():
+            widget.clearSelection()
+            index = self.m_img_list.index(self.file_path) if self.file_path in self.m_img_list else -1
+            widget.setCurrentRow(index)
+
+        # Scored rows can display a rank and score beside the path.
+        row = widget.row(item) if item is not None else -1
+        if not 0 <= row < len(self.m_img_list) or not self.m_img_list[row]:
+            restore_selection()
+            return
+        filename = self.m_img_list[row]
+
+        notice = ''
+        if self.auto_saving.isChecked():
+            if self.default_save_dir is None:
+                self.change_save_dir_dialog(reload_annotations=False)
+                restore_selection()
+                return
+            if self.dirty:
+                if not self.save_file(autosave=True):
+                    restore_selection()
+                    return
+                notice = self._coco_save_notice
+        elif not self.may_continue():
+            restore_selection()
+            return
+
+        self.cur_img_idx = row
+        widget.setCurrentRow(row)
+        self.load_file(filename)
+        if notice:
+            self.status('%s %s' % (self.statusBar().currentMessage(), notice))
 
     # Add chris
     def button_state(self, item=None):
@@ -2130,6 +2258,7 @@ class MainWindow(QMainWindow, WindowMixin):
     def closeEvent(self, event):
         if not self.may_continue():
             event.ignore()
+            return
         settings = self.settings
         # If it loads images from dir, don't load it at the beginning
         if self.dir_name is None:
@@ -2159,8 +2288,8 @@ class MainWindow(QMainWindow, WindowMixin):
         settings[SETTING_PAINT_LABEL] = self.display_label_option.isChecked()
         settings[SETTING_DRAW_SQUARE] = self.draw_squares_option.isChecked()
         settings[SETTING_LABEL_FILE_FORMAT] = self.label_file_format
-        # ML assist: the backend/model choice round-trips (there is no picker UI
-        # yet, so it is config-file driven), the threshold is a live UI control.
+        # Persist ML assist settings only after the close has been accepted.
+        # The model and threshold are also configurable from the AI menu.
         # Persist SETTING_MODEL_BACKEND only when a backend was actually
         # configured. self.assist.backend_name reflects the user's own
         # choice (it stays e.g. 'yolo_onnx' even when that backend is
@@ -2520,19 +2649,30 @@ class MainWindow(QMainWindow, WindowMixin):
 
     def delete_image(self):
         delete_path = self.file_path
-        if delete_path is not None:
-            idx = self.cur_img_idx
-            if os.path.exists(delete_path):
-                os.remove(delete_path)
-            # Same-directory refresh, not a new folder -- keep any active
-            # uncertainty sort in place (see import_dir_images docstring).
-            self.import_dir_images(self.last_open_dir, reset_active_learning=False)
+        if delete_path is None or os.path.splitext(delete_path)[1].lower() in SIDECAR_EXTENSIONS.values():
+            return
+        name = os.path.basename(delete_path)
+        answer = QMessageBox.question(self, 'Delete Image',
+                                      'Delete %s? The image file is removed permanently; its label files are kept.'
+                                      % name, QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        if answer != QMessageBox.Yes or not self.may_continue():
+            return
+        try:
+            os.remove(delete_path)
+        except OSError as error:
+            self.error_message('Delete Image failed', 'Could not delete "%s": %s' % (name, error))
+            return
+
+        if self.dir_name and delete_path in self.m_img_list:
+            idx = self.m_img_list.index(delete_path)
+            self.import_dir_images(self.dir_name, reset_active_learning=False, already_confirmed=True)
             if self.img_count > 0:
                 self.cur_img_idx = min(idx, self.img_count - 1)
-                filename = self.m_img_list[self.cur_img_idx]
-                self.load_file(filename)
-            else:
-                self.close_file()
+                self.file_list_widget.setCurrentRow(self.cur_img_idx)
+                self.load_file(self.m_img_list[self.cur_img_idx])
+        else:
+            self.set_clean()
+            self.close_file()
 
     def classify_current_image(self, target, _value=False):
         """현재 이미지와 그 라벨 파일을 '<현재폴더>_<target>' 형제 폴더로 옮기고
@@ -2553,18 +2693,11 @@ class MainWindow(QMainWindow, WindowMixin):
         # 미저장 변경: 기존 앱과 동일하게 저장/폐기/취소. Cancel이면 중단.
         if not self.may_continue():
             return
-        # No(폐기) 시 dirty가 남아 import_dir_images의 may_continue가 재프롬프트하므로 정리.
-        self.set_clean()
-
+        src_image = self.file_path
         base = os.path.normpath(self.last_open_dir)
         dest_dir = os.path.join(os.path.dirname(base),
                                 os.path.basename(base) + '_' + target)
         dest_pre_existed = os.path.isdir(dest_dir)
-        try:
-            os.makedirs(dest_dir, exist_ok=True)
-        except OSError as e:
-            self.status('Cannot create folder %s: %s' % (dest_dir, e))
-            return
 
         def _cleanup_dest_dir():
             # 우리가 이번에 새로 만든 빈 대상 폴더만 제거(기존 폴더는 보존).
@@ -2574,38 +2707,10 @@ class MainWindow(QMainWindow, WindowMixin):
                 except OSError:
                     pass
 
-        src_image = self.file_path
         # cur_img_idx는 Open File 경로에서 0으로 강제될 수 있어 목록 기준으로 재계산.
         # 위 가드가 file_path in m_img_list 를 보장하므로 index()는 실패하지 않는다.
         idx = self.m_img_list.index(self.file_path)
         stem, img_ext = os.path.splitext(os.path.basename(src_image))
-
-        # 대상 폴더에서 이미지/라벨 어느 것과도 충돌하지 않는 새 stem 계산
-        def _taken(s):
-            candidates = [os.path.join(dest_dir, s + img_ext)]
-            candidates += [os.path.join(dest_dir, s + e) for e in (XML_EXT, TXT_EXT, JSON_EXT)]
-            return any(os.path.exists(p) for p in candidates)
-
-        new_stem, i = stem, 1
-        while _taken(new_stem):
-            new_stem = '%s_%d' % (stem, i)
-            i += 1
-
-        # 되돌리기(undo)를 위해 (옮긴 위치, 원래 위치) 기록 — 이미지가 첫 항목.
-        moves = []
-
-        def _rollback():
-            # 이미 옮긴 파일들(이미지+라벨)을 원위치로 되돌린다.
-            # 전부 성공하면 True, 하나라도 되돌리지 못하면 False(=부분 잔존).
-            ok = True
-            for moved_dest, moved_src in reversed(moves):
-                if os.path.isfile(moved_dest):
-                    try:
-                        os.makedirs(os.path.dirname(moved_src), exist_ok=True)
-                        shutil.move(moved_dest, moved_src)
-                    except Exception:
-                        ok = False
-            return ok
 
         primary, legacy = annotation_stems(src_image, self.dir_name, self.default_save_dir)
         # The dataset JSON stays in place even if its stem matches this image.
@@ -2630,49 +2735,112 @@ class MainWindow(QMainWindow, WindowMixin):
                 if (path, ext) not in labels_to_move and _is_annotation_sidecar(path):
                     retained_paths.append(path)
 
-        # 이미지 이동
-        dest_image = os.path.join(dest_dir, new_stem + img_ext)
-        try:
-            shutil.move(src_image, dest_image)
-        except Exception as e:
-            self.status('Move failed: %s' % e)
-            # 크로스-FS copy 중단 등이 남긴 부분 파일 제거(라벨 실패 경로와 대칭)
-            if os.path.isfile(dest_image):
-                try:
-                    os.remove(dest_image)
-                except OSError:
-                    pass
-            _cleanup_dest_dir()
-            return
-        moves.append((dest_image, src_image))
+        def report_refusal(message):
+            # A successful save clears dirty. A remaining edit was discarded.
+            if self.dirty:
+                self.load_file(src_image)
+                message += ' Unsaved edits were discarded as requested.'
+            self.error_message('Classify failed', message)
 
-        # 대응 라벨 파일(.xml/.txt/.json) 함께 이동 — 같은 new_stem으로 짝 유지.
-        # 라벨 이동이 하나라도 실패하면 이미 옮긴 이미지/라벨을 모두 되돌려(원자성)
-        # 이미지만 옮겨지고 라벨이 원래 폴더에 남는 어긋남을 방지한다.
-        for label_src, ext in labels_to_move:
-            dest_label = os.path.join(dest_dir, new_stem + ext)
+        dictionary_copy, dictionary_warning = None, ''
+        yolo_path = next((path for path, ext in labels_to_move if ext == TXT_EXT), None)
+        if yolo_path:
             try:
-                shutil.move(label_src, dest_label)
-                moves.append((dest_label, label_src))
-            except Exception as e:
-                # 실패한 이동이 대상에 남겼을 수 있는 부분 파일 제거(크로스-FS copy 중단 등)
-                if os.path.isfile(dest_label):
+                dictionary_copy, dictionary_warning = _classify_yolo_dictionary(yolo_path, dest_dir)
+            except ValueError as error:
+                report_refusal(str(error))
+                return
+            except OSError as error:
+                report_refusal('Cannot inspect "%s" for "%s": %s. Check the destination folder permissions.'
+                               % (dest_dir, yolo_path, error))
+                return
+
+        try:
+            os.makedirs(dest_dir, exist_ok=True)
+            entries = os.listdir(dest_dir)
+        except OSError as error:
+            _cleanup_dest_dir()
+            self.status('Cannot prepare folder %s: %s' % (dest_dir, error))
+            return
+
+        extensions = _image_extensions() + tuple(SIDECAR_EXTENSIONS.values())
+        taken_stems = set()
+        for name in entries:
+            name_stem, ext = os.path.splitext(name)
+            if ext.lower() in extensions and os.path.normcase(name) != 'classes.txt':
+                taken_stems.add(os.path.normcase(name_stem))
+
+        def _taken(s):
+            names = (s + ext for ext in (img_ext, *SIDECAR_EXTENSIONS.values()))
+            candidates = (os.path.join(dest_dir, name) for name in names if os.path.normcase(name) != 'classes.txt')
+            return os.path.normcase(s) in taken_stems or any(os.path.exists(p) for p in candidates)
+
+        new_stem, i = stem, 1
+        while _taken(new_stem):
+            new_stem = '%s_%d' % (stem, i)
+            i += 1
+
+        moves = _ClassifyMoves()
+        if dictionary_copy:
+            dict_path, dict_data = dictionary_copy
+            created = False
+            try:
+                with open(dict_path, 'xb') as dictionary:
+                    created = True
+                    identity = os.fstat(dictionary.fileno())
+                    dictionary.write(dict_data)
+                moves.copied_dictionary = dict_path, dict_data, identity
+            except OSError as error:
+                message = 'Could not copy "%s" for "%s": %s' % (dict_path, yolo_path, error)
+                if created:
                     try:
-                        os.remove(dest_label)
+                        os.remove(dict_path)
+                    except OSError as cleanup_error:
+                        message += ' Could not remove the partial dictionary: %s' % cleanup_error
+                _cleanup_dest_dir()
+                report_refusal(message)
+                return
+
+        def _rollback():
+            for moved_dest, moved_src in reversed(moves):
+                if os.path.isfile(moved_dest):
+                    try:
+                        os.makedirs(os.path.dirname(moved_src), exist_ok=True)
+                        if not os.path.lexists(moved_src):
+                            shutil.move(moved_dest, moved_src)
+                    except Exception:
+                        pass
+            return all(_classify_move_restored(dest, src) for dest, src in moves)
+
+        self.set_clean()
+        for source, ext in [(src_image, img_ext), *labels_to_move]:
+            destination = os.path.join(dest_dir, new_stem + ext)
+            moves.append((destination, source))
+            try:
+                shutil.move(source, destination)
+            except Exception as error:
+                # A failed cross-filesystem copy can leave a partial file.
+                # If the source is gone, rollback must restore from the destination.
+                if os.path.isfile(source) and os.path.isfile(destination):
+                    try:
+                        os.remove(destination)
                     except OSError:
                         pass
                 reverted = _rollback()
+                dictionary_note = _cleanup_classify_dictionary(moves, reverted)
                 _cleanup_dest_dir()
+                if source == src_image:
+                    self.status(' '.join(filter(None, ('Move failed: %s' % error, dictionary_note))))
+                    return
                 if reverted:
-                    message = ('Could not move label "%s": %s\n'
-                               'Reverted — image and labels were left in place.'
-                               % (os.path.basename(label_src), e))
+                    message = 'Reverted — image and labels were left in place.'
                 else:
-                    message = ('Could not move label "%s": %s\n'
-                               'Revert also failed — some files may remain in "%s". '
-                               'Please check before continuing.'
-                               % (os.path.basename(label_src), e, dest_dir))
-                self.error_message('Classify failed', message)
+                    message = ('Revert also failed — some files may remain in "%s". '
+                               'Please check before continuing.' % dest_dir)
+                self.error_message('Classify failed', 'Could not move label "%s": %s\n%s'
+                                   % (os.path.basename(source), error, message))
+                if dictionary_note:
+                    self.status(dictionary_note)
                 return
 
         self.classify_history.append(moves)
@@ -2687,12 +2855,13 @@ class MainWindow(QMainWindow, WindowMixin):
             note = 'Moved to %s — no label file found to move (Ctrl+Z to undo)' % dest_dir
         for path in retained_paths:
             note += ' — label left at %s' % path
-        self.status(note)
+        if dictionary_warning:
+            note += ' — ' + dictionary_warning
 
         # 목록 새로고침 + 다음 이미지 (delete_image 패턴)
         # reset_active_learning=False: g/b 자체가 우선순위 정렬 큐를 순회하는
         # 정상적인 방법이므로, 이 새로고침이 매번 정렬/점수를 지워버리면 안 된다.
-        self.import_dir_images(self.last_open_dir, reset_active_learning=False)
+        self.import_dir_images(self.last_open_dir, reset_active_learning=False, already_confirmed=True)
         if self.img_count > 0:
             self.cur_img_idx = min(idx, self.img_count - 1)
             self.load_file(self.m_img_list[self.cur_img_idx])
@@ -2707,39 +2876,55 @@ class MainWindow(QMainWindow, WindowMixin):
         if not self.classify_history:
             self.status('Nothing to undo.')
             return
+        if not self.may_continue():
+            return
 
-        moves = self.classify_history.pop()
+        moves = self.classify_history[-1]
+        failure = None
         for dest_path, original_path in moves:
-            if os.path.isfile(dest_path):
-                try:
-                    os.makedirs(os.path.dirname(original_path), exist_ok=True)
-                    shutil.move(dest_path, original_path)
-                except Exception as e:
-                    # 부분 복원 상태일 수 있으므로 남은 기록은 되돌려 보관(재시도 시 self-heal).
-                    # 이미 복원된 항목은 다음 undo에서 isfile 가드로 건너뛴다.
-                    self.classify_history.append(moves)
-                    if self.last_open_dir:
-                        self.import_dir_images(self.last_open_dir, reset_active_learning=False)
-                    self.error_message(
-                        'Undo failed',
-                        'Could not fully restore: %s\n'
-                        'Some files may be partially restored — retry undo (Ctrl+Z) '
-                        'or check the _good/_bad folders.' % e)
-                    return
+            if _classify_move_restored(dest_path, original_path):
+                continue
+            try:
+                if not os.path.isfile(dest_path):
+                    raise OSError('Moved file missing or unreadable: %s' % dest_path)
+                if os.path.lexists(original_path):
+                    raise FileExistsError('Original path already exists: %s' % original_path)
+                os.makedirs(os.path.dirname(original_path), exist_ok=True)
+                shutil.move(dest_path, original_path)
+                if not _classify_move_restored(dest_path, original_path):
+                    raise OSError('File was not fully restored: %s' % original_path)
+            except Exception as error:
+                failure = error
+                break
+
+        if failure is not None:
+            if self.last_open_dir:
+                self.import_dir_images(self.last_open_dir, reset_active_learning=False, already_confirmed=True)
+            self.error_message('Undo failed',
+                               'Could not fully restore: %s\n'
+                               'Some files may be partially restored — retry undo (Ctrl+Z) '
+                               'or check the _good/_bad folders.' % failure)
+            dictionary_note = _cleanup_classify_dictionary(moves, restored=False)
+            if dictionary_note:
+                self.status(dictionary_note)
+            return
+
+        self.classify_history.pop()
+        dictionary_note = _cleanup_classify_dictionary(moves, restored=True)
 
         # 첫 항목이 이미지 — 복원 후 그 이미지를 다시 표시한다.
-        image_original = moves[0][1] if moves else None
-        self.status('Undo: restored %s' %
-                    (os.path.basename(image_original) if image_original else ''))
+        image_original = moves[0][1]
 
         if self.last_open_dir:
-            self.import_dir_images(self.last_open_dir, reset_active_learning=False)
-            if image_original and image_original in self.m_img_list:
+            self.import_dir_images(self.last_open_dir, reset_active_learning=False, already_confirmed=True)
+            if image_original in self.m_img_list:
                 self.cur_img_idx = self.m_img_list.index(image_original)
                 self.load_file(image_original)
             elif self.img_count > 0:
                 self.cur_img_idx = min(self.cur_img_idx, self.img_count - 1)
                 self.load_file(self.m_img_list[self.cur_img_idx])
+        self.status(' '.join(filter(None, ('Undo: restored %s' % os.path.basename(image_original),
+                                           dictionary_note))))
 
     def create_classify_actions(self):
         """self.classify_targets의 (단축키, 폴더이름) 쌍마다 QAction을 만든다.

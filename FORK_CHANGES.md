@@ -131,7 +131,7 @@ plus capability flags):
   pure display filter).
 - **`libs/shape.py`** gained `provisional` / `confidence` / `shape_type`. A
   model's guess is drawn dashed and translucent and is **never written to disk** — one
-  filter at the single save choke point (`save_labels`, `labelImg.py:1614`) drops every
+  filter at the single save choke point (`save_labels`, `labelImg.py:1742`) drops every
   provisional shape, so accepting one is exactly "clear the flag" and every existing
   VOC/YOLO/CreateML/COCO writer stays byte-for-byte the same for real annotations.
 - **No model weights ship with this fork.** Ultralytics YOLOv5/v8 weights are

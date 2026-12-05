@@ -20,7 +20,7 @@
 | `Ctrl+Shift+S` | 다른 이름으로 저장(Save As) |
 | `Ctrl+Y` | 저장 포맷 전환(PascalVOC→YOLO→CreateML→COCO 순환, `labelImg.py:874-884`) |
 | `Ctrl+W` | 현재 파일 닫기 |
-| `Ctrl+Shift+D` | 현재 이미지 삭제 |
+| `Ctrl+Shift+D` | Delete Image — 파일명과 미저장 편집을 확인한 뒤 이미지 파일만 영구 삭제 |
 | `d` / `a` | 다음 / 이전 이미지 |
 | `Ctrl+Q` | 종료(Quit) |
 
@@ -92,7 +92,7 @@
 | `g`(기본값, 변경 가능) | Classify Good — 현재 이미지+라벨을 `<폴더>_good/`로 **이동** 후 다음 |
 | `b`(기본값, 변경 가능) | Classify Bad — `<폴더>_bad/`로 **이동** 후 다음 |
 | (메뉴 전용) | **File > Edit Classify Categories** — 분류 카테고리 `(단축키, 폴더이름)` 목록 편집(재시작 불필요, 설정에 영속) |
-| `Ctrl+Z` | 마지막 분류 이동 되돌리기(Undo Classify) |
+| `Ctrl+Z` | 미저장 편집을 확인한 뒤 마지막 분류 이동 되돌리기(Undo Classify) |
 
 > `g`/`b`는 수정자 없는 단일 키이고 디스크에서 파일을 옮긴다. 상세·주의는 [../how-to/more-features.md](../how-to/more-features.md).
 

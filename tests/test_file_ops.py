@@ -1,0 +1,656 @@
+import os
+import shutil
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from PyQt5.QtWidgets import QFileDialog, QListWidgetItem, QMessageBox
+
+from libs.constants import FORMAT_YOLO
+from libs.pascal_voc_io import PascalVocReader
+from libs.yolo_io import YoloReader
+from test_save_integrity import (
+    OLD_ANNOTATION, _answer_prompt, _canvas_labels, _document_state, _edit,
+    _fail_voc_writer, _make_images, _select, _unexpected, _voc_file, open_session, qt_app,
+)
+
+
+@pytest.fixture
+def folder(tmp_path, open_session):
+    root = tmp_path / 'photos'
+    labels = tmp_path / 'labels'
+    labels.mkdir()
+    images = _make_images(root, 'a.png', 'b.png', 'c.png')
+    session = open_session(root, labels)
+    _select(session.window, images[1])
+    return session, root, labels, images
+
+
+def _confirmation(monkeypatch, image, answer, events):
+    def question(parent, title, message, buttons, default):
+        assert title == 'Delete Image'
+        assert message == ('Delete %s? The image file is removed permanently; its label files are kept.'
+                           % image.name)
+        assert buttons == QMessageBox.Yes | QMessageBox.No
+        assert default == QMessageBox.No
+        assert image.is_file()
+        events.append('confirm')
+        return answer
+
+    monkeypatch.setattr(QMessageBox, 'question', question)
+
+
+def _selected_rows(window):
+    widget = window.file_list_widget
+    return [widget.row(item) for item in widget.selectedItems()]
+
+
+@pytest.mark.parametrize('accept', [False, True], ids=['No', 'Cancel-edits'])
+def test_delete_declined_preserves_image_labels_and_edits(folder, monkeypatch, accept):
+    session, _, labels, (_, image, _) = folder
+    window = session.window
+    label = labels / 'b.xml'
+    _voc_file(label, image, 'original')
+    _edit(session, [], 'pending')
+    before = _document_state(window), image.read_bytes(), label.read_bytes(), _selected_rows(window)
+    events = []
+    _confirmation(monkeypatch, image, QMessageBox.Yes if accept else QMessageBox.No, events)
+    _answer_prompt(monkeypatch, events, QMessageBox.Cancel)
+    monkeypatch.setattr(os, 'remove', _unexpected)
+
+    window.actions.deleteImg.trigger()
+
+    assert events == (['confirm', 'prompt'] if accept else ['confirm'])
+    assert (_document_state(window), image.read_bytes(), label.read_bytes(), _selected_rows(window)) == before
+    assert not session.errors
+
+
+@pytest.mark.parametrize('answer', [QMessageBox.Yes, QMessageBox.No], ids=['save', 'discard'])
+@pytest.mark.parametrize('remove_fails', [False, True], ids=['removed', 'remove-fails'])
+def test_delete_only_image_after_edit_decision(folder, monkeypatch, answer, remove_fails):
+    session, _, labels, (_, image, next_image) = folder
+    window = session.window
+    voc = labels / 'b.xml'
+    _voc_file(voc, image, 'original')
+    _select(window, image)
+    sidecars = {image.with_suffix('.xml'): b'nearby VOC', labels / 'b.txt': b'YOLO',
+                labels / 'b.json': b'CreateML', labels / 'classes.txt': b'class'}
+    for path, contents in sidecars.items():
+        path.write_bytes(contents)
+    _edit(session, [], 'pending')
+    original_image = image.read_bytes()
+    events = []
+    _confirmation(monkeypatch, image, QMessageBox.Yes, events)
+    _answer_prompt(monkeypatch, events, answer)
+    real_remove = os.remove
+
+    def remove(path):
+        assert Path(path) == image
+        events.append('remove')
+        if remove_fails:
+            raise PermissionError('injected removal failure')
+        real_remove(path)
+
+    monkeypatch.setattr(os, 'remove', remove)
+    window.delete_image()
+
+    assert events == ['confirm', 'prompt', 'remove']
+    assert {path: path.read_bytes() for path in sidecars} == sidecars
+    assert [shape[0] for shape in PascalVocReader(str(voc)).get_shapes()] == [
+        'pending' if answer == QMessageBox.Yes else 'original']
+    if remove_fails:
+        assert image.read_bytes() == original_image
+        assert window.file_path == str(image) and window.cur_img_idx == 1
+        assert window.dirty == (answer == QMessageBox.No)
+        assert _canvas_labels(window) == ['pending'] and _selected_rows(window) == [1]
+        [(title, message)] = session.errors
+        assert title == 'Delete Image failed' and image.name in message and 'injected removal failure' in message
+    else:
+        assert not image.exists() and str(image) not in window.m_img_list
+        assert window.file_path == str(next_image) and window.cur_img_idx == 1
+        assert _selected_rows(window) == [1] and not window.dirty and not session.errors
+
+
+def test_delete_failed_yes_save_does_not_remove(folder, monkeypatch):
+    session, _, _, (_, image, _) = folder
+    _edit(session, [], 'pending')
+    events, attempts = [], []
+    _confirmation(monkeypatch, image, QMessageBox.Yes, events)
+    _answer_prompt(monkeypatch, events, QMessageBox.Yes)
+    _fail_voc_writer(monkeypatch, attempts)
+    monkeypatch.setattr(os, 'remove', _unexpected)
+    before = _document_state(session.window), image.read_bytes()
+
+    session.window.delete_image()
+
+    assert events == ['confirm', 'prompt'] and len(attempts) == 1 and session.errors
+    assert (_document_state(session.window), image.read_bytes()) == before
+
+
+@pytest.mark.parametrize('case', ['last-row', 'only-row'])
+def test_delete_folder_at_end_selects_previous_or_closes(folder, monkeypatch, case):
+    session, root, _, images = folder
+    window = session.window
+    previous, image = images[-2:]
+    if case == 'only-row':
+        for path in images[:-1]:
+            path.unlink()
+        window.import_dir_images(str(root))
+    _select(window, image)
+    _edit(session, [], 'pending')
+    events = []
+    _confirmation(monkeypatch, image, QMessageBox.Yes, events)
+    _answer_prompt(monkeypatch, events, QMessageBox.No)
+
+    window.delete_image()
+
+    assert events == ['confirm', 'prompt'] and not image.exists()
+    assert not window.dirty and not session.errors
+    if case == 'last-row':
+        assert (window.file_path, window.cur_img_idx, _selected_rows(window)) == (str(previous), 1, [1])
+    else:
+        assert window.file_path is None and not window.canvas.isEnabled() and _selected_rows(window) == []
+
+
+@pytest.mark.parametrize('folder_open', [False, True], ids=['no-folder', 'outside-folder'])
+def test_delete_single_file_cleans_before_close_without_rescan(tmp_path, open_session, monkeypatch, folder_open):
+    root = tmp_path / 'opened'
+    [image] = _make_images(root if not folder_open else tmp_path / 'standalone', 'only.png')
+    if folder_open:
+        _make_images(root, 'folder.png')
+    session = open_session(root if folder_open else None, tmp_path)
+    window = session.window
+    _select(window, image)
+    assert window.file_path not in window.m_img_list
+    _edit(session, [], 'pending')
+    events, close_dirty = [], []
+    _confirmation(monkeypatch, image, QMessageBox.Yes, events)
+    _answer_prompt(monkeypatch, events, QMessageBox.No)
+    monkeypatch.setattr(window, 'import_dir_images', _unexpected)
+    close_file = window.close_file
+
+    def close():
+        close_dirty.append(window.dirty)
+        return close_file()
+
+    monkeypatch.setattr(window, 'close_file', close)
+    window.delete_image()
+
+    assert events == ['confirm', 'prompt'] and close_dirty == [False]
+    assert not image.exists() and window.file_path is None and not window.canvas.isEnabled()
+
+
+def test_delete_does_not_remove_opened_label_file(folder, monkeypatch):
+    session, _, labels, (_, image, _) = folder
+    label = labels / 'b.xml'
+    _voc_file(label, image, 'original')
+    original = label.read_bytes()
+    session.window.file_path = str(label)
+    monkeypatch.setattr(QMessageBox, 'question', _unexpected)
+    monkeypatch.setattr(os, 'remove', _unexpected)
+
+    session.window.delete_image()
+
+    assert label.read_bytes() == original and session.window.file_path == str(label)
+
+
+def _double_click(window, index):
+    widget = window.file_list_widget
+    widget.setCurrentRow(index)
+    widget.itemDoubleClicked.emit(widget.item(index))
+
+
+@pytest.mark.parametrize('mode', ['cancel', 'save', 'save-fails', 'picker-cancel', 'picker-selected'])
+def test_double_click_uses_save_gate_and_restores_selection(folder, monkeypatch, mode):
+    session, _, labels, (_, image, target) = folder
+    window = session.window
+    window.auto_saving.setChecked(mode != 'cancel')
+    events, attempts = [], []
+    if mode == 'cancel':
+        _answer_prompt(monkeypatch, events, QMessageBox.Cancel)
+    if mode == 'save-fails':
+        _fail_voc_writer(monkeypatch, attempts)
+    if mode.startswith('picker'):
+        window.default_save_dir = None
+
+        def choose(*args):
+            events.append('picker')
+            return str(labels) if mode == 'picker-selected' else ''
+
+        monkeypatch.setattr(QFileDialog, 'getExistingDirectory', choose)
+    _edit(session, [], 'pending')
+    active_idx = window.cur_img_idx
+    target_idx = window.m_img_list.index(str(target))
+    widget = window.file_list_widget
+    widget.item(target_idx).setText('Scored row')
+    output_label = labels / 'b.xml'
+    initial_shapes = list(window.canvas.shapes)
+
+    _double_click(window, target_idx)
+
+    if mode == 'save':
+        assert window.file_path == str(target) and not window.dirty
+        assert window.cur_img_idx == widget.currentRow() == target_idx and _selected_rows(window) == [target_idx]
+        assert [shape[0] for shape in PascalVocReader(str(output_label)).get_shapes()] == ['pending']
+        assert not session.errors
+    else:
+        assert window.file_path == str(image) and window.dirty and window.canvas.shapes == initial_shapes
+        assert window.cur_img_idx == widget.currentRow() == active_idx and _selected_rows(window) == [active_idx]
+        assert not output_label.exists()
+        assert window.default_save_dir == (None if mode == 'picker-cancel' else str(labels))
+        assert bool(session.errors) == (mode == 'save-fails')
+    assert events == {'cancel': ['prompt'], 'picker-cancel': ['picker'],
+                      'picker-selected': ['picker']}.get(mode, [])
+    assert attempts == ([output_label] if mode == 'save-fails' else [])
+
+
+@pytest.mark.parametrize('missing', ['clicked-item', 'current-image'])
+def test_double_click_restores_selection_when_path_is_outside_list(folder, monkeypatch, missing):
+    session, _, labels, (_, image, target) = folder
+    window = session.window
+    _edit(session, [], 'pending')
+    widget = window.file_list_widget
+    if missing == 'current-image':
+        window.file_path = str(labels / 'outside.png')
+        _answer_prompt(monkeypatch, [], QMessageBox.Cancel)
+        before = _document_state(window)
+        _double_click(window, 2)
+        assert widget.currentRow() == -1 and _selected_rows(window) == []
+    else:
+        before = _document_state(window)
+        widget.setCurrentRow(2)
+        window.file_item_double_clicked(QListWidgetItem(str(target)))
+        assert widget.currentRow() == 1 and _selected_rows(window) == [1]
+    assert _document_state(window) == before
+
+
+def test_double_click_failed_load_keeps_attempted_index_and_selection(folder, monkeypatch):
+    """The existing loader clears the document on a bad image and leaves the dirty flag."""
+    session, _, _, (_, _, target) = folder
+    window = session.window
+    index = window.m_img_list.index(str(target))
+    _edit(session, [], 'pending')
+    _answer_prompt(monkeypatch, [], QMessageBox.No)
+    target.write_bytes(b'not an image')
+
+    _double_click(window, index)
+
+    assert window.file_path is None and window.dirty and window.cur_img_idx == index
+    assert window.file_list_widget.currentRow() == index and _selected_rows(window) == [index]
+    assert not window.canvas.isEnabled() and session.errors[0][0] == 'Error opening file'
+
+
+@pytest.fixture
+def yolo_move(tmp_path, open_session):
+    root, labels = tmp_path / 'photos', tmp_path / 'labels'
+    labels.mkdir()
+    image, next_image = _make_images(root, 'a.png', 'b.png')
+    session = open_session(root, labels)
+    return SimpleNamespace(session=session, window=session.window, image=image, next_image=next_image,
+                           source=labels / 'a.txt', source_dict=labels / 'classes.txt',
+                           dest=tmp_path / 'photos_good', dest_dict=tmp_path / 'photos_good/classes.txt')
+
+
+@pytest.mark.parametrize('answer', [QMessageBox.Cancel, QMessageBox.Yes], ids=['cancel', 'save-fails'])
+def test_undo_gate_preserves_files_history_and_edits(yolo_move, monkeypatch, answer):
+    m = yolo_move
+    m.source.write_bytes(OLD_ANNOTATION)
+    m.source_dict.write_bytes(b'car\n')
+    m.window.classify_current_image('good')
+    _edit(m.session, [], 'pending')
+    history = m.window.classify_history[:]
+    before = _document_state(m.window), _files(m.dest)
+    events, attempts = [], []
+    _answer_prompt(monkeypatch, events, answer)
+    _fail_voc_writer(monkeypatch, attempts)
+    monkeypatch.setattr(shutil, 'move', _unexpected)
+
+    m.window.undo_classify()
+
+    assert events == ['prompt']
+    assert bool(attempts) == bool(m.session.errors) == (answer == QMessageBox.Yes)
+    assert m.window.classify_history == history and m.window.classify_history[0] is history[0]
+    assert (_document_state(m.window), _files(m.dest)) == before
+    assert not m.image.exists() and not m.source.exists()
+
+
+def test_undo_empty_history_skips_unsaved_gate(folder):
+    session, _, _, _ = folder
+    _edit(session, [], 'pending')
+    before = _document_state(session.window)
+
+    session.window.undo_classify()
+
+    assert _document_state(session.window) == before
+    assert session.window.statusBar().currentMessage() == 'Nothing to undo.'
+
+
+@pytest.mark.parametrize('failure', ['move-error', 'missing-both', 'copy-only', 'no-original'])
+def test_undo_partial_failure_retains_history_without_second_prompt(yolo_move, monkeypatch, failure):
+    m = yolo_move
+    m.source.write_bytes(OLD_ANNOTATION)
+    m.source_dict.write_bytes(b'car\n')
+    m.window.classify_current_image('good')
+    history = m.window.classify_history[:]
+    _edit(m.session, [], 'pending')
+    events = []
+    _answer_prompt(monkeypatch, events, QMessageBox.No)
+    moved_label = m.dest / 'a.txt'
+    real_move = shutil.move
+
+    def move(src, dst):
+        if Path(src) == moved_label:
+            if failure == 'move-error':
+                raise OSError('injected undo failure')
+            if failure == 'copy-only':
+                return shutil.copyfile(src, dst)
+            if failure == 'no-original':
+                moved_label.unlink()
+                return dst
+        return real_move(src, dst)
+
+    if failure == 'missing-both':
+        moved_label.unlink()
+    monkeypatch.setattr(shutil, 'move', move)
+    m.window.undo_classify()
+
+    assert events == ['prompt']
+    assert m.image.is_file() and not (m.dest / m.image.name).exists()
+    assert m.dest_dict.read_bytes() == b'car\n'
+    assert m.window.classify_history == history
+    assert m.window.file_path == str(m.image) and not m.window.dirty
+    assert m.session.errors[0][0] == 'Undo failed'
+    assert 'Kept copied dictionary' in m.window.statusBar().currentMessage()
+    if failure == 'move-error':
+        monkeypatch.setattr(shutil, 'move', real_move)
+        m.window.undo_classify()
+        assert events == ['prompt']
+        assert m.source.read_bytes() == OLD_ANNOTATION and list(m.dest.iterdir()) == []
+        assert m.window.classify_history == []
+
+
+def _files(directory):
+    return {p.name: p.read_bytes() for p in directory.iterdir() if p.is_file()} if directory.exists() else {}
+
+
+@pytest.mark.parametrize('preexisting', [None, 'frame.bmp', 'frame.json', 'frame.jpg'])
+def test_classify_destination_stems_keep_each_label_with_its_image(tmp_path, open_session, preexisting):
+    root, dest = tmp_path / 'photos', tmp_path / 'photos_good'
+    labels = tmp_path / 'labels'
+    labels.mkdir()
+    train, val = _make_images(root, 'train/frame.png', 'val/frame.jpg')
+    val_label = labels / 'val/frame.txt'
+    val_label.parent.mkdir()
+    val_label.write_bytes(OLD_ANNOTATION)
+    (val_label.parent / 'classes.txt').write_bytes(b'car\n')
+    before = [train.read_bytes(), val.read_bytes()]
+    if preexisting:
+        dest.mkdir()
+        (dest / preexisting).write_bytes(b'occupied')
+    session = open_session(root, labels)
+
+    _select(session.window, train)
+    session.window.classify_current_image('good')
+    assert session.window.file_path == str(val)
+    session.window.classify_current_image('good')
+
+    stems = ('frame_1', 'frame_2') if preexisting else ('frame', 'frame_1')
+    train_stem, val_stem = stems
+    expected = {train_stem + '.png': before[0], val_stem + '.jpg': before[1],
+                val_stem + '.txt': OLD_ANNOTATION, 'classes.txt': b'car\n'}
+    if preexisting:
+        expected[preexisting] = b'occupied'
+    assert _files(dest) == expected
+    assert not train.exists() and not val.exists() and not val_label.exists() and not session.errors
+    # Reopen the destination through the application and check ownership.
+    classified = open_session(dest, dest)
+    _select(classified.window, dest / (train_stem + '.png'))
+    assert _canvas_labels(classified.window) == []
+    _select(classified.window, dest / (val_stem + '.jpg'))
+    assert _canvas_labels(classified.window) == ['car']
+
+
+def test_classify_exact_path_collision_catches_directory(yolo_move, monkeypatch):
+    m = yolo_move
+    occupied = m.dest / 'a.png'
+    occupied.mkdir(parents=True)
+    listdir = os.listdir
+
+    def stale_list(directory):
+        return [] if Path(directory) == m.dest else listdir(directory)
+
+    monkeypatch.setattr(os, 'listdir', stale_list)
+    m.window.classify_current_image('good')
+
+    assert occupied.is_dir() and list(occupied.iterdir()) == []
+    assert (m.dest / 'a_1.png').is_file() and not m.image.exists()
+
+
+def test_classify_dictionary_is_excluded_from_destination_stems(tmp_path, open_session):
+    root, dest = tmp_path / 'photos', tmp_path / 'photos_good'
+    [image] = _make_images(root, 'classes.png')
+    dest.mkdir()
+    (dest / 'classes.txt').write_bytes(b'car\n')
+    (root / 'classes.txt').write_bytes(b'bike\n')
+    session = open_session(root, root)
+
+    session.window.classify_current_image('good')
+
+    assert (dest / image.name).is_file() and (dest / 'classes.txt').read_bytes() == b'car\n'
+    assert (root / 'classes.txt').read_bytes() == b'bike\n' and not session.errors
+
+
+@pytest.mark.parametrize('rows,src,dest,orphan,offender', [
+    pytest.param(b'', None, b'\xff', None, 'classes.txt', id='empty-unreadable-dest'),
+    pytest.param(OLD_ANNOTATION, b'car\n', b'\xff', None, 'classes.txt', id='nonempty-unreadable-dest'),
+    pytest.param(b'\xff', b'car\n', b'car\n', None, 'a.txt', id='annotation-undecodable'),
+    pytest.param(b'0 malformed\n', b'car\n', b'car\n', None, 'a.txt', id='annotation-malformed'),
+    pytest.param(b'0 nan 0.5 0.5 0.5\n', b'car\n', b'car\n', None, 'a.txt', id='annotation-nonfinite'),
+    pytest.param(b'3 ' + OLD_ANNOTATION[2:], b'car\n', b'car\n', None, 'a.txt', id='source-id-out-of-range'),
+    pytest.param(OLD_ANNOTATION, None, b'car\n', None, 'a.txt', id='source-missing'),
+    pytest.param(OLD_ANNOTATION, b'\xff', b'car\n', None, 'a.txt', id='source-unreadable'),
+    pytest.param(OLD_ANNOTATION, b'car\n', None, OLD_ANNOTATION, 'orphan.txt', id='nonempty-orphan'),
+    pytest.param(OLD_ANNOTATION, b'car\n', None, b'\xff', 'orphan.txt', id='unreadable-orphan'),
+    pytest.param(OLD_ANNOTATION, b'car\n', b'bike\n', None, 'classes.txt', id='different-used-name'),
+    pytest.param(b'1 ' + OLD_ANNOTATION[2:], b'car\nbike\n', b'car\n', None, 'classes.txt', id='missing-used-id'),
+])
+def test_classify_refuses_unverifiable_or_incompatible_destination(yolo_move, monkeypatch, rows, src, dest,
+                                                                  orphan, offender):
+    m = yolo_move
+    m.source.write_bytes(rows)
+    m.dest.mkdir()
+    if src is not None:
+        m.source_dict.write_bytes(src)
+    if dest is not None:
+        m.dest_dict.write_bytes(dest)
+    if orphan is not None:
+        (m.dest / 'orphan.txt').write_bytes(orphan)
+    before, source_before, image_before = _files(m.dest), _files(m.source.parent), m.image.read_bytes()
+    monkeypatch.setattr(os, 'makedirs', _unexpected)
+    monkeypatch.setattr(shutil, 'move', _unexpected)
+
+    m.window.classify_current_image('good')
+
+    assert _files(m.dest) == before and _files(m.source.parent) == source_before and m.image.read_bytes() == image_before
+    assert m.window.file_path == str(m.image) and not m.window.classify_history
+    [(title, message)] = m.session.errors
+    assert title == 'Classify failed' and m.source.name in message and offender in message and 'classes.txt' in message
+
+
+@pytest.mark.parametrize('decision', ['cancel', 'discard', 'save'])
+def test_classify_runs_yolo_preflight_after_edit_decision(yolo_move, monkeypatch, decision):
+    m = yolo_move
+    m.source.write_bytes(OLD_ANNOTATION)
+    m.source_dict.write_bytes(b'car\n')
+    m.dest.mkdir()
+    m.dest_dict.write_bytes(b'bike\n')
+    _select(m.window, m.image, FORMAT_YOLO)
+    _edit(m.session, ['car'], 'new')
+    events = []
+    _answer_prompt(monkeypatch, events, {'cancel': QMessageBox.Cancel, 'discard': QMessageBox.No,
+                                        'save': QMessageBox.Yes}[decision])
+    image_before = m.image.read_bytes()
+
+    m.window.classify_current_image('good')
+
+    assert events == ['prompt'] and m.window.file_path == str(m.image)
+    assert m.image.read_bytes() == image_before and _files(m.dest) == {'classes.txt': b'bike\n'}
+    assert not m.window.classify_history
+    if decision == 'cancel':
+        assert m.window.dirty and _canvas_labels(m.window) == ['new'] and not m.session.errors
+    else:
+        [(title, message)] = m.session.errors
+        assert title == 'Classify failed' and not m.window.dirty
+        if decision == 'discard':
+            assert 'edits were discarded' in message
+            assert _canvas_labels(m.window) == ['car'] and m.source.read_bytes() == OLD_ANNOTATION
+        else:
+            assert 'edits were discarded' not in message
+            assert _canvas_labels(m.window) == ['new']
+            assert [shape[0] for shape in YoloReader(str(m.source), m.window.image).get_shapes()] == ['new']
+
+
+@pytest.mark.parametrize('rows,dictionary,warning', [
+    pytest.param(b'', None, False, id='empty-no-dictionary'),
+    pytest.param(b' \t\r\n ', b'\xef\xbb\xbfcar\r\n', False, id='whitespace-with-dictionary'),
+    pytest.param(b'\xff', None, True, id='undecodable'),
+    pytest.param(b'not a row\n', None, True, id='malformed'),
+    pytest.param(OLD_ANNOTATION, None, True, id='source-missing'),
+    pytest.param(OLD_ANNOTATION, b'\xff', True, id='source-unreadable'),
+])
+def test_classify_moves_without_copying_unneeded_or_unverifiable_dictionary(yolo_move, rows, dictionary, warning):
+    m = yolo_move
+    m.source.write_bytes(rows)
+    if dictionary is not None:
+        side = m.dest_dict if not rows.strip() else m.source_dict
+        side.parent.mkdir(exist_ok=True)
+        side.write_bytes(dictionary)
+
+    m.window.classify_current_image('good')
+
+    assert (m.dest / 'a.txt').read_bytes() == rows and not m.source.exists()
+    assert (m.dest / 'a.png').is_file() and not m.image.exists() and not m.session.errors
+    if dictionary is not None and not rows.strip():
+        assert m.dest_dict.read_bytes() == dictionary
+    else:
+        assert not m.dest_dict.exists()
+    status = m.window.statusBar().currentMessage()
+    assert ('Warning:' in status and m.source.name in status) == warning
+
+
+def test_classify_compatible_dictionary_checks_only_used_indices_and_never_rewrites(yolo_move, monkeypatch):
+    m = yolo_move
+    m.source.write_bytes(OLD_ANNOTATION + b'2 ' + OLD_ANNOTATION[2:])
+    m.source_dict.write_bytes(b'\xef\xbb\xbfcar\r\nsource-only\r\nbike\r\n')
+    m.dest.mkdir()
+    original = b'car\ndest-only\nbike\nextra\n'
+    m.dest_dict.write_bytes(original)
+    os.utime(m.dest_dict, ns=(1_700_000_000_000_000_000,) * 2)
+    before = m.dest_dict.stat().st_mtime_ns
+    _edit(m.session, [], 'pending')
+    events = []
+    _answer_prompt(monkeypatch, events, QMessageBox.No)
+
+    m.window.classify_current_image('good')
+    reader = YoloReader(str(m.dest / 'a.txt'), m.window.image)
+    assert [shape[0] for shape in reader.get_shapes()] == ['car', 'bike']
+    _edit(m.session, [], 'pending on next')
+    m.window.undo_classify()
+
+    assert events == ['prompt', 'prompt']
+    assert m.dest_dict.read_bytes() == original and m.dest_dict.stat().st_mtime_ns == before
+    assert m.image.is_file() and m.source.is_file() and not m.session.errors
+
+
+@pytest.mark.parametrize('retain', [None, 'other-label', 'changed-bytes', 'replaced-file'])
+def test_classify_copied_dictionary_bytes_and_undo_ownership(yolo_move, retain):
+    m = yolo_move
+    data = b'\xef\xbb\xbfcar\r\nbike\r\n'
+    m.source_dict.write_bytes(data)
+    m.source.write_bytes(OLD_ANNOTATION)
+    m.dest.mkdir()
+    empty = m.dest / 'empty.txt'
+    empty.write_bytes(b' \n')
+
+    m.window.classify_current_image('good')
+
+    assert m.dest_dict.read_bytes() == data and m.source_dict.read_bytes() == data
+    assert (m.dest / 'a.txt').read_bytes() == OLD_ANNOTATION and (m.dest / 'a.png').is_file()
+    assert m.window.file_path == str(m.next_image)
+    expected = {'empty.txt': b' \n'}
+    if retain == 'other-label':
+        (m.dest / 'other.txt').write_bytes(OLD_ANNOTATION)
+        expected['other.txt'] = OLD_ANNOTATION
+    elif retain == 'changed-bytes':
+        data += b'bus\n'
+        m.dest_dict.write_bytes(data)
+    elif retain == 'replaced-file':
+        replacement = m.dest / 'replacement'
+        replacement.write_bytes(data)
+        replacement.replace(m.dest_dict)
+    if retain:
+        expected['classes.txt'] = data
+
+    m.window.undo_classify()
+
+    assert _files(m.dest) == expected and m.source.read_bytes() == OLD_ANNOTATION and m.image.is_file()
+    assert m.window.file_path == str(m.image) and not m.session.errors and not m.window.classify_history
+    assert ('Kept copied dictionary' in m.window.statusBar().currentMessage()) == bool(retain)
+
+
+@pytest.mark.parametrize('failure', ['exclusive-conflict', 'mid-write', 'label-move', 'rollback-move'])
+def test_classify_dictionary_copy_and_moves_roll_back_as_a_group(yolo_move, monkeypatch, failure):
+    m = yolo_move
+    m.source_dict.write_bytes(b'car\n')
+    m.source.write_bytes(OLD_ANNOTATION)
+    real_open, real_move = open, shutil.move
+    opens = []
+
+    class PartialWrite:
+        def __init__(self, handle):
+            self.handle = handle
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self.handle.close()
+
+        def fileno(self):
+            return self.handle.fileno()
+
+        def write(self, data):
+            self.handle.write(data[:1])
+            raise OSError('injected dictionary write failure')
+
+    def dictionary_open(path, mode='r', *args, **kwargs):
+        if Path(path) == m.dest_dict and 'b' in mode and mode != 'rb':
+            opens.append(mode)
+            if failure == 'exclusive-conflict':
+                m.dest_dict.write_bytes(b'concurrent\n')
+            handle = real_open(path, mode, *args, **kwargs)
+            if failure == 'mid-write':
+                return PartialWrite(handle)
+            return handle
+        return real_open(path, mode, *args, **kwargs)
+
+    def move(src, dest):
+        if Path(src) == m.source or (failure == 'rollback-move' and Path(dest) == m.image):
+            raise OSError('injected move failure')
+        return real_move(src, dest)
+
+    monkeypatch.setattr('labelImg.open', dictionary_open, raising=False)
+    monkeypatch.setattr(shutil, 'move', move)
+    m.window.classify_current_image('good')
+
+    assert opens == ['xb'] and not m.window.classify_history
+    assert m.source.read_bytes() == OLD_ANNOTATION and m.source_dict.read_bytes() == b'car\n'
+    assert m.window.file_path == str(m.image)
+    assert m.session.errors[0][0] == 'Classify failed'
+    if failure == 'exclusive-conflict':
+        assert _files(m.dest) == {'classes.txt': b'concurrent\n'} and m.image.is_file()
+    elif failure == 'rollback-move':
+        assert m.dest_dict.read_bytes() == b'car\n' and (m.dest / m.image.name).is_file()
+        assert not m.image.exists() and 'Kept copied dictionary' in m.window.statusBar().currentMessage()
+    else:
+        assert not m.dest.exists() and m.image.is_file()

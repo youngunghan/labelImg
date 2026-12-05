@@ -21,7 +21,7 @@ COCO는 이 포크가 지원하는 4번째 포맷이며, 나머지 셋(PascalVOC
 
 - **기본 대상**: `<저장 폴더>/annotations.json` — `Change Save Dir`로 지정한 저장 폴더(없으면 이미지가 있는
   폴더) 밑의 `annotations.json`(`COCO_DEFAULT_DATASET_NAME`, `libs/coco_io.py:21`)이다
-  (`coco_dataset_target`, `labelImg.py:974-992`).
+  (`coco_dataset_target`, `labelImg.py:1080-1098`).
 - **File → Import COCO...** / **File → Export COCO...**(`labelImg.py:488-491`, 단축키 없음)로 다른 json을
   명시적으로 고를 수 있다. 한 번 고르면 그 파일이 이후 저장·자동저장의 대상으로 세션 내내 고정된다
   (`self.coco_dataset_path`, `labelImg.py:3200, 3230`).
@@ -78,7 +78,7 @@ COCO는 이 포크가 지원하는 4번째 포맷이며, 나머지 셋(PascalVOC
 - 최상위가 **list**면 → CreateML
 
 이미지를 열 때는 기본 위치, 소유권이 확인된 플랫 위치 순으로 사이드카를 확인한다. 각 위치에서는 가장 최신의 읽을 수 있는 사이드카를 연다. 시각이 같으면 VOC → YOLO → CreateML JSON 순서로 고른다. 읽을 수 없는 후보가 있거나 수정 시각을 확인할 수 없어 선택이 모호하면 해당 위치의 사이드카를 열지 않고 사용자의 선택을 기다린다. COCO로 판별된 JSON은 수정 시각 비교에서 제외한다.
-사이드카가 선택되지 않으면 COCO 데이터셋을 확인한다(`_annotation_source`, `labelImg.py:1955`).
+사이드카가 선택되지 않으면 COCO 데이터셋을 확인한다(`_annotation_source`, `labelImg.py:2083`).
 [저장 경로와 자동 탐색](../reference/formats.md#저장-경로와-자동-탐색)
 저장 대상으로 따로 지정하지 않은 기본 `annotations.json`이 다른 용도의 파일이면 조용히 건너뛰므로 COCO로 전환되지 않는다. COCO 구조의 기본 파일이 검증에 실패하면 오류를 표시하고 해당 파일에 덮어쓰기를 막으며 기존 포맷을 유지한다. 유효한 COCO 데이터셋에 현재 이미지 항목이 있으면 자동 로드 시 COCO로 전환한다. 섹션이 생략되면 빈 목록으로 처리한다. 목록이 아닌 섹션이나 형식이 잘못된 `bbox`는 로드와 병합 모두에서 오류로 처리한다.
 

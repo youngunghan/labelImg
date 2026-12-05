@@ -788,9 +788,14 @@ def close_case(dataset, open_session, monkeypatch):
     return s, target, settings_calls
 
 
-def test_close_yes_failed_save_keeps_window_open_and_annotation_intact(close_case, monkeypatch):
-    """[must-fail-on-base] A real refused close keeps edits and still persists settings."""
+@pytest.mark.parametrize('existing_settings', [True, False], ids=['existing-settings', 'absent-settings'])
+def test_close_yes_failed_save_keeps_window_open_and_annotation_intact(close_case, monkeypatch, existing_settings):
+    """A refused close preserves edits and leaves the settings path untouched."""
     s, target, settings_calls = close_case
+    settings_path = Path(s.window.settings.path)
+    if existing_settings:
+        settings_path.write_bytes(b'pre-existing settings bytes')
+    settings_before = settings_path.read_bytes() if existing_settings else None
     events, attempts = [], []
     _answer_prompt(monkeypatch, events, QMessageBox.Yes)
     _fail_voc_writer(monkeypatch, attempts)
@@ -804,7 +809,8 @@ def test_close_yes_failed_save_keeps_window_open_and_annotation_intact(close_cas
     assert result is False and s.window.isVisible()
     assert _document_state(s.window) == before
     assert target.read_bytes() == original
-    assert settings_calls == [True] and Path(s.window.settings.path).is_file()
+    assert settings_calls == []
+    assert (settings_path.read_bytes() if settings_path.exists() else None) == settings_before
 
 
 def test_close_no_persists_settings_without_saving_labels(close_case, monkeypatch):
