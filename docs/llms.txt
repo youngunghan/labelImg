@@ -32,4 +32,4 @@
 ## Source of truth
 - 코드: `labelImg.py`, `libs/*.py`, `tools/label_to_csv.py`
 - 빌드: `Makefile`, `setup.py`, `resources.qrc`, `requirements/`
-- 버전: `libs/__init__.py` (1.8.6+fork.9, 릴리스 태그 `v1.8.6-fork.9`)
+- 버전: `libs/__init__.py`의 master 버전은 `1.8.6+fork.9`이며, 릴리스되면 대응 태그는 `v1.8.6-fork.9`가 된다. 최신 공개 릴리스는 `v1.8.6-fork.8`이다.

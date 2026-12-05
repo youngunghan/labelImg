@@ -15,7 +15,7 @@
    del %USERPROFILE%\.labelImgSettings.pkl   # Windows
    ```
 
-`make clean`도 이 파일을 지운다. 내부적으로 `Reset All`은 `Settings.reset()`(파일 삭제 + 메모리 초기화) 후 창을 닫고 `QProcess.startDetached`로 앱을 재시작한다(`labelImg.py:2832-2836`). 단, 재시작은 `os.path.abspath(__file__)`(파이썬 스크립트 경로)를 직접 실행하는 방식이라 Windows나 빌드된 exe에서는 자동 재시작이 안 될 수 있다 — 그 경우 창이 닫힌 뒤 수동으로 다시 실행하면 된다(설정 초기화 자체는 완료된 상태).
+`make clean`도 이 파일을 지운다. 내부적으로 `Reset All`은 `Settings.reset()`(파일 삭제 + 메모리 초기화) 후 창을 닫고 `QProcess.startDetached`로 앱을 재시작한다(`labelImg.py:3051-3055`). 단, 재시작은 `os.path.abspath(__file__)`(파이썬 스크립트 경로)를 직접 실행하는 방식이라 Windows나 빌드된 exe에서는 자동 재시작이 안 될 수 있다 — 그 경우 창이 닫힌 뒤 수동으로 다시 실행하면 된다(설정 초기화 자체는 완료된 상태).
 
 > 설정 로더(`Settings.load`)는 손상된 pkl을 무시하고 빈 설정으로 동작한다(GUI에는 에러가 뜨지 않고, 콘솔 실행 시에만 `Loading setting failed`가 출력된다 — `libs/settings.py:37`). "왜 설정이 안 먹지" 싶으면 파일 삭제가 가장 확실하다.
 
@@ -49,7 +49,7 @@ YOLO와 CreateML은 difficult를 저장하지 않으며, 읽을 때 모든 박�
 
 ### Open으로 단일 파일을 열었더니 File List가 사라짐
 
-`load_file`은 열려는 파일이 현재 이미지 목록(`m_img_list`)에 없으면 File List를 비운다(`labelImg.py:1861-1870`). 폴더 단위로 작업하려면 `Open Dir`을 쓰라.
+`load_file`은 열려는 파일이 현재 이미지 목록(`m_img_list`)에 없으면 File List를 비운다(`labelImg.py:1986-2018`). 폴더 단위로 작업하려면 `Open Dir`을 쓰라.
 
 ### 한글(비ASCII) 클래스명이 깨진다
 

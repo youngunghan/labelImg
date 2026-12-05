@@ -32,7 +32,7 @@ labelImg는 같은 화면 작업 결과를 **네 가지 포맷**으로 저장할
 
 ### YOLO — 학습기 친화적 정규화 txt + classes.txt
 
-한 줄에 박스 하나를 `class_index cx cy w h`로 쓴다. 좌표는 이미지 크기로 정규화해 소수점 여섯 자리로 기록한다(`libs/yolo_io.py:251`). 라벨 TXT 바로 옆의 `classes.txt`에서 0부터 시작하는 인덱스를 이름에 대응시킨다(`libs/yolo_io.py:264-266, 289-290, 303`). YOLO에는 difficult가 없어 다시 읽으면 항상 `False`다(`libs/yolo_io.py:340-341`).
+한 줄에 박스 하나를 `class_index cx cy w h`로 쓴다. 좌표는 이미지 크기로 정규화해 소수점 여섯 자리로 기록한다(`libs/yolo_io.py:251`). 라벨 TXT 바로 옆의 `classes.txt`에서 0부터 시작하는 인덱스를 이름에 대응시킨다(`libs/yolo_io.py:264-266, 289-290, 303`). YOLO에는 difficult가 없어 다시 읽으면 항상 `False`다(`libs/yolo_io.py:323-324`).
 
 기존 사전 순서는 이전에 쓴 모든 유효한 ID가 가리키는 이름을 결정한다. 새 이름만 끝에 추가하면 이 참조가 유지된다. 중복 인덱스도 남겨 두고, 새 박스에는 같은 이름의 첫 번째 ID를 쓴다. 읽기 결과가 같은 사전의 바이트는 유지한다. 읽을 때 사전 양끝의 빈 줄은 인덱스를 차지하지 않으므로 확장 시 사라질 수 있다.
 
@@ -56,13 +56,13 @@ VOC·YOLO·CreateML은 `R/train/0001.png`에 대해 `S/train/0001.<ext>`처럼 �
 
 COCO는 `images[]`·`annotations[]`·`categories[]`에 여러 이미지의 데이터를 모아 저장한다.
 
-- **고정된 데이터셋 대상**을 하나 갖는다 — `coco_dataset_target()`(`labelImg.py:1080-1097`)이 사용자가 Import/Export COCO...로 지정한 경로, 없으면 저장 폴더의 `annotations.json`(`COCO_DEFAULT_DATASET_NAME`, `libs/coco_io.py:21`)을 돌려준다. File 메뉴의 **Import COCO...** / **Export COCO...** 액션(`labelImg.py:488-491`)이 이 대상을 명시적으로 바꾼다.
-- `save_file`은 COCO 데이터셋 타깃으로 바로 분기한다(`labelImg.py:2460-2466`). `annotation_save_target`이 디스패치와 저장 상태 표시에 같은 데이터셋 경로를 전달하며, `save_labels`가 그 JSON에 현재 이미지 항목을 저장한다(`labelImg.py:1354-1356, 1582-1658`). 자동 로드는 선택된 사이드카가 없을 때 데이터셋을 확인한다(`labelImg.py:1975-1980`).
+- **고정된 데이터셋 대상**을 하나 갖는다 — `coco_dataset_target()`(`labelImg.py:1092-1109`)이 사용자가 Import/Export COCO...로 지정한 경로, 없으면 저장 폴더의 `annotations.json`(`COCO_DEFAULT_DATASET_NAME`, `libs/coco_io.py:21`)을 돌려준다. File 메뉴의 **Import COCO...** / **Export COCO...** 액션(`labelImg.py:606-609`)이 이 대상을 명시적으로 바꾼다.
+- `save_file`은 COCO 데이터셋 타깃으로 바로 분기한다(`labelImg.py:2601-2617`). `annotation_save_target`이 디스패치와 저장 상태 표시에 같은 데이터셋 경로를 전달하며, `save_labels`가 그 JSON에 현재 이미지 항목을 저장한다(`labelImg.py:1494-1504, 1722-1775`). 자동 로드는 선택된 사이드카가 없을 때 데이터셋을 확인한다(`labelImg.py:2194-2230`).
 - 실제 쓰기는 `COCOWriter.save`(`libs/coco_io.py:401`)의 **read-modify-write 병합**이다. 변경하지 않은 annotation 행은 ID와 전체 필드가 유지되고, 삭제된 일반 박스는 제거되며 새 박스만 새 행으로 추가된다. 이동·크기 변경은 기하 필드를 갱신하고 segmentation/keypoints 등의 공간 데이터를 제거하며, 라벨 변경은 category만 바꾼다. 다른 이미지의 행과 편집하지 않은 crowd/숨김 행은 유지된다.
 - 이미지 키는 **basename이 아니라 데이터셋 파일 기준 상대경로**다(`dataset_relative_name`, `libs/coco_io.py:38-69`). labelImg는 폴더를 재귀 스캔하므로 `train/0001.jpg`와 `val/0001.jpg`가 같은 파일명을 가져도 별도 이미지로 식별한다. 다른 도구가 남긴 bare-basename 항목은 후보가 유일할 때만 채택·마이그레이션한다(`libs/coco_io.py:192-206`).
 - 새 박스와 위치·크기를 바꾼 박스는 `[x, y, width, height]`의 `bbox`, `width * height`의 `area`, `iscrowd: 0`으로 쓴다(`libs/coco_io.py:335-338`). 기존에 변경하지 않은 행의 `iscrowd`와 나머지 필드는 유지된다.
 - `category_id ↔ name` 매핑은 병합에도 **안정적**이다 — `sync_categories`(`libs/coco_io.py:289-301`)는 파일에 이미 있는 이름은 기존 id를 재사용하고, 새 이름에만 다음 id를 새로 붙인다. 매 저장마다 카테고리를 다시 번호 매기면 이미 저장된 다른 이미지의 주석이 조용히 재라벨링되기 때문이다.
-- COCO 스키마에는 `difficult`/`verified` 슬롯이 없다 — 둘 다 저장 시 폐기되고(`add_bnd_box`가 difficult를 받아도 버림, `libs/coco_io.py:280-287`; writer에 verified 필드 자체가 없음) 읽을 때는 항상 `False`로 돌아온다(`libs/coco_io.py:470`). `verify_image`가 COCO 포맷일 때 이 사실을 상태바로 알린다(`labelImg.py:2376`).
+- COCO 스키마에는 `difficult`/`verified` 슬롯이 없다 — 둘 다 저장 시 폐기되고(`add_bnd_box`가 difficult를 받아도 버림, `libs/coco_io.py:280-287`; writer에 verified 필드 자체가 없음) 읽을 때는 항상 `False`로 돌아온다(`libs/coco_io.py:470`). `verify_image`가 COCO 포맷일 때 이 사실을 상태바로 알린다(`labelImg.py:2473-2496`).
 
 CreateML과 COCO는 `.json` 확장자를 공유한다. 사이드카와 Open Annotation은 최상위 객체에 `images`·`annotations`·`categories` 중 한 키라도 있으면 COCO로 읽고, 그 외에는 CreateML 리스트를 기대한다.
 
@@ -70,7 +70,7 @@ CreateML과 COCO는 `.json` 확장자를 공유한다. 사이드카와 Open Anno
 
 ## 포맷 전환
 
-현재 포맷은 `MainWindow.label_file_format`(`LabelFileFormat` enum, `libs/labelFile.py:19-24` — `PASCAL_VOC`/`YOLO`/`CREATE_ML`/`COCO`)으로 추적된다. 툴바의 포맷 버튼(`change_format`, `labelImg.py:1006`)을 누르면 **`PASCAL_VOC → YOLO → CREATE_ML → COCO → PASCAL_VOC` 순으로 4단계 순환**하고(`labelImg.py:874-884` — COCO는 세 번째가 아니라 네 번째로 추가됐다), `set_format`(`labelImg.py:981`)이 버튼의 텍스트/아이콘과 함께 클래스 변수 `LabelFile.suffix`(`.xml`/`.txt`/`.json`)를 바꾼다. COCO도 `.json`을 쓰므로 `LabelFile.suffix`만으로는 COCO와 CreateML을 구분할 수 없다 — `is_label_file`(`libs/labelFile.py:188-191`)이 확장자만 보는 것은 여전하고, 실제 구분은 위 `.json` 내용 스니핑이 담당한다. 마지막 사용 포맷은 `SETTING_LABEL_FILE_FORMAT` 키로 영속화된다.
+현재 포맷은 `MainWindow.label_file_format`(`LabelFileFormat` enum, `libs/labelFile.py:19-24` — `PASCAL_VOC`/`YOLO`/`CREATE_ML`/`COCO`)으로 추적된다. 툴바의 포맷 버튼(`change_format`, `labelImg.py:1006`)을 누르면 **`PASCAL_VOC → YOLO → CREATE_ML → COCO → PASCAL_VOC` 순으로 4단계 순환**하고(`labelImg.py:1006-1017` — COCO는 세 번째가 아니라 네 번째로 추가됐다), `set_format`(`labelImg.py:981`)이 버튼의 텍스트/아이콘과 함께 클래스 변수 `LabelFile.suffix`(`.xml`/`.txt`/`.json`)를 바꾼다. COCO도 `.json`을 쓰므로 `LabelFile.suffix`만으로는 COCO와 CreateML을 구분할 수 없다 — `is_label_file`(`libs/labelFile.py:188-191`)이 확장자만 보는 것은 여전하고, 실제 구분은 위 `.json` 내용 스니핑이 담당한다. 마지막 사용 포맷은 `SETTING_LABEL_FILE_FORMAT` 키로 영속화된다.
 
 ## Reader/Writer 대칭과 공통 인터페이스
 
@@ -81,7 +81,7 @@ writer 인터페이스는 완전히 대칭이 아니다. `PascalVocWriter`·`YOL
 ## 설계상 함정 / 비대칭 (요약)
 
 - VOC는 difficult를 보존한다. YOLO·CreateML·COCO는 다시 읽을 때 모든 박스의 difficult가 `False`다.
-- **verified 비대칭**: VOC(XML 속성)·CreateML(JSON 필드)만 verified를 저장한다. YOLO는 애초에 슬롯이 없고, COCO는 슬롯이 없어 폐기된다(`verify_image`가 COCO일 때 상태바로 알림, `labelImg.py:2376`).
+- **verified 비대칭**: VOC(XML 속성)·CreateML(JSON 필드)만 verified를 저장한다. YOLO는 애초에 슬롯이 없고, COCO는 슬롯이 없어 폐기된다(`verify_image`가 COCO일 때 상태바로 알림, `labelImg.py:2473-2496`).
 - **색상은 어떤 포맷에도 안 들어간다**: `format_shape`는 색을 직렬화하지만 어떤 writer도 색을 기록하지 않는다 — 색은 화면 표시용일 뿐 라벨 파일엔 없다.
 - VOC와 CreateML은 파일 전체의 필수 필드를 검증하고, COCO는 데이터셋 섹션과 제공된 `bbox`를 검증한다. 파싱 실패 시 오류를 표시하고 그 파일의 박스는 로드하지 않는다. 현재 이미지에서 읽기에 실패한 경로는 이미지를 다시 열 때까지 저장할 수 없다. YOLO는 파일 수준 오류를 표시하고, 개별 불량 라인(NaN/inf 좌표 포함)은 건너뛰어 상태바에 개수를 표시한다.
 - VOC·CreateML·COCO 저장은 직렬화한 전체 내용을 대상 폴더의 임시 파일에 기록하고 동기화한 뒤 교체한다. 교체가 성공할 때까지 기존 파일의 바이트가 유지된다. CreateML과 COCO는 기존 파일을 검증한 뒤 병합한다.
@@ -90,6 +90,6 @@ writer 인터페이스는 완전히 대칭이 아니다. `PascalVocWriter`·`YOL
 
 ## 저장 실패와 화면 전환
 
-저장이 실패하거나 취소되면 변경 상태와 현재 이미지를 유지한다. Open Dir는 폴더 선택 후 현재 이미지의 저장 여부를 확인하고, 동의한 다음 루트를 바꾸고 첫 이미지를 불러온다. 창 닫기가 승인되면 `closeEvent`가 설정을 저장한다. 저장 실패나 취소로 닫기가 거부되면 창과 설정 파일은 그대로 유지된다(`labelImg.py:2258-2315`). 파일 목록의 더블 클릭은 자동 저장 또는 저장·폐기 확인을 거친다. 저장 실패나 취소로 전환이 중단되면 현재 이미지의 행을 다시 선택한다(`labelImg.py:1294`). 수동 Change Save Dir도 선택에 성공하면 어노테이션을 다시 로드한다. Delete Image는 파일명을 확인하고 미저장 편집을 처리한 뒤 이미지 파일만 영구 삭제한다. 라벨 파일은 보존한다(`labelImg.py:2650`). Reset All은 창 닫기 전에 설정을 지운 뒤 재시작을 시도한다(`labelImg.py:3017-3021`).
+저장이 실패하거나 취소되면 변경 상태와 현재 이미지를 유지한다. Open Dir는 폴더 선택 후 현재 이미지의 저장 여부를 확인하고, 동의한 다음 루트를 바꾸고 첫 이미지를 불러온다. 창 닫기가 승인되면 `closeEvent`가 설정을 저장한다. 저장 실패나 취소로 닫기가 거부되면 창과 설정 파일은 그대로 유지된다(`labelImg.py:2270-2318`). 파일 목록의 더블 클릭은 자동 저장 또는 저장·폐기 확인을 거친다. 저장 실패나 취소로 전환이 중단되면 현재 이미지의 행을 다시 선택한다(`labelImg.py:1306-1340`). 수동 Change Save Dir도 선택에 성공하면 어노테이션을 다시 로드한다. Delete Image는 파일명을 확인하고 미저장 편집을 처리한 뒤 이미지 파일만 영구 삭제한다. 라벨 파일은 보존한다(`labelImg.py:2662-2685`). Reset All은 창 닫기 전에 설정을 지운 뒤 재시작을 시도한다(`labelImg.py:3051-3055`).
 
 관련: [../reference/formats.md](../reference/formats.md) · [architecture.md](architecture.md) · [ml-assist-architecture.md](ml-assist-architecture.md) §리스크 7·8 (COCO 데이터셋 레인·`.json` 충돌의 설계 검증 배경)

@@ -8,14 +8,14 @@
 
 ## 왜 새 클래스인가 — 분류 기능이 남긴 교훈
 
-포크가 이미 붙인 이미지 분류 기능은 **`MainWindow`에 직접 용접된 약 285줄**이다(`classify_current_image` `labelImg.py:2689` ~ `rebuild_classify_actions` 끝 `labelImg.py:2816-2830`). 동작은 하지만, 이것이 **반복하면 안 되는 성장 패턴**이다. `MainWindow` 클래스는 이미 `labelImg.py:302`부터 파일 끝 직전까지 약 3,000줄이다. 추론 서비스·어시스트 컨트롤러·능동학습·SAM을 같은 방식으로 얹으면 600~1,000줄이 더 붙는다.
+포크가 이미 붙인 이미지 분류 기능은 **`MainWindow`에 직접 용접된 약 285줄**이다(`classify_current_image` `labelImg.py:2689` ~ `rebuild_classify_actions` 끝 `labelImg.py:2689-2692, 3035-3049`). 동작은 하지만, 이것이 **반복하면 안 되는 성장 패턴**이다. `MainWindow` 클래스는 이미 `labelImg.py:420`부터 파일 끝 직전까지 약 3,000줄이다. 추론 서비스·어시스트 컨트롤러·능동학습·SAM을 같은 방식으로 얹으면 600~1,000줄이 더 붙는다.
 
-> **이 예측은 Phase 1에서 검증됐다.** 추론 서비스 + 어시스트 컨트롤러 + provisional 도형 + COCO 레인이 다 들어왔는데도 `MainWindow`가 얻은 것은 **배선뿐**이다: import 2줄(`labelImg.py:61-62`), 생성 3줄(`labelImg.py:675-677`), 액션 등록(`labelImg.py:699-702`·`labelImg.py:734-735`), `toggle_actions`의 후처리(`labelImg.py:1039-1050`), 저장 초크포인트의 **필터 1줄**(`labelImg.py:1614`). AI 행위 자체는 `MainWindow` 안에 **한 줄도 없다.**
+> **이 예측은 Phase 1에서 검증됐다.** 추론 서비스 + 어시스트 컨트롤러 + provisional 도형 + COCO 레인이 다 들어왔는데도 `MainWindow`가 얻은 것은 **배선뿐**이다: import 2줄(`labelImg.py:55-60`), 생성 3줄(`labelImg.py:793-795`), 액션 등록(`labelImg.py:817-825`·`labelImg.py:827-828, 853-854`), `toggle_actions`의 후처리(`labelImg.py:1157-1168`), 저장 초크포인트의 **필터 1줄**(`labelImg.py:1747-1754`). AI 행위 자체는 `MainWindow` 안에 **한 줄도 없다.**
 
 동시에, 분류 기능은 **따라 해야 할 좋은 패턴**도 남겼다: 액션을 **동적으로 만들어 등록**하는 방식이다.
 
 - `create_classify_actions()`(`labelImg.py:2963`)가 설정에서 (단축키, 이름) 쌍을 읽어 `QAction` 리스트를 만든다.
-- 만들어진 액션은 File 메뉴 튜플에 `+ tuple(self.classify_actions)`로 합쳐지고(`labelImg.py:733-734`), 이미지 의존 액션 집합 `onLoadActive`에도 합쳐진다(`labelImg.py:699-702`).
+- 만들어진 액션은 File 메뉴 튜플에 `+ tuple(self.classify_actions)`로 합쳐지고(`labelImg.py:849-852`), 이미지 의존 액션 집합 `onLoadActive`에도 합쳐진다(`labelImg.py:817-825`).
 - `toggle_actions()`(`labelImg.py:1145-1156`)가 `onLoadActive`를 일괄 enable/disable 한다 — 이미지가 열려야 켜지는 액션은 **여기에 등록만 하면 된다.**
 
 `AssistController.create_actions()`(`libs/assist/controller.py:490-549`)와 `load_active_actions()`(`libs/assist/controller.py:585-597`)가 정확히 이 패턴을 그대로 쓴다.
@@ -28,8 +28,8 @@
 
 | 객체 | 책임 | MainWindow와의 관계 | 현황 |
 |---|---|---|---|
-| `InferenceService` (QObject)<br/>`libs/inference/service.py:186` | 모델 백엔드를 들고 스레드풀에서 추론을 돌리고 결과를 시그널로 낸다 | 생성·소유·시그널 연결만 (`labelImg.py:675`) | Phase 1c 완료 |
-| `AssistController` (QObject)<br/>`libs/assist/controller.py:177` | AI 액션, provisional 도형 수명주기, 임계값, 능동학습 재정렬(Phase 4) | 생성·소유, 액션을 메뉴/`onLoadActive`에 등록만 (`labelImg.py:676-677`, `labelImg.py:699-702`) | Phase 1c + 4 완료 |
+| `InferenceService` (QObject)<br/>`libs/inference/service.py:186` | 모델 백엔드를 들고 스레드풀에서 추론을 돌리고 결과를 시그널로 낸다 | 생성·소유·시그널 연결만 (`labelImg.py:793`) | Phase 1c 완료 |
+| `AssistController` (QObject)<br/>`libs/assist/controller.py:177` | AI 액션, provisional 도형 수명주기, 임계값, 능동학습 재정렬(Phase 4) | 생성·소유, 액션을 메뉴/`onLoadActive`에 등록만 (`labelImg.py:794-795`, `labelImg.py:817-825`) | Phase 1c + 4 완료 |
 
 `MainWindow`는 **Qt 껍데기로 남는다.** 새 기능의 코드는 `MainWindow` 메서드 안이 아니라 컨트롤러 안에 있다.
 
@@ -41,7 +41,7 @@
 
 > **AI 경계는 `Detection`/`Mask` 데이터클래스로만 말한다. `Shape`도 Qt도 절대 노출하지 않는다.**
 
-`libs/inference/`의 코어(`types`·`backend`·`stub`·`registry`)는 PyQt5를 import하지 않는다 — 패키지 `__init__`의 지연 export 테이블 `_LAZY_EXPORTS`(`libs/inference/__init__.py:50-62`)에는 애초에 `service` 항목이 없다: Qt를 아는 유일한 모듈(`service.py`)은 그 테이블에도, `__getattr__`(`:65-74`)이 처리하는 이름에도 없어서 `import libs.inference`는 그 모듈을 아예 import하지 않는다 — "지연 re-export"가 아니라 **"목록에서 처음부터 빠져 있음"**이다. `InferenceService`가 필요한 호출자는 `from libs.inference.service import InferenceService`(`labelImg.py:58`)처럼 **직접** import한다. 모델·백엔드·스레드는 순수 데이터(dataclass, numpy 배열 또는 `RawImage`)만 주고받는다. **UI 경계에서만** 얇은 어댑터(`detection_to_shape` — `libs/assist/suggestion.py:42-58`)가 `Detection → Shape`로 변환한다.
+`libs/inference/`의 코어(`types`·`backend`·`stub`·`registry`)는 PyQt5를 import하지 않는다 — 패키지 `__init__`의 지연 export 테이블 `_LAZY_EXPORTS`(`libs/inference/__init__.py:50-62`)에는 애초에 `service` 항목이 없다: Qt를 아는 유일한 모듈(`service.py`)은 그 테이블에도, `__getattr__`(`:65-74`)이 처리하는 이름에도 없어서 `import libs.inference`는 그 모듈을 아예 import하지 않는다 — "지연 re-export"가 아니라 **"목록에서 처음부터 빠져 있음"**이다. `InferenceService`가 필요한 호출자는 `from libs.inference.service import InferenceService`(`labelImg.py:55-60`)처럼 **직접** import한다. 모델·백엔드·스레드는 순수 데이터(dataclass, numpy 배열 또는 `RawImage`)만 주고받는다. **UI 경계에서만** 얇은 어댑터(`detection_to_shape` — `libs/assist/suggestion.py:42-58`)가 `Detection → Shape`로 변환한다.
 
 이 심이 있어야 나중에 SAM·폴리곤이 **Phase 1 코드를 다시 쓰지 않고** 접붙는다. 심이 없으면 백엔드가 `Shape`를 알게 되고, `Shape`가 사각형에 묶여 있으므로(→ [§리스크 6](#6-사각형-결합의-벽--가장-비싼-미래-리워크)) 백엔드까지 사각형에 묶인다.
 
@@ -177,14 +177,14 @@ letterbox(패딩·스케일) 역변환은 **백엔드 안에서** 끝난다 — 
 
 예측은 `provisional=True` + `confidence`가 붙은 `Shape`(`libs/shape.py:57`)가 되어 캔버스에 올라간다. 세 가지가 걸려 있다.
 
-**1. 캔버스에만 올리면 안 된다.** `AssistController`는 각 provisional 도형을 **반드시 `add_label`(`labelImg.py:1386`)로도 등록**한다(`libs/assist/controller.py:946-950`). 선택 처리 경로가 `shapes_to_items`(`labelImg.py:1238`에서 채워짐)를 조회하고, `remove_label`(`labelImg.py:1389-1405`)은 `self.shapes_to_items[shape]`를 **가드 없이 인덱싱**한다(`labelImg.py:1253-1255`) — 캔버스에만 있는 도형을 선택/삭제하면 `KeyError`다.
+**1. 캔버스에만 올리면 안 된다.** `AssistController`는 각 provisional 도형을 **반드시 `add_label`(`labelImg.py:1386`)로도 등록**한다(`libs/assist/controller.py:946-950`). 선택 처리 경로가 `shapes_to_items`(`labelImg.py:502-503`에서 채워짐)를 조회하고, `remove_label`(`labelImg.py:1389-1405`)은 `self.shapes_to_items[shape]`를 **가드 없이 인덱싱**한다(`labelImg.py:1401-1408`) — 캔버스에만 있는 도형을 선택/삭제하면 `KeyError`다.
 
-반대 방향의 배선도 필요했다: `remove_label`은 **자기가 지운 모든 도형을 컨트롤러에 되돌려 보고**한다(`labelImg.py:1259-1260` → `discard_shape` `libs/assist/controller.py:897-914`). 사용자가 제안 박스 하나를 평범한 "Delete RectBox"로 지웠을 때 컨트롤러가 그 사실을 모르면, 죽은 `Shape` 참조를 들고 있다가 다음 임계값 변경에서 그것을 두 번째로 지우려 든다(`list.remove(x)` → `ValueError`).
+반대 방향의 배선도 필요했다: `remove_label`은 **자기가 지운 모든 도형을 컨트롤러에 되돌려 보고**한다(`labelImg.py:1410-1415` → `discard_shape` `libs/assist/controller.py:897-914`). 사용자가 제안 박스 하나를 평범한 "Delete RectBox"로 지웠을 때 컨트롤러가 그 사실을 모르면, 죽은 `Shape` 참조를 들고 있다가 다음 임계값 변경에서 그것을 두 번째로 지우려 든다(`list.remove(x)` → `ValueError`).
 
-**2. 디스크에는 절대 안 나간다 — 필터는 단 하나.** 모든 저장 경로(`Ctrl+S` → `save_file` `labelImg.py:2601`, 다음/이전 이미지 자동저장 → `open_next_image`의 `auto_saving` 분기 `labelImg.py:2410-2420`와 `open_prev_image`의 같은 분기 `labelImg.py:2380-2392`, verify → `verify_image` `labelImg.py:2473`, Export COCO)는 전부 `_save_file`(`labelImg.py:2646`)을 거쳐 **`save_labels`(`labelImg.py:1722`) 하나로 수렴**한다. 직렬화 대상은 그 안의 한 줄이다:
+**2. 디스크에는 절대 안 나간다 — 필터는 단 하나.** 모든 저장 경로(`Ctrl+S` → `save_file` `labelImg.py:2601`, 다음/이전 이미지 자동저장 → `open_next_image`의 `auto_saving` 분기 `labelImg.py:2551-2577`와 `open_prev_image`의 같은 분기 `labelImg.py:2521-2550`, verify → `verify_image` `labelImg.py:2473`, Export COCO)는 전부 `_save_file`(`labelImg.py:2646`)을 거쳐 **`save_labels`(`labelImg.py:1722`) 하나로 수렴**한다. 직렬화 대상은 그 안의 한 줄이다:
 
 ```python
-# labelImg.py:1614 — THE provisional filter
+# labelImg.py:1747-1754 — THE provisional filter
 canvas_shapes = [shape for shape in self.canvas.shapes if not shape.provisional]
 ```
 
@@ -269,7 +269,7 @@ canvas_shapes = [shape for shape in self.canvas.shapes if not shape.provisional]
 
 > **⬜ 열림** — 영구적 규율 리스크.
 
-컨트롤러 2개로 완화하지만, **진짜 리스크는 규율이다.** "여기 한 줄만"이라며 AI 분기를 `MainWindow` 메서드 안에 넣기 시작하면 분류 기능(`labelImg.py:2537-2830`)이 그랬듯 몇 백 줄이 다시 쌓인다. `MainWindow`가 만져도 되는 것: 컨트롤러 **생성·소유·배선**, 액션을 메뉴와 `onLoadActive`(`labelImg.py:817-820`)에 등록, 저장 초크포인트의 **필터 1줄**. 그 이상은 컨트롤러 안이다.
+컨트롤러 2개로 완화하지만, **진짜 리스크는 규율이다.** "여기 한 줄만"이라며 AI 분기를 `MainWindow` 메서드 안에 넣기 시작하면 분류 기능(`labelImg.py:420-423`)이 그랬듯 몇 백 줄이 다시 쌓인다. `MainWindow`가 만져도 되는 것: 컨트롤러 **생성·소유·배선**, 액션을 메뉴와 `onLoadActive`(`labelImg.py:817-820`)에 등록, 저장 초크포인트의 **필터 1줄**. 그 이상은 컨트롤러 안이다.
 
 Phase 1은 이 선을 지켰다(위 §왜 새 클래스인가의 배선 목록). Phase 2·4에서도 지켰고, 남은 Phase 3·5~6에서도 지켜야 한다.
 
@@ -341,10 +341,10 @@ VOC/YOLO/CreateML은 **이미지별 사이드카 경로를 유도해서 현재 �
 
 따라서 **COCO는 데이터셋 수준의 Import/Export 레인**으로 뒀다:
 
-- **명시적 데이터셋 대상**을 갖는다 — `coco_dataset_target()`(`labelImg.py:1080-1097`), 기본값은 저장 폴더의 `annotations.json`(`COCO_DEFAULT_DATASET_NAME` `libs/coco_io.py:21`). Import/Export COCO... 액션(`labelImg.py:488-491`)이 이를 덮어쓴다.
-- 저장 분기는 현재 이미지 항목을 **그 고정된 파일에 병합**한다 — `annotation_save_target`이 데이터셋 경로를 결정하고(`labelImg.py:1354-1356`), `save_labels`가 COCO 분기에서 그 타깃을 사용하며(`labelImg.py:1635-1640`), `COCOWriter.save`(`libs/coco_io.py:401`)가 기존 행을 보존하면서 변경된 항목을 패치한다.
-- **"COCO는 이미지별 자동저장에 연결하지 않는다"는 설계 항목은 폐기됐다.** 대신 자동저장도 **같은 데이터셋 파일로 병합**된다(`save_file`의 COCO 선분기 `labelImg.py:2460-2466`). 이유: 자동저장만 예외로 두면 사용자는 "저장했는데 없다"를 겪는다. `<stem>.json` 사이드카는 여전히 **한 개도 만들어지지 않는다** — 원래 금지의 실제 목적은 그것이었다.
-- 부작용 하나는 공개해 둔다: COCO 스키마에 `verified`·`difficult` 슬롯이 없어 두 플래그는 **저장되지 않는다.** `verify_image`가 그 사실을 상태바로 알린다(`labelImg.py:2376`).
+- **명시적 데이터셋 대상**을 갖는다 — `coco_dataset_target()`(`labelImg.py:1092-1109`), 기본값은 저장 폴더의 `annotations.json`(`COCO_DEFAULT_DATASET_NAME` `libs/coco_io.py:21`). Import/Export COCO... 액션(`labelImg.py:606-609`)이 이를 덮어쓴다.
+- 저장 분기는 현재 이미지 항목을 **그 고정된 파일에 병합**한다 — `annotation_save_target`이 데이터셋 경로를 결정하고(`labelImg.py:1494-1504`), `save_labels`가 COCO 분기에서 그 타깃을 사용하며(`labelImg.py:1722-1775`), `COCOWriter.save`(`libs/coco_io.py:401`)가 기존 행을 보존하면서 변경된 항목을 패치한다.
+- **"COCO는 이미지별 자동저장에 연결하지 않는다"는 설계 항목은 폐기됐다.** 대신 자동저장도 **같은 데이터셋 파일로 병합**된다(`save_file`의 COCO 선분기 `labelImg.py:2601-2617`). 이유: 자동저장만 예외로 두면 사용자는 "저장했는데 없다"를 겪는다. `<stem>.json` 사이드카는 여전히 **한 개도 만들어지지 않는다** — 원래 금지의 실제 목적은 그것이었다.
+- 부작용 하나는 공개해 둔다: COCO 스키마에 `verified`·`difficult` 슬롯이 없어 두 플래그는 **저장되지 않는다.** `verify_image`가 그 사실을 상태바로 알린다(`labelImg.py:2473-2498`).
 
 ### 8. COCO / CreateML의 `.json` 충돌
 
@@ -365,13 +365,13 @@ VOC/YOLO/CreateML은 **이미지별 사이드카 경로를 유도해서 현재 �
 
 > **✅ 닫힘** (Phase 1a) — COCO 분기 + 방어적 기본값 + unpickle 타입 검사.
 
-- `label_file_format`은 **설정에 pickle로 저장**되고(`closeEvent` `labelImg.py:2290`), 시작할 때 그대로 읽힌다(`labelImg.py:325`).
+- `label_file_format`은 **설정에 pickle로 저장**되고(`closeEvent` `labelImg.py:2270-2318`), 시작할 때 그대로 읽힌다(`labelImg.py:443-447`).
 - `get_format_meta(...)`(`labelImg.py:504-519`)는 **액션 생성 중에** 호출되어 곧바로 `[0]`/`[1]`로 인덱싱된다(`labelImg.py:521-524`).
 - 원래 이 함수는 VOC/YOLO/CreateML **세 분기뿐이고 else가 없었다** → 알 수 없는 포맷이면 **`None`을 반환**했다. COCO 분기 없이 COCO 포맷이 한 번이라도 저장되면, 다음 실행에서 `None[0]`으로 `__init__` 도중 죽는다 — 설정 파일을 지우기 전까지 앱이 아예 안 뜬다.
 
-해결(구현됨): COCO 분기(`labelImg.py:528-529`) + **방어적 기본값**(`labelImg.py:530-533`, else 없이 VOC로 떨어짐). 여기에 더해 `__init__`이 unpickle된 값의 **타입까지 검사**한다(`labelImg.py:324-325`) — 다른 빌드에서 온 enum이나 손상된 값도 포맷 디스패처에 닿지 못한다.
+해결(구현됨): COCO 분기(`labelImg.py:528-529`) + **방어적 기본값**(`labelImg.py:530-533`, else 없이 VOC로 떨어짐). 여기에 더해 `__init__`이 unpickle된 값의 **타입까지 검사**한다(`labelImg.py:443-447`) — 다른 빌드에서 온 enum이나 손상된 값도 포맷 디스패처에 닿지 못한다.
 
-(참고로 `save_labels`는 미지원 포맷에 대해 `LabelFileError`를 던지고(`labelImg.py:1642-1648`) 그걸 잡아 다이얼로그로 보여준다 — **저장 쪽은 안전하게 실패한다.** 위험했던 건 **시작 경로**였다.)
+(참고로 `save_labels`는 미지원 포맷에 대해 `LabelFileError`를 던지고(`labelImg.py:1722-1775`) 그걸 잡아 다이얼로그로 보여준다 — **저장 쪽은 안전하게 실패한다.** 위험했던 건 **시작 경로**였다.)
 
 ### 10. `_dismissed`의 스코프 — 제안 라운드 경계
 
@@ -418,9 +418,9 @@ Phase 1 산출물도 병합 전에 같은 방식으로 교차엔진 리뷰를 �
 
 | 결함 | 왜 위험했나 | 지금 |
 |---|---|---|
-| **제안 추적이 프로세스를 죽인다** | 컨트롤러가 `_shapes` dict를 "화면에 뭐가 있나"의 진실로 믿었다. 사용자가 제안을 평범한 Delete로 지우면 죽은 참조가 남고, 다음 임계값 변경이 그것을 두 번째로 지우려다 `ValueError` — **슬라이더를 끄는 도중에** 터진다 | `provisional_shapes()`가 **캔버스를 직접 읽는다**(`libs/assist/controller.py:875-895`), `remove_label`은 모든 삭제를 컨트롤러에 되돌려 보고한다(`labelImg.py:1259-1260`) |
+| **제안 추적이 프로세스를 죽인다** | 컨트롤러가 `_shapes` dict를 "화면에 뭐가 있나"의 진실로 믿었다. 사용자가 제안을 평범한 Delete로 지우면 죽은 참조가 남고, 다음 임계값 변경이 그것을 두 번째로 지우려다 `ValueError` — **슬라이더를 끄는 도중에** 터진다 | `provisional_shapes()`가 **캔버스를 직접 읽는다**(`libs/assist/controller.py:875-895`), `remove_label`은 모든 삭제를 컨트롤러에 되돌려 보고한다(`labelImg.py:1410-1415`) |
 | **COCO basename 충돌이 박스를 조용히 오염시킨다** | 데이터셋 항목을 파일명(basename)으로만 키잉했다. labelImg는 폴더를 **재귀 스캔**하므로 `train/0001.jpg`와 `val/0001.jpg`가 서로의 항목을 덮어쓰고 주석을 합집합으로 읽었다 — 예외 없이 **박스가 섞인다** | 키가 **데이터셋 상대경로**다(`dataset_relative_name` `libs/coco_io.py:38-69`). 남의 도구가 쓴 bare basename 항목은 **후보가 하나일 때만** 채택·마이그레이션한다(`_image_for_name` `libs/coco_io.py:192-209`) |
-| **Import COCO가 라벨 리스트를 어긋나게 한다** | `load_labels`가 캔버스는 통째로 갈아치우면서 라벨 리스트에는 **덧붙였다.** `load_file`은 먼저 리셋하지만 Import COCO·이전 박스 복사는 아니라서, 캔버스에 없는 도형의 리스트 항목이 남고 그걸 선택/삭제하면 `ValueError`·저장 누락 | `load_labels`가 매핑 3개를 **먼저 비운다**(`labelImg.py:1271-1273`) |
+| **Import COCO가 라벨 리스트를 어긋나게 한다** | `load_labels`가 캔버스는 통째로 갈아치우면서 라벨 리스트에는 **덧붙였다.** `load_file`은 먼저 리셋하지만 Import COCO·이전 박스 복사는 아니라서, 캔버스에 없는 도형의 리스트 항목이 남고 그걸 선택/삭제하면 `ValueError`·저장 누락 | `load_labels`가 매핑 3개를 **먼저 비운다**(`labelImg.py:1419-1440`) |
 | **Python 지원 하한 회귀** | 코어가 dataclass(3.7+)를 쓰는데 패키지 메타데이터는 더 낮은 파이썬을 계속 허용했다 — 설치는 되고 **import에서 죽는** 조합 | Phase 1에서 `REQUIRES_PYTHON`을 `>=3.7`로 올리고 classifier를 함께 정리했다. 현재 하한은 `>=3.8`이다(`setup.py:16-19`). |
 
 리뷰 이후에도 남은 것이 하나 있다 — [§리스크 10](#10-_dismissed의-스코프--제안-라운드-경계). 비차단이라 Phase 3으로 넘겼다.

@@ -1,7 +1,68 @@
 # Fork changes vs upstream
 
 - **Upstream**: [HumanSignal/labelImg](https://github.com/HumanSignal/labelImg) @ `b33f965` — archived February 2024 (read-only), so these changes cannot be merged back.
-- **This fork**: [youngunghan/labelImg](https://github.com/youngunghan/labelImg) — maintained independently. Latest snapshot: [`v1.8.6-fork.6`](https://github.com/youngunghan/labelImg/releases/tag/v1.8.6-fork.6) — AI-assist work first shipped in [`v1.8.6-fork.3`](https://github.com/youngunghan/labelImg/releases/tag/v1.8.6-fork.3) (Phase 1–4 + COCO).
+- **This fork**: [youngunghan/labelImg](https://github.com/youngunghan/labelImg) — maintained independently. Latest snapshot: [`v1.8.6-fork.8`](https://github.com/youngunghan/labelImg/releases/tag/v1.8.6-fork.8) — AI-assist work first shipped in [`v1.8.6-fork.3`](https://github.com/youngunghan/labelImg/releases/tag/v1.8.6-fork.3) (Phase 1–4 + COCO). Master is versioned `1.8.6+fork.9` (unreleased).
+
+## 2026-12-05 — file operations, model switching, version
+
+- `tools/label_to_csv.py` skips empty or whitespace-only `.txt` files and honours
+  `-o`/`--output`. `txt2csv` also works when imported because the caller passes
+  the class list. Its tests need pandas (installed by the CI `test-ai` job).
+- Changing or disabling the AI model cancels a running batch score; late results
+  from the old model are dropped, prior uncertainty scores and ranks are cleared,
+  sorted images return to their original order, and the status bar reports this.
+  A non-string persisted `model/backend` is ignored with a warning and removed
+  when the app closes (`libs/assist/controller.py:323-344, 184-202`, `labelImg.py:2303-2318`).
+- If closing is refused (Cancel or a failed save), settings are no longer written
+  (`labelImg.py:2270-2273`).
+- Delete Image (`Ctrl+Shift+D`) asks for confirmation (default No) and names the
+  file, then shows the unsaved-changes prompt. It removes only the image; label
+  files stay. Folder refresh does not prompt a second time (`labelImg.py:2662-2685`).
+- Double-clicking a file in the list autosaves or shows the unsaved-changes
+  prompt before switching. Cancel keeps the current image, edits, and selection
+  (`labelImg.py:1306-1340`, `1986-2018`).
+- Undo Classify (`Ctrl+Z`) checks every original path before moving anything and
+  refuses the whole undo if a path is occupied or a moved file is missing; no
+  files move and history stays available. It prompts about unsaved changes first.
+  This prevents overwriting a label created at the original path after classify
+  (`labelImg.py:2886-2917`).
+- Classify (`g`/`b`) checks destination collisions across image and label
+  extensions sharing a stem, and moves/renames the image and labels together.
+  YOLO copies `classes.txt` byte-for-byte to a fresh destination when the label
+  has reader-valid rows; an existing destination dictionary must match every
+  class index used by that label or classify is refused before any move. Undo
+  removes a copied dictionary only if it is unchanged and no other label needs
+  it (`labelImg.py:2689-2868`, `2886-2961`, `labelImg.py:230-287`).
+- YOLO row parsing moved into `parse_yolo_row` (`libs/yolo_io.py:327-335`), so
+  classify uses the reader's exact rules; reader behaviour is unchanged
+  (`libs/yolo_io.py:294-324`).
+- `libs/__init__.py` now reports `1.8.6+fork.9` (PEP 440 local version). Tags
+  replace `+` with `-` after prefixing `v` (`v1.8.6-fork.9`). `release.yml`
+  rejects a mismatching tag via `tools/check_release_version.py` and passes the
+  ref through the environment (`.github/workflows/release.yml:37`, `tools/check_release_version.py:1-29`).
+
+### Residual risks / disclosures
+
+- A non-string persisted `model/path` is not sanitized (pre-existing; may break
+  the Model Settings dialog).
+- Undo Classify does not check dictionary compatibility in reverse: editing a
+  destination `classes.txt` after classify can change class names when undone.
+  Classify history also survives opening another folder (pre-existing).
+- Undo remains refused while a moved file is missing or an original path is
+  occupied; resolve that state by hand (no data loss, by design).
+- On case-insensitive macOS volumes, the stem collision check (`os.path.normcase`)
+  does not fold case.
+- A YOLO label with no reader-valid rows moves to a fresh destination without
+  `classes.txt`, with a status-bar warning. The dictionary check also runs for
+  a stale `.txt` sidecar in VOC/CreateML/COCO mode; the destination orphan check
+  counts any non-empty `.txt`, causing extra refusals but no loss.
+- In COCO mode, Delete Image leaves the dataset entry for the deleted image.
+- Master builds report `1.8.6+fork.9` before the tag exists. Unused
+  `setup.py upload` would tag `v1.8.6+fork.9`, which the release check rejects.
+  A requirement `labelImg==1.8.6` is satisfied by `1.8.6+fork.9`.
+- A tag name ending in `"` was observed to lose the quote under Windows
+  PowerShell 5.1 (the runner uses pwsh 7; not reproduced).
+- Citation checker: 15 PRE flags remain unresolved; see the task report for the per-flag reasons.
 
 ## 2026-12-04 — pip install and release executable smoke tests
 
@@ -131,7 +192,7 @@ plus capability flags):
   pure display filter).
 - **`libs/shape.py`** gained `provisional` / `confidence` / `shape_type`. A
   model's guess is drawn dashed and translucent and is **never written to disk** — one
-  filter at the single save choke point (`save_labels`, `labelImg.py:1742`) drops every
+  filter at the single save choke point (`save_labels`, `labelImg.py:1747-1754`) drops every
   provisional shape, so accepting one is exactly "clear the flag" and every existing
   VOC/YOLO/CreateML/COCO writer stays byte-for-byte the same for real annotations.
 - **No model weights ship with this fork.** Ultralytics YOLOv5/v8 weights are
