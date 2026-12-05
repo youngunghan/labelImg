@@ -282,7 +282,7 @@ Effort: **S** small / **M** medium / **L** large.
 
 1. ~~**[M] YOLO reader crash-safety**~~ — **done (2026-07-07)**: missing `classes.txt`
    raises `YoloParseError` → error dialog; malformed lines are skipped and counted
-   (`libs/yolo_io.py:275-341`, `labelImg.py:2828-2878`), with regression tests.
+   (`libs/yolo_io.py:275-338`, `labelImg.py:2217-2226, 3203-3220`), with regression tests.
 2. ~~**[S] Consistent text encodings**~~ — **done (2026-07-08)**: all YOLO and
    CreateML I/O call sites now read/write UTF-8; non-ASCII labels round-trip
    (regression-tested with Korean labels).

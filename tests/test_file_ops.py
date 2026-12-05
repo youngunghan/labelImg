@@ -339,6 +339,9 @@ def test_undo_partial_failure_retains_history_without_second_prompt(yolo_move, m
     real_move = shutil.move
 
     def move(src, dst):
+        if failure == 'missing-both' and Path(dst) == m.image:
+            # The label disappears after preflight, during the first restore.
+            moved_label.unlink()
         if Path(src) == moved_label:
             if failure == 'move-error':
                 raise OSError('injected undo failure')
@@ -349,8 +352,6 @@ def test_undo_partial_failure_retains_history_without_second_prompt(yolo_move, m
                 return dst
         return real_move(src, dst)
 
-    if failure == 'missing-both':
-        moved_label.unlink()
     monkeypatch.setattr(shutil, 'move', move)
     m.window.undo_classify()
 
@@ -514,7 +515,9 @@ def test_classify_runs_yolo_preflight_after_edit_decision(yolo_move, monkeypatch
     pytest.param(b'', None, False, id='empty-no-dictionary'),
     pytest.param(b' \t\r\n ', b'\xef\xbb\xbfcar\r\n', False, id='whitespace-with-dictionary'),
     pytest.param(b'\xff', None, True, id='undecodable'),
+    pytest.param(OLD_ANNOTATION + b'\xff', b'car\n', True, id='undecodable-with-dictionary'),
     pytest.param(b'not a row\n', None, True, id='malformed'),
+    pytest.param(b'2 ' + OLD_ANNOTATION[2:], b'car\n', True, id='no-reader-valid-rows'),
     pytest.param(OLD_ANNOTATION, None, True, id='source-missing'),
     pytest.param(OLD_ANNOTATION, b'\xff', True, id='source-unreadable'),
 ])
@@ -654,3 +657,217 @@ def test_classify_dictionary_copy_and_moves_roll_back_as_a_group(yolo_move, monk
         assert not m.image.exists() and 'Kept copied dictionary' in m.window.statusBar().currentMessage()
     else:
         assert not m.dest.exists() and m.image.is_file()
+
+
+@pytest.fixture
+def classified_shared_label(tmp_path, open_session):
+    root, labels = tmp_path / 'photos', tmp_path / 'labels'
+    labels.mkdir()
+    other, image = _make_images(root, 'a.jpg', 'a.png')
+    original = labels / 'a.txt'
+    original.write_bytes(OLD_ANNOTATION)
+    (labels / 'classes.txt').write_bytes(b'car\n')
+    session = open_session(root, labels)
+    _select(session.window, image, FORMAT_YOLO)
+    image_bytes = image.read_bytes()
+    session.window.classify_current_image('good')
+    dest = tmp_path / 'photos_good'
+    assert _files(dest) == {image.name: image_bytes, 'a.txt': OLD_ANNOTATION, 'classes.txt': b'car\n'}
+    assert not original.exists() and not image.exists() and not session.errors
+    return session, other, image, original, dest
+
+
+@pytest.mark.parametrize('dirty', [False, True], ids=['clean', 'dirty'])
+def test_undo_preflight_preserves_classified_pair_when_original_label_occupied(classified_shared_label,
+                                                                             monkeypatch, dirty):
+    session, other, image, original, dest = classified_shared_label
+    window = session.window
+    new_label = b'0 0.25 0.25 0.25 0.25\n'
+    original.write_bytes(new_label)
+    events = []
+    if dirty:
+        _edit(session, [], 'pending')
+        _answer_prompt(monkeypatch, events, QMessageBox.No)
+    before = _document_state(window), _files(dest), other.read_bytes()
+    [history_entry] = window.classify_history
+
+    window.undo_classify()
+
+    assert (_document_state(window), _files(dest), other.read_bytes()) == before
+    assert not image.exists() and original.read_bytes() == new_label
+    assert not events
+    assert window.classify_history == [history_entry] and window.classify_history[0] is history_entry
+    [(title, message)] = session.errors
+    assert title == 'Undo failed' and str(original) in message and 'already exists' in message
+
+
+def test_undo_per_move_guard_preserves_original_label_created_after_preflight(classified_shared_label, monkeypatch):
+    session, _, image, original, dest = classified_shared_label
+    window = session.window
+    new_label = b'0 0.25 0.25 0.25 0.25\n'
+    [history_entry] = window.classify_history
+    image_bytes = (dest / image.name).read_bytes()
+    real_makedirs = os.makedirs
+
+    def create_original(path, *args, **kwargs):
+        real_makedirs(path, *args, **kwargs)
+        if Path(path) == original.parent:
+            original.write_bytes(new_label)
+
+    monkeypatch.setattr(os, 'makedirs', create_original)
+    window.undo_classify()
+
+    assert original.read_bytes() == new_label
+    assert image.read_bytes() == image_bytes and not (dest / image.name).exists()
+    assert (dest / original.name).read_bytes() == OLD_ANNOTATION
+    assert window.classify_history == [history_entry] and window.classify_history[0] is history_entry
+    [(title, message)] = session.errors
+    assert title == 'Undo failed' and str(original) in message and 'already exists' in message
+
+
+@pytest.mark.parametrize('occupied', [False, True], ids=['missing', 'missing-and-occupied'])
+def test_undo_preflight_requires_every_pending_destination(classified_shared_label, occupied):
+    session, _, image, original, dest = classified_shared_label
+    window = session.window
+    moved_label = dest / original.name
+    moved_label.unlink()
+    if occupied:
+        original.write_bytes(b'new label')
+    before = _document_state(window), _files(dest)
+    [history_entry] = window.classify_history
+
+    window.undo_classify()
+
+    assert (_document_state(window), _files(dest)) == before and not image.exists()
+    assert window.classify_history == [history_entry] and window.classify_history[0] is history_entry
+    [(title, message)] = session.errors
+    assert title == 'Undo failed'
+    if occupied:
+        assert str(original) in message and 'already exists' in message
+        assert original.read_bytes() == b'new label'
+    else:
+        assert str(moved_label) in message and 'missing' in message
+        assert not original.exists()
+
+
+@pytest.fixture
+def failed_label_copy(folder, monkeypatch):
+    session, root, labels, (_, image, _) = folder
+    source = labels / 'b.xml'
+    _voc_file(source, image, 'original')
+    dest = root.with_name('photos_good')
+    partial = dest / source.name
+    real_move = shutil.move
+
+    def move(src, dst):
+        if Path(src) == source:
+            assert Path(dst) == partial
+            partial.write_bytes(b'partial copy')
+            raise OSError('injected label copy failure')
+        return real_move(src, dst)
+
+    monkeypatch.setattr(shutil, 'move', move)
+    return session, image, source, dest, partial
+
+
+def test_classify_rollback_does_not_overwrite_source_when_partial_cleanup_fails(failed_label_copy, monkeypatch):
+    session, image, source, dest, partial = failed_label_copy
+    original, image_bytes = source.read_bytes(), image.read_bytes()
+    real_remove = os.remove
+    cleanup_attempts = []
+
+    def remove(path):
+        if Path(path) == partial:
+            cleanup_attempts.append(partial)
+            raise PermissionError('injected cleanup failure')
+        return real_remove(path)
+
+    monkeypatch.setattr(os, 'remove', remove)
+    session.window.classify_current_image('good')
+
+    assert source.read_bytes() == original and image.read_bytes() == image_bytes
+    assert cleanup_attempts == [partial] and _files(dest) == {partial.name: b'partial copy'}
+    assert not session.window.classify_history
+    [(title, message)] = session.errors
+    assert title == 'Classify failed' and 'Revert also failed' in message
+
+
+def test_classify_failed_move_removes_partial_destination(failed_label_copy):
+    session, image, source, dest, _ = failed_label_copy
+    original, image_bytes = source.read_bytes(), image.read_bytes()
+
+    session.window.classify_current_image('good')
+
+    assert not dest.exists()
+    assert source.read_bytes() == original and image.read_bytes() == image_bytes
+    assert not session.window.classify_history
+    [(title, message)] = session.errors
+    assert title == 'Classify failed' and 'Reverted' in message
+
+
+@pytest.mark.parametrize('bad_row', [b'0 malformed\n', b'-1 0.5 0.5 0.5 0.5\n',
+                                    b'2 0.5 0.5 0.5 0.5\n', b'0 nan 0.5 0.5 0.5\n',
+                                    b'0 1e308 0.5 0.5 0.5\n'],
+                         ids=['malformed', 'negative-index', 'unknown-index', 'nan', 'pixel-overflow'])
+def test_classify_fresh_destination_copies_dictionary_for_reader_valid_rows(yolo_move, bad_row):
+    m = yolo_move
+    rows = OLD_ANNOTATION + bad_row
+    m.source.write_bytes(rows)
+    m.source_dict.write_bytes(b'car\n')
+    image_bytes = m.image.read_bytes()
+    image = m.window.image
+
+    m.window.classify_current_image('good')
+
+    moved_label = m.dest / m.source.name
+    assert _files(m.dest) == {m.image.name: image_bytes, m.source.name: rows, 'classes.txt': b'car\n'}
+    assert not m.image.exists() and not m.source.exists() and not m.session.errors
+    reader = YoloReader(str(moved_label), image)
+    assert reader.skipped_lines == 1
+    assert reader.get_shapes() == [('car', [(4, 4), (12, 4), (12, 12), (4, 12)], None, None, False)]
+
+
+def test_classify_existing_dictionary_refuses_mixed_valid_and_malformed_rows(yolo_move):
+    m = yolo_move
+    m.source.write_bytes(OLD_ANNOTATION + b'0 malformed\n')
+    m.source_dict.write_bytes(b'car\n')
+    m.dest.mkdir()
+    m.dest_dict.write_bytes(b'car\n')
+    before = m.image.read_bytes(), _files(m.source.parent), _files(m.dest)
+
+    m.window.classify_current_image('good')
+
+    assert (m.image.read_bytes(), _files(m.source.parent), _files(m.dest)) == before
+    assert not m.window.classify_history
+    [(title, message)] = m.session.errors
+    assert title == 'Classify failed' and 'Cannot verify' in message and str(m.source) in message
+
+
+@pytest.mark.parametrize('operation', ['makedirs', 'listdir'])
+def test_classify_destination_preparation_failure_reloads_discarded_edits(yolo_move, monkeypatch, operation):
+    m = yolo_move
+    m.source.write_bytes(OLD_ANNOTATION)
+    m.source_dict.write_bytes(b'car\n')
+    _select(m.window, m.image, FORMAT_YOLO)
+    _edit(m.session, ['car'], 'pending')
+    events = []
+    _answer_prompt(monkeypatch, events, QMessageBox.No)
+    real_operation = getattr(os, operation)
+    before = m.image.read_bytes(), _files(m.source.parent)
+
+    def fail(path, *args, **kwargs):
+        if Path(path) == m.dest:
+            events.append(operation)
+            raise PermissionError('injected destination preparation failure')
+        return real_operation(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, operation, fail)
+    m.window.classify_current_image('good')
+
+    assert events == ['prompt', operation]
+    assert m.window.file_path == str(m.image) and not m.window.dirty and _canvas_labels(m.window) == ['car']
+    assert (m.image.read_bytes(), _files(m.source.parent)) == before
+    assert not m.dest.exists() and not m.window.classify_history
+    [(title, message)] = m.session.errors
+    assert title == 'Classify failed' and str(m.dest) in message
+    assert 'injected destination preparation failure' in message and 'edits were discarded' in message

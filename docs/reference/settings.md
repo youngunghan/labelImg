@@ -18,7 +18,7 @@ labelImg는 UI 상태를 **사용자 홈 디렉터리의 `~/.labelImgSettings.pk
 | `reset()` | `:40-45` | pkl 파일 삭제, `data={}`, `path=None` |
 
 - 시작 시 `MainWindow.__init__`이 `Settings().load()`로 메모리에 올린다.
-- 창 닫기가 승인되면 `closeEvent`(`labelImg.py:2258`)가 아래 키를 기록하고 `save()`를 호출한다(`labelImg.py:2315`). 미저장 확인에서 저장이 실패하거나 취소되면 창이 열린 채로 유지되며, 기존 설정 파일의 내용과 파일 유무도 그대로 유지된다.
+- 창 닫기가 승인되면 `closeEvent`(`labelImg.py:2270`)가 아래 키를 기록하고 `save()`를 호출한다(`labelImg.py:2315`). 미저장 확인에서 저장이 실패하거나 취소되면 창이 열린 채로 유지되며, 기존 설정 파일의 내용과 파일 유무도 그대로 유지된다.
 
 > ⚠️ `load()`가 손상된 pkl을 조용히 무시하므로(빈 설정으로 동작), 설정이 이상하면 파일을 지우는 게 가장 확실하다 → [../how-to/reset-and-troubleshoot.md](../how-to/reset-and-troubleshoot.md).
 > ⚠️ `reset()` 이후 `path=None`이라 그 세션의 이후 `save()`는 저장되지 않는다(`settings.py:24,45`).

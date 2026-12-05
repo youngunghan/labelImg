@@ -301,18 +301,9 @@ class YoloReader:
 
     def yolo_line_to_shape(self, class_index, x_center, y_center, w, h):
         label = self.classes[int(class_index)]
-
-        x_min = max(float(x_center) - float(w) / 2, 0)
-        x_max = min(float(x_center) + float(w) / 2, 1)
-        y_min = max(float(y_center) - float(h) / 2, 0)
-        y_max = min(float(y_center) + float(h) / 2, 1)
-
-        x_min = round(self.img_size[1] * x_min)
-        x_max = round(self.img_size[1] * x_max)
-        y_min = round(self.img_size[0] * y_min)
-        y_max = round(self.img_size[0] * y_max)
-
-        return label, x_min, y_min, x_max, y_max
+        bounds = _yolo_pixel_bounds(float(x_center), float(y_center), float(w), float(h),
+                                    self.img_size[1], self.img_size[0])
+        return label, *bounds
 
     def parse_yolo_format(self):
         with open(self.file_path, 'r', encoding=ENCODE_METHOD) as bnd_box_file:
@@ -321,21 +312,33 @@ class YoloReader:
                 if not parts:
                     continue  # blank line
                 # A malformed line (wrong field count, non-numeric or
-                # non-finite value, class index outside classes.txt) must not
+                # unusable bounds, class index outside classes.txt) must not
                 # abort the whole load — skip it and keep the valid shapes.
                 try:
-                    if len(parts) != 5:
-                        raise ValueError('expected 5 fields, got %d' % len(parts))
-                    class_index = int(parts[0])
-                    if not 0 <= class_index < len(self.classes):
-                        raise ValueError('class index %d outside classes.txt (%d entries)'
-                                         % (class_index, len(self.classes)))
-                    x_center, y_center, w, h = (float(v) for v in parts[1:5])
-                    # round() below raises on NaN (ValueError) / inf (OverflowError)
-                    label, x_min, y_min, x_max, y_max = self.yolo_line_to_shape(class_index, x_center, y_center, w, h)
+                    index, bounds = parse_yolo_row(parts, len(self.classes), self.img_size[1], self.img_size[0])
                 except (ValueError, OverflowError):
                     self.skipped_lines += 1
                     continue
 
                 # Caveat: difficult flag is discarded when saved as yolo format.
-                self.add_shape(label, x_min, y_min, x_max, y_max, False)
+                self.add_shape(self.classes[index], *bounds, False)
+
+
+def parse_yolo_row(parts, class_count, width, height):
+    """Return the class index and pixel bounds for a nonblank YOLO row."""
+    if len(parts) != 5:
+        raise ValueError('expected 5 fields, got %d' % len(parts))
+    class_index = int(parts[0])
+    if not 0 <= class_index < class_count:
+        raise ValueError('class index %d outside classes.txt (%d entries)' % (class_index, class_count))
+    x_center, y_center, w, h = (float(v) for v in parts[1:])
+    return class_index, _yolo_pixel_bounds(x_center, y_center, w, h, width, height)
+
+
+def _yolo_pixel_bounds(x_center, y_center, w, h, width, height):
+    x_min = max(x_center - w / 2, 0)
+    x_max = min(x_center + w / 2, 1)
+    y_min = max(y_center - h / 2, 0)
+    y_max = min(y_center + h / 2, 1)
+    return (round(width * x_min), round(height * y_min),
+            round(width * x_max), round(height * y_max))

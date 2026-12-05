@@ -13,6 +13,7 @@ from collections import namedtuple
 from dataclasses import dataclass
 from functools import partial
 from html import escape
+from itertools import chain
 
 # Before any PyQt5 import (here and in libs/*): on Windows this binds the
 # process to a current msvcp140.dll so onnxruntime can load alongside Qt.
@@ -51,7 +52,7 @@ from libs.labelFile import LabelFile, LabelFileError, LabelFileFormat
 from libs.toolBar import ToolBar
 from libs.pascal_voc_io import PascalVocReader
 from libs.pascal_voc_io import XML_EXT
-from libs.yolo_io import YoloReader, YoloParseError, parse_yolo_classes
+from libs.yolo_io import YoloReader, YoloParseError, parse_yolo_classes, parse_yolo_row
 from libs.yolo_io import ENCODE_METHOD as YOLO_ENCODING
 from libs.yolo_io import TXT_EXT
 from libs.create_ml_io import CreateMLReader
@@ -206,6 +207,10 @@ class _ClassifyMoves(list):
 
     copied_dictionary = None
 
+    def __init__(self):
+        super().__init__()
+        self.undo_attempted = set()
+
 
 def _read_classify_dictionary(path):
     if not os.path.isfile(path):
@@ -232,7 +237,7 @@ def _possible_yolo_orphan(directory):
     return None
 
 
-def _classify_yolo_dictionary(label_path, dest_dir):
+def _classify_yolo_dictionary(label_path, dest_dir, image):
     """Return (copy, warning), or raise ValueError with a fix before any writes."""
     source_path = os.path.join(os.path.dirname(os.path.realpath(label_path)), 'classes.txt')
     dest_path = os.path.join(dest_dir, 'classes.txt')
@@ -248,17 +253,24 @@ def _classify_yolo_dictionary(label_path, dest_dir):
     try:
         indices = set()
         with open(label_path, encoding=YOLO_ENCODING) as annotation:
-            for line in annotation:
-                parts = line.split()
-                if not parts:
-                    continue
-                index = int(parts[0])
-                if len(parts) != 5 or index < 0 or not all(math.isfinite(float(v)) for v in parts[1:]):
-                    raise ValueError('Invalid YOLO row')
+            first_row = next((line for line in annotation if line.strip()), None)
+            if first_row is None:
+                return None, ''
+            rows = (line.split() for line in chain((first_row,), annotation) if line.strip())
+            source_bytes, source_classes = _read_classify_dictionary(source_path)
+            for parts in rows:
+                if dest_classes is None:
+                    try:
+                        index, _ = parse_yolo_row(parts, len(source_classes), image.width(), image.height())
+                    except (ValueError, OverflowError):
+                        continue
+                else:
+                    index = int(parts[0])
+                    if len(parts) != 5 or index < 0 or not all(math.isfinite(float(v)) for v in parts[1:]):
+                        raise ValueError('Invalid YOLO row')
                 indices.add(index)
         if not indices:
-            return None, ''
-        source_bytes, source_classes = _read_classify_dictionary(source_path)
+            raise ValueError('No readable YOLO rows')
         if max(indices) >= len(source_classes):
             raise ValueError('Class index outside the source dictionary')
     except (OSError, ValueError) as error:
@@ -2746,7 +2758,7 @@ class MainWindow(QMainWindow, WindowMixin):
         yolo_path = next((path for path, ext in labels_to_move if ext == TXT_EXT), None)
         if yolo_path:
             try:
-                dictionary_copy, dictionary_warning = _classify_yolo_dictionary(yolo_path, dest_dir)
+                dictionary_copy, dictionary_warning = _classify_yolo_dictionary(yolo_path, dest_dir, self.image)
             except ValueError as error:
                 report_refusal(str(error))
                 return
@@ -2760,7 +2772,7 @@ class MainWindow(QMainWindow, WindowMixin):
             entries = os.listdir(dest_dir)
         except OSError as error:
             _cleanup_dest_dir()
-            self.status('Cannot prepare folder %s: %s' % (dest_dir, error))
+            report_refusal('Cannot prepare folder %s: %s' % (dest_dir, error))
             return
 
         extensions = _image_extensions() + tuple(SIDECAR_EXTENSIONS.values())
@@ -2876,20 +2888,42 @@ class MainWindow(QMainWindow, WindowMixin):
         if not self.classify_history:
             self.status('Nothing to undo.')
             return
-        if not self.may_continue():
-            return
 
         moves = self.classify_history[-1]
+
+        def preflight():
+            pending = []
+            for dest_path, original_path in moves:
+                # A previous undo attempt may already have restored this file.
+                if dest_path in moves.undo_attempted and _classify_move_restored(dest_path, original_path):
+                    continue
+                if os.path.lexists(original_path):
+                    raise FileExistsError('Original path already exists: %s' % original_path)
+                if not os.path.isfile(dest_path):
+                    raise OSError('Moved file missing or unreadable: %s' % dest_path)
+                pending.append((dest_path, original_path))
+            return pending
+
+        try:
+            pending = preflight()
+            if self.dirty:
+                if not self.may_continue():
+                    return
+                # Saving or waiting for the prompt can change the paths.
+                pending = preflight()
+        except OSError as error:
+            self.error_message('Undo failed', 'Could not restore files: %s' % error)
+            return
+
         failure = None
-        for dest_path, original_path in moves:
-            if _classify_move_restored(dest_path, original_path):
-                continue
+        for dest_path, original_path in pending:
             try:
                 if not os.path.isfile(dest_path):
                     raise OSError('Moved file missing or unreadable: %s' % dest_path)
+                os.makedirs(os.path.dirname(original_path), exist_ok=True)
                 if os.path.lexists(original_path):
                     raise FileExistsError('Original path already exists: %s' % original_path)
-                os.makedirs(os.path.dirname(original_path), exist_ok=True)
+                moves.undo_attempted.add(dest_path)
                 shutil.move(dest_path, original_path)
                 if not _classify_move_restored(dest_path, original_path):
                     raise OSError('File was not fully restored: %s' % original_path)

@@ -44,7 +44,7 @@
 
 ## 정사각형 그리기(draw squares)
 
-`Edit → Draw Squares`(`Ctrl+Shift+R`, 체크형) 또는 그리는 중 `Ctrl`을 누르고 있으면 박스가 정사각형으로 제약된다(`SETTING_DRAW_SQUARE`). 구현은 그리기 분기(`canvas.py:148-155`)와 `Canvas.bounded_move_vertex`(`canvas.py:409-417`); `Ctrl` hold 토글은 `MainWindow.keyPressEvent`/`keyReleaseEvent`(`labelImg.py:959-961`).
+`Edit → Draw Squares`(`Ctrl+Shift+R`, 체크형) 또는 그리는 중 `Ctrl`을 누르고 있으면 박스가 정사각형으로 제약된다(`SETTING_DRAW_SQUARE`). 구현은 그리기 분기(`canvas.py:148-155`)와 `Canvas.bounded_move_vertex`(`canvas.py:409-417`); `Ctrl` hold 토글은 `MainWindow.keyPressEvent`/`keyReleaseEvent`(`labelImg.py:971-973`).
 
 ## 라벨 표시(display labels)
 
