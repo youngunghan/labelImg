@@ -29,9 +29,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      # Reject mismatched tags covered by the publish condition and report the version on branch runs.
+      # Pass the ref through the environment so PowerShell reads it as data.
       - name: Check tag matches version
-        run: python tools/check_release_version.py "${{ github.ref }}"
+        shell: pwsh
+        env:
+          RELEASE_REF: ${{ github.ref }}
+        run: python tools/check_release_version.py "$env:RELEASE_REF"
       - name: Install dependencies
         # ".[ai]" pulls in this project's own REQUIRED_DEP (pyqt5, lxml) *and*
         # EXTRA_DEP['ai'] (onnxruntime, numpy) straight from setup.py, so the

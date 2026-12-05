@@ -69,3 +69,30 @@ def test_cli_exit_code(tag, exit_code):
     message = result.stdout if exit_code == 0 else result.stderr
     assert tag in message
     assert VERSION in message
+
+
+def test_cli_without_ref_prints_usage_to_stderr():
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT)],
+        cwd=TESTS_DIR, capture_output=True, text=True, check=False,
+    )
+    assert result.returncode == 2
+    assert result.stderr.strip() == 'Usage: python tools/check_release_version.py <git-ref>'
+    assert result.stdout == ''
+
+
+def test_release_workflow_passes_ref_through_environment():
+    workflow_path = TESTS_DIR.parent / '.github' / 'workflows' / 'release.yml'
+    workflow = workflow_path.read_text(encoding='utf-8')
+
+    _, check_header, after_check = workflow.partition('      - name: Check tag matches version\n')
+    assert check_header
+    assert '      - name: Install dependencies\n' in after_check
+
+    check_step = after_check.split('\n      - ', 1)[0].splitlines()
+    run_line, = (line.strip() for line in check_step if line.startswith('        run:'))
+    assert '${{' not in run_line
+    assert run_line == 'run: python tools/check_release_version.py "$env:RELEASE_REF"'
+    assert '        shell: pwsh' in check_step
+    env_header = check_step.index('        env:')
+    assert check_step[env_header + 1] == '          RELEASE_REF: ${{ github.ref }}'
