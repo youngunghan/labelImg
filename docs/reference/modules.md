@@ -142,7 +142,7 @@
 
 | 파일 | 내용 |
 |---|---|
-| `tools/label_to_csv.py` (216줄) | `txt2csv`(`:18`)/`xml2csv`(`:70`)/CLI(`:132`) — VOC/YOLO → AutoML CSV. → [../how-to/export-to-csv.md](../how-to/export-to-csv.md) |
+| `tools/label_to_csv.py` (222줄) | `txt2csv`(`:18`)/`xml2csv`(`:76`)/CLI(`:138`) — VOC/YOLO → AutoML CSV. → [../how-to/export-to-csv.md](../how-to/export-to-csv.md) |
 | `Makefile` | `qt5py3`(pyrcc5 컴파일)·`testpy3`(pytest)·`clean`·`pip_upload` |
 | `libs/self_test.py` | `run_self_test(report_path, get_main_app, bundled_class_file)` — Qt 리소스/창/문자열/클래스 파일/ONNX smoke 검사. 번들 모델 파일은 onnxruntime의 `datasets/mul_1.onnx` 경로에서 찾고, 누락은 `error:`로 기록한다 |
 | `libs/build_resources.py` | `compile_qt_resources(qrc, output, repo_root)` — `setup.py build_py` 훅이 패키징용 Qt 리소스 모듈을 생성 |

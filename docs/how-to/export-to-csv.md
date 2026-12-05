@@ -23,7 +23,7 @@ python label_to_csv.py -p <bucket_prefix> -l <labels_root> -m <txt|xml> [-c <cla
 | `-l` / `--location` | ✅ | 라벨 루트 디렉터리 |
 | `-m` / `--mode` | ✅ | `txt`(YOLO) 또는 `xml`(VOC) |
 | `-c` / `--classes` | | 클래스 파일(기본 `../data/predefined_classes.txt`) — txt 모드의 인덱스→이름 매핑 |
-| `-o` / `--output` | | (파싱되지만 아래 주의 참고) |
+| `-o` / `--output` | | 출력 CSV 경로(기본값: `res.csv`) |
 
 GUI는 각 YOLO 라벨 TXT 옆의 `classes.txt`를 읽는다. CSV 도구의 `-c`는 전체 변환에 사용할 매핑 파일 하나를 명시한다. 변환할 라벨들의 인덱스에 맞는 사전을 지정한다. GUI에서 미러링 경로에 새로 저장한 뒤에도 예전 플랫 파일이 남기 때문에, 저장 트리를 glob하거나 해당 경로를 직접 넘기는 도구에는 이전 라벨과 새 라벨이 함께 보일 수 있다. [저장 경로와 자동 탐색](../reference/formats.md#저장-경로와-자동-탐색)
 
@@ -34,7 +34,7 @@ python label_to_csv.py -p test -l /User/test/labels -m txt
 
 ## 출력
 
-`res.csv`(헤더 없음). 각 행:
+기본 출력 파일은 `res.csv`(헤더 없음)이며, `-o`로 경로를 지정할 수 있고 비어 있거나 공백뿐인 YOLO TXT는 음성 이미지로 건너뛴다. 각 행:
 
 ```
 <set>, gs://<prefix>/<class>/<img>.jpg, <label>, x_min, y_min, , , x_max, y_max, ,
@@ -48,10 +48,8 @@ python label_to_csv.py -p test -l /User/test/labels -m txt
 
 ## 주의사항(코드 특성)
 
-- **출력 파일명은 `-o`를 무시하고 항상 `res.csv`로 하드코딩**돼 있다(`tools/label_to_csv.py:216`).
 - `txt` 모드는 **이미 정규화된 YOLO 좌표**를 가정한다(절대 픽셀 txt를 넣으면 `[0,1]` 클램프로 뭉개진다).
 - 이미지 확장자가 `.jpg`가 아니면(png 등) URI가 어긋난다.
-- 빈 라벨 파일이 있으면 `pandas.read_csv`가 예외를 낼 수 있다(예외 처리 없음).
 - 클래스 파일은 **xml 모드에서도 존재해야 한다** — 파일이 없으면 모드와 무관하게 `File: ... not exists`를 출력하고 종료한다(`tools/label_to_csv.py:161-168`). `cd tools` 없이 실행하면 기본 상대경로가 어긋난다.
 - set 폴더 바로 아래에 **폴더가 아닌 파일**이 섞여 있으면 그 파일은 건너뛴다(각 항목의 자식 경로를 `isdir`로 검사, `tools/label_to_csv.py:185-189`). 그래도 set 폴더 아래에는 클래스 폴더만 두는 것을 권장한다.
 - `-m` 값 검증은 첫 클래스 폴더 처리 시점에야 일어난다(`tools/label_to_csv.py:202-206`). `location` 아래에 순회할 폴더가 없으면 잘못된 모드라도 에러 없이 빈 `res.csv`가 만들어진다.

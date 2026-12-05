@@ -136,7 +136,7 @@ jobs:
       # (rather than `pip install .[ai]`) so the tests still run against the repo
       # tree, exactly like the core matrix. Quoted: `>` is a shell redirect.
       - name: Install dependencies (base + [ai] extra)
-        run: pip install pyqt5 lxml 'onnxruntime>=1.15' numpy pytest setuptools
+        run: pip install pyqt5 lxml 'onnxruntime>=1.15' numpy pandas pytest setuptools
       - name: Build Qt resources
         run: pyrcc5 -o libs/resources.py resources.qrc
       - name: Run tests

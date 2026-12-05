@@ -15,7 +15,7 @@ import codecs
 import pandas as pd
 
 
-def txt2csv(location, training_dir, path_prefix):
+def txt2csv(location, training_dir, path_prefix, class_labels):
     # Return list
     temp_res = []
 
@@ -29,6 +29,11 @@ def txt2csv(location, training_dir, path_prefix):
 
         # Get the file name
         file_whole_name = f"{location}/{file}"
+
+        # An empty YOLO file is a valid negative image.
+        with open(file_whole_name, 'r') as f:
+            if not f.read().strip():
+                continue
 
         # Read in txt as csv
         df_txt = pd.read_csv(file_whole_name, sep=" ", header=None)
@@ -195,7 +200,8 @@ if __name__ == "__main__":
             if args["mode"] == "txt":
                 res.extend(txt2csv(class_dir,
                                    training_type_dir,
-                                   prefix))
+                                   prefix,
+                                   class_labels))
             elif args["mode"] == "xml":
                 res.extend(xml2csv(class_dir,
                                    training_type_dir,
@@ -213,4 +219,4 @@ if __name__ == "__main__":
                                     "x_max", "y_min",
                                     "x_max", "y_max",
                                     "x_min", "y_max"])
-    res_csv.to_csv("res.csv", index=False, header=False)
+    res_csv.to_csv(args["output"], index=False, header=False)
