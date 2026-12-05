@@ -62,7 +62,7 @@
   A requirement `labelImg==1.8.6` is satisfied by `1.8.6+fork.9`.
 - A tag name ending in `"` was observed to lose the quote under Windows
   PowerShell 5.1 (the runner uses pwsh 7; not reproduced).
-- Citation checker: 33 flags were reported at `0734546`; after this audit, 0 actionable citation flags remain. The remaining checker flags were reviewed individually and are heuristic false positives.
+- The remaining heuristic checker flags were reviewed by hand as false positives; citations were also checked against the code by hand.
 
 ## 2026-12-04 — pip install and release executable smoke tests
 

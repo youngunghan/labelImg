@@ -14,8 +14,8 @@
 | `Ctrl+U` | 디렉터리 열기(Open Dir) — 모든 이미지 로드 |
 | `Ctrl+R` | 기본 어노테이션 저장 디렉터리 변경 |
 | `Ctrl+Shift+O` | 어노테이션 파일 열기 |
-| (메뉴 전용) | **File > Import COCO...** — COCO 데이터셋 json을 골라 현재 이미지의 박스를 불러옴(`labelImg.py:474-475, 2999`) |
-| (메뉴 전용) | **File > Export COCO...** — COCO 데이터셋 json을 골라(또는 새로 만들어) 현재 이미지를 병합 저장(`labelImg.py:476-477, 3041`) |
+| (메뉴 전용) | **File > Import COCO...** — COCO 데이터셋 json을 골라 현재 이미지의 박스를 불러옴(`labelImg.py:606-607, 3398`) |
+| (메뉴 전용) | **File > Export COCO...** — COCO 데이터셋 json을 골라(또는 새로 만들어) 현재 이미지를 병합 저장(`labelImg.py:608-609, 3428`) |
 | `Ctrl+S` | 저장 |
 | `Ctrl+Shift+S` | 다른 이름으로 저장(Save As) |
 | `Ctrl+Y` | 저장 포맷 전환(PascalVOC→YOLO→CreateML→COCO 순환, `labelImg.py:1006-1017`) |
