@@ -701,6 +701,29 @@ def test_undo_preflight_preserves_classified_pair_when_original_label_occupied(c
     assert title == 'Undo failed' and str(original) in message and 'already exists' in message
 
 
+def test_undo_preflight_refuses_restore_when_saving_shared_label(classified_shared_label, monkeypatch):
+    session, other, image, original, dest = classified_shared_label
+    window = session.window
+    _select(window, other, FORMAT_YOLO)
+    _edit(session, [], 'bike')
+    assert window.dirty and not original.exists()
+    before = _files(dest)
+    [history_entry] = window.classify_history
+    events = []
+    _answer_prompt(monkeypatch, events, QMessageBox.Yes)
+
+    window.undo_classify()
+
+    assert events == ['prompt']
+    reader = YoloReader(str(original), window.image)
+    assert [shape[0] for shape in reader.get_shapes()] == ['bike']
+    assert not image.exists() and _files(dest) == before
+    [(title, message)] = session.errors
+    assert title == 'Undo failed' and str(original) in message and 'already exists' in message
+    assert window.classify_history == [history_entry] and window.classify_history[0] is history_entry
+    assert window.dirty is False
+
+
 def test_undo_per_move_guard_preserves_original_label_created_after_preflight(classified_shared_label, monkeypatch):
     session, _, image, original, dest = classified_shared_label
     window = session.window
