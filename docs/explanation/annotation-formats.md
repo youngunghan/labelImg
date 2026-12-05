@@ -57,7 +57,7 @@ VOC·YOLO·CreateML은 `R/train/0001.png`에 대해 `S/train/0001.<ext>`처럼 �
 COCO는 `images[]`·`annotations[]`·`categories[]`에 여러 이미지의 데이터를 모아 저장한다.
 
 - **고정된 데이터셋 대상**을 하나 갖는다 — `coco_dataset_target()`(`labelImg.py:1092-1109`)이 사용자가 Import/Export COCO...로 지정한 경로, 없으면 저장 폴더의 `annotations.json`(`COCO_DEFAULT_DATASET_NAME`, `libs/coco_io.py:21`)을 돌려준다. File 메뉴의 **Import COCO...** / **Export COCO...** 액션(`labelImg.py:606-609`)이 이 대상을 명시적으로 바꾼다.
-- `save_file`은 COCO 데이터셋 타깃으로 바로 분기한다(`labelImg.py:2601-2617`). `annotation_save_target`이 디스패치와 저장 상태 표시에 같은 데이터셋 경로를 전달하며, `save_labels`가 그 JSON에 현재 이미지 항목을 저장한다(`labelImg.py:1494-1504, 1722-1775`). 자동 로드는 선택된 사이드카가 없을 때 데이터셋을 확인한다(`labelImg.py:2194-2230`).
+- `save_file`은 COCO 데이터셋 타깃으로 바로 분기한다(`labelImg.py:2601-2617`). `annotation_save_target`이 디스패치와 저장 상태 표시에 같은 데이터셋 경로를 전달하며, `save_labels`가 그 JSON에 현재 이미지 항목을 저장한다(`labelImg.py:1494-1504, 1722-1775`). 자동 로드는 선택된 사이드카가 없을 때 데이터셋을 확인한다(`labelImg.py:2095-2123, 2194-2232`).
 - 실제 쓰기는 `COCOWriter.save`(`libs/coco_io.py:401`)의 **read-modify-write 병합**이다. 변경하지 않은 annotation 행은 ID와 전체 필드가 유지되고, 삭제된 일반 박스는 제거되며 새 박스만 새 행으로 추가된다. 이동·크기 변경은 기하 필드를 갱신하고 segmentation/keypoints 등의 공간 데이터를 제거하며, 라벨 변경은 category만 바꾼다. 다른 이미지의 행과 편집하지 않은 crowd/숨김 행은 유지된다.
 - 이미지 키는 **basename이 아니라 데이터셋 파일 기준 상대경로**다(`dataset_relative_name`, `libs/coco_io.py:38-69`). labelImg는 폴더를 재귀 스캔하므로 `train/0001.jpg`와 `val/0001.jpg`가 같은 파일명을 가져도 별도 이미지로 식별한다. 다른 도구가 남긴 bare-basename 항목은 후보가 유일할 때만 채택·마이그레이션한다(`libs/coco_io.py:192-206`).
 - 새 박스와 위치·크기를 바꾼 박스는 `[x, y, width, height]`의 `bbox`, `width * height`의 `area`, `iscrowd: 0`으로 쓴다(`libs/coco_io.py:335-338`). 기존에 변경하지 않은 행의 `iscrowd`와 나머지 필드는 유지된다.
@@ -90,6 +90,6 @@ writer 인터페이스는 완전히 대칭이 아니다. `PascalVocWriter`·`YOL
 
 ## 저장 실패와 화면 전환
 
-저장이 실패하거나 취소되면 변경 상태와 현재 이미지를 유지한다. Open Dir는 폴더 선택 후 현재 이미지의 저장 여부를 확인하고, 동의한 다음 루트를 바꾸고 첫 이미지를 불러온다. 창 닫기가 승인되면 `closeEvent`가 설정을 저장한다. 저장 실패나 취소로 닫기가 거부되면 창과 설정 파일은 그대로 유지된다(`labelImg.py:2270-2318`). 파일 목록의 더블 클릭은 자동 저장 또는 저장·폐기 확인을 거친다. 저장 실패나 취소로 전환이 중단되면 현재 이미지의 행을 다시 선택한다(`labelImg.py:1306-1340`). 수동 Change Save Dir도 선택에 성공하면 어노테이션을 다시 로드한다. Delete Image는 파일명을 확인하고 미저장 편집을 처리한 뒤 이미지 파일만 영구 삭제한다. 라벨 파일은 보존한다(`labelImg.py:2662-2685`). Reset All은 창 닫기 전에 설정을 지운 뒤 재시작을 시도한다(`labelImg.py:3051-3055`).
+저장이 실패하거나 취소되면 변경 상태와 현재 이미지를 유지한다. Open Dir는 폴더 선택 후 현재 이미지의 저장 여부를 확인하고, 동의한 다음 루트를 바꾸고 첫 이미지를 불러온다. 창 닫기가 승인되면 `closeEvent`가 설정을 저장한다. 저장 실패나 취소로 닫기가 거부되면 창과 설정 파일은 그대로 유지된다(`labelImg.py:2270-2327`). 파일 목록의 더블 클릭은 자동 저장 또는 저장·폐기 확인을 거친다. 저장 실패나 취소로 전환이 중단되면 현재 이미지의 행을 다시 선택한다(`labelImg.py:1306-1340`). 수동 Change Save Dir도 선택에 성공하면 어노테이션을 다시 로드한다. Delete Image는 파일명을 확인하고 미저장 편집을 처리한 뒤 이미지 파일만 영구 삭제한다. 라벨 파일은 보존한다(`labelImg.py:2662-2685`). Reset All은 창 닫기 전에 설정을 지운 뒤 재시작을 시도한다(`labelImg.py:3051-3055`).
 
 관련: [../reference/formats.md](../reference/formats.md) · [architecture.md](architecture.md) · [ml-assist-architecture.md](ml-assist-architecture.md) §리스크 7·8 (COCO 데이터셋 레인·`.json` 충돌의 설계 검증 배경)

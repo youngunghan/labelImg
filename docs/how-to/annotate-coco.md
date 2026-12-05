@@ -7,13 +7,13 @@
 COCO는 이 포크가 지원하는 4번째 포맷이며, 나머지 셋(PascalVOC/YOLO/CreateML)과 근본적으로 다르다.
 **COCO는 이미지별 사이드카가 아니라 데이터셋 전체를 담는 파일 하나**다 — `images[]`/`annotations[]`/`categories[]`가
 여러 이미지를 한 json에 함께 담는다. 그래서 이 앱도 COCO만은 "이미지 stem에서 유도한 파일"이 아니라
-**고정된 데이터셋 json 하나**로 취급한다(`libs/coco_io.py:13-19`, `labelImg.py:974-992`).
+**고정된 데이터셋 json 하나**로 취급한다(`libs/coco_io.py:13-19`, `labelImg.py:448-451, 1092-1109`).
 
 ## 절차
 
 1. 앱을 실행한다.
 2. 툴바 포맷 버튼(`Ctrl+Y`)을 세 번 눌러 **COCO**로 바꾼다(PascalVOC→YOLO→CreateML→**COCO**→PascalVOC 순환,
-   `labelImg.py:888-896`).
+   `labelImg.py:1006-1017`).
 3. `Open`/`Open Dir`로 이미지를 열고 박스를 그린다.
 4. `Ctrl+S`로 저장한다.
 

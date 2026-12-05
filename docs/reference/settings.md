@@ -18,7 +18,7 @@ labelImg는 UI 상태를 **사용자 홈 디렉터리의 `~/.labelImgSettings.pk
 | `reset()` | `:40-45` | pkl 파일 삭제, `data={}`, `path=None` |
 
 - 시작 시 `MainWindow.__init__`이 `Settings().load()`로 메모리에 올린다.
-- 창 닫기가 승인되면 `closeEvent`(`labelImg.py:2270`)가 아래 키를 기록하고 `save()`를 호출한다(`labelImg.py:2315`). 미저장 확인에서 저장이 실패하거나 취소되면 창이 열린 채로 유지되며, 기존 설정 파일의 내용과 파일 유무도 그대로 유지된다.
+- 창 닫기가 승인되면 `closeEvent`(`labelImg.py:2270`)가 아래 키를 기록하고 `save()`를 호출한다(`labelImg.py:2327`). 미저장 확인에서 저장이 실패하거나 취소되면 창이 열린 채로 유지되며, 기존 설정 파일의 내용과 파일 유무도 그대로 유지된다.
 
 > ⚠️ `load()`가 손상된 pkl을 조용히 무시하므로(빈 설정으로 동작), 설정이 이상하면 파일을 지우는 게 가장 확실하다 → [../how-to/reset-and-troubleshoot.md](../how-to/reset-and-troubleshoot.md).
 > ⚠️ `reset()` 이후 `path=None`이라 그 세션의 이후 `save()`는 저장되지 않는다(`settings.py:24,45`).
@@ -44,12 +44,12 @@ labelImg는 UI 상태를 **사용자 홈 디렉터리의 `~/.labelImgSettings.pk
 | `SETTING_LABEL_FILE_FORMAT` | `labelFileFormat` | 마지막 사용 포맷(VOC/YOLO/CreateML/COCO) |
 | `SETTING_CLASSIFY_TARGETS` | `classifyTargets` | (포크, 2026-07-08) 분류 카테고리 `(단축키, 폴더이름)` 쌍 목록 — 기본 `[('g','good'),('b','bad')]`. Edit Classify Categories 저장 시 즉시 `save()`되며, closeEvent가 개별 기록하지 않아도 로드된 dict에 남아 종료 시에도 보존된다 |
 | `SETTING_MODEL_BACKEND` | `model/backend` | (포크, ML-assist) 사용할 추론 백엔드 이름(`libs/inference/registry.py`의 등록 키, 예: `'stub'`/`'yolo_onnx'`). `DEFAULT_BACKEND`는 `'stub'`가 아니라 **`None`**이다(`registry.py:39`) — 설정 파일에 이 키가 없으면 **어떤 백엔드도 자동 선택되지 않는다.** 기본 설치는 백엔드 미설정 상태이고 AI 액션은 비활성으로 남는다(`AssistController.__init__`, `libs/assist/controller.py:184-199`). 저장된 값이 문자열이 아니면 경고를 남기고 미설정으로 취급한다(`:185-189`); 이 값은 창을 닫을 때 설정에서 제거된다. ⚠️ **레거시 `'stub'`은 미설정으로 취급된다**: `DEFAULT_BACKEND`가 `'stub'`이던 이전 빌드로 한 번이라도 종료한 적이 있으면 이 키에 `'stub'`이 그대로 박혀 있을 수 있는데(당시 `closeEvent`가 조건 없이 기록했다), `AssistController.__init__`이 이 값을 읽을 때마다 미설정으로 취급하고 로그를 남긴다(`_LEGACY_IMPLICIT_DEFAULT_BACKEND`, `libs/assist/controller.py:99-114`) — 그렇지 않으면 실제 모델이 돈 적 없는데도 `StubBackend`의 가짜(이미지 크기에서 유도한) 검출 결과가 되살아난다. `'stub'`을 명시적으로 고르려면 인-프로세스로 (`AssistController.set_backend` 등) 직접 선택해야 한다 — pkl에 `'stub'`을 손으로 써넣는 것은 지원되지 않는다 |
-| `SETTING_MODEL_PATH` | `model/path` | (포크, ML-assist) `yolo_onnx` 백엔드가 로드할 `.onnx` 파일 경로. 기본값 `None`(모델 미설정 → AI 액션 비활성) — `controller.py:196` |
-| `SETTING_CONF_THRESHOLD` | `model/confThreshold` | (포크, ML-assist) AI 메뉴 슬라이더의 신뢰도 임계값(0.0~1.0로 클램프, `AssistController._sanitize_threshold`). 기본값 `DEFAULT_CONF_THRESHOLD=0.5`(`controller.py:49, 197-198`) |
+| `SETTING_MODEL_PATH` | `model/path` | (포크, ML-assist) `yolo_onnx` 백엔드가 로드할 `.onnx` 파일 경로. 기본값 `None`(모델 미설정 → AI 액션 비활성) — `controller.py:200` |
+| `SETTING_CONF_THRESHOLD` | `model/confThreshold` | (포크, ML-assist) AI 메뉴 슬라이더의 신뢰도 임계값(0.0~1.0로 클램프, `AssistController._sanitize_threshold`). 기본값 `DEFAULT_CONF_THRESHOLD=0.5`(`controller.py:49, 201-202`) |
 
-세 키 모두 `constants.py:24-26`에 정의되어 있다. `closeEvent`가 `model_path`/`threshold`는 그대로 기록하지만(`labelImg.py:2303-2318`), `SETTING_MODEL_BACKEND`만은 **조건부**다: `self.assist.backend_name`이 실제로(사용자가 고른 값으로) 설정돼 있을 때만 쓰고, 아무것도 설정된 적이 없으면 그 키를 아예 쓰지 않을 뿐 아니라 이미 pkl에 남아 있는 레거시 값도 지운다(`labelImg.py:2293-2314`). 예전에는 `self.assist.backend_name`을 무조건 기록했는데, `DEFAULT_BACKEND`가 아직 `'stub'`이던 시절엔 이 무조건 기록이 바로 그 값을 사용자 pkl에 영구히 박아 넣은 원인이었다 — 위 `SETTING_MODEL_BACKEND` 행의 ⚠️ 참고.
+세 키 모두 `constants.py:24-26`에 정의되어 있다. `closeEvent`가 `model_path`/`threshold`는 그대로 기록하지만(`labelImg.py:2303-2326`), `SETTING_MODEL_BACKEND`만은 **조건부**다: `self.assist.backend_name`이 실제로(사용자가 고른 값으로) 설정돼 있을 때만 쓰고, 아무것도 설정된 적이 없으면 그 키를 아예 쓰지 않을 뿐 아니라 이미 pkl에 남아 있는 레거시 값도 지운다(`labelImg.py:2305-2326`). 예전에는 `self.assist.backend_name`을 무조건 기록했는데, `DEFAULT_BACKEND`가 아직 `'stub'`이던 시절엔 이 무조건 기록이 바로 그 값을 사용자 pkl에 영구히 박아 넣은 원인이었다 — 위 `SETTING_MODEL_BACKEND` 행의 ⚠️ 참고.
 
-> ⚠️ `SETTING_WIN_GEOMETRY`(`window/geometry`)는 `constants.py:5`에 **정의만** 되어 있고 `closeEvent`에서는 저장되지 않는다 — 실제로 기록되는 창 키는 size/position/state뿐이다(`labelImg.py:2269-2271`).
+> ⚠️ `SETTING_WIN_GEOMETRY`(`window/geometry`)는 `constants.py:5`에 **정의만** 되어 있고 `closeEvent`에서는 저장되지 않는다 — 실제로 기록되는 창 키는 size/position/state뿐이다(`labelImg.py:2281-2283`).
 
 > ℹ️ **기록 조건**: `filename`은 단일 파일 모드에서만 실제 경로가 저장되고 폴더를 연 상태로 종료하면 `''`가 저장된다(`labelImg.py:2270-2279`). `savedir`·`lastOpenDir`도 종료 시점에 해당 경로가 존재하지 않으면 `''`로 기록된다(`labelImg.py:2288-2296`).
 

@@ -16,7 +16,7 @@
 - `b` (Classify Bad) → `<연 폴더>_bad/` 으로 이동
 - `Ctrl+Z` (Undo Classify) → 가장 최근 이동을 원위치로 되돌림(`undo_classify`, `labelImg.py:2886`)
 
-분류 동작들은 File 메뉴(카테고리별 `Classify <이름> (<키> → _<이름>)` / Undo Classify / Edit Classify Categories, `labelImg.py:717-720`)에도 있으며, `g`/`b`는 이미지가 로드되기 전에는 비활성이다(`onLoadActive`, `labelImg.py:817-820`).
+분류 동작들은 File 메뉴(카테고리별 `Classify <이름> (<키> → _<이름>)` / Undo Classify / Edit Classify Categories, `labelImg.py:849-852`)에도 있으며, `g`/`b`는 이미지가 로드되기 전에는 비활성이다(`onLoadActive`, `labelImg.py:817-820`).
 
 동작 상세:
 - **`Open Dir`로 폴더를 먼저 열어야** 한다(아니면 상태바에 안내만 뜨고 아무 일도 안 함).
@@ -78,7 +78,7 @@ PyPI 미배포이므로 `pip install labelImg[ai]`는 무관한 업스트림 패
 
 ## 보기/탐색
 
-- **Fit Window** `Ctrl+F` · **Fit Width** `Ctrl+Shift+F` · **원본 크기(100%)** `Ctrl+=` (`labelImg.py:588-595`).
+- **Fit Window** `Ctrl+F` · **Fit Width** `Ctrl+Shift+F` · **원본 크기(100%)** `Ctrl+=` (`labelImg.py:720-727`).
 - **모든 박스 숨기기/보이기** `Ctrl+H` / `Ctrl+A` (`toggle_polygons`).
 - **최근 파일** `File → Open Recent` — 최근 연 파일 최대 7개(세션 간 영속, `SETTING_RECENT_FILES`).
 
