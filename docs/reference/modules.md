@@ -149,6 +149,6 @@
 | `libs/build_resources.py` | `compile_qt_resources(qrc, output, repo_root)` — `setup.py build_py` 훅이 패키징용 Qt 리소스 모듈을 생성 |
 | `setup.py` | PyPI 패키징. `REQUIRES_PYTHON='>=3.8'`(`[ai]`의 ONNX Runtime wheel 지원 범위, `setup.py:16-19`). 필수 의존성은 `pyqt5`, `lxml`(`setup.py:20`). 선택 extra는 `EXTRA_DEP={'ai': ['onnxruntime>=1.15', 'numpy']}`(`setup.py:28-30`). 이 포크의 extra는 로컬 체크아웃에서 `pip install -e ".[ai]"`로 설치한다. 진입점 `labelImg.labelImg:main` |
 | `resources.qrc` | 아이콘 + `strings*.properties`(en/zh-TW/zh-CN/ja-JP) 매니페스트 |
-| `libs/__init__.py` | 버전 `1.8.6` |
+| `libs/__init__.py` | 버전 `1.8.6+fork.9` |
 | `data/models/README.md` (포크) | AI 백엔드용 `.onnx` 안내. **모델 가중치는 번들되지 않음**(Ultralytics YOLOv5/v8 가중치는 AGPL-3.0이라 MIT 앱과 라이선스 충돌) — 사용자가 직접 `.onnx`를 공급. YOLOX(Apache-2.0) 등 permissive 대안 소개 |
 | `tests/` (8→14개 파일, 30→280개 테스트) | `test_io`·`test_settings`·`test_stringBundle`·`test_utils`·`test_qt`·`test_classify`(분류 원자성/롤백/undo/N분류)·`test_yolo_reader`(YOLO 견고성)·`test_create_ml_reader`(verified 매칭·utf-8)·`test_coco_io`(포크)·`test_inference_core`(포크, 의존성 0 코어)·`test_assist`(포크, `AssistController`)·`test_active_learning`(포크, 능동학습 배치 채점·정렬·취소 — `TestBatchLoadFailureDoesNotRecurse` 등)·`test_yolo_onnx`(포크, onnxruntime 필요 — 없으면 skip)·`test_doc_citations`(포크, docs/**/*.md·README.rst·FORK_CHANGES.md의 `file.py:NNN` 인용을 실제 소스와 대조하는 회귀 방지 린트 — 의존성 0). 기본 설치(pyqt5+lxml만)에서도 전부 green(280개 중 252개 실행, 28개는 onnxruntime/numpy 필요 — **skip이지 error가 아님**). CI는 코어 매트릭스(pyqt5+lxml만) + 별도 `test-ai` job(`[ai]` 익스트라 설치 후 ONNX 테스트까지 실행)로 두 경로를 모두 검증(`.github/workflows/ci.yml`) |

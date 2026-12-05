@@ -29,6 +29,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      # Reject mismatched tags covered by the publish condition and report the version on branch runs.
+      - name: Check tag matches version
+        run: python tools/check_release_version.py "${{ github.ref }}"
       - name: Install dependencies
         # ".[ai]" pulls in this project's own REQUIRED_DEP (pyqt5, lxml) *and*
         # EXTRA_DEP['ai'] (onnxruntime, numpy) straight from setup.py, so the

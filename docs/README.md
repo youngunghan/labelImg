@@ -1,6 +1,6 @@
 # labelImg — 개발자 문서
 
-**labelImg**(1.8.6)는 Python + Qt(PyQt5)로 만든 그래픽 이미지 바운딩박스 주석 도구다. 이미지 위에 사각형(bounding box)을 그려 객체에 라벨을 붙이고, 그 결과를 **PASCAL VOC XML · YOLO txt · CreateML JSON · COCO JSON** 네 포맷으로 저장한다. 원래 ImageNet 작업용으로 만들어졌고 객체 검출 학습 데이터 라벨링에 널리 쓰인다. (COCO는 이미지별 사이드카가 아니라 **데이터셋 레인**이다 — [explanation/ml-assist-architecture.md](explanation/ml-assist-architecture.md) §리스크 7.)
+**labelImg**(1.8.6+fork.9)는 Python + Qt(PyQt5)로 만든 그래픽 이미지 바운딩박스 주석 도구다. 이미지 위에 사각형(bounding box)을 그려 객체에 라벨을 붙이고, 그 결과를 **PASCAL VOC XML · YOLO txt · CreateML JSON · COCO JSON** 네 포맷으로 저장한다. 원래 ImageNet 작업용으로 만들어졌고 객체 검출 학습 데이터 라벨링에 널리 쓰인다. (COCO는 이미지별 사이드카가 아니라 **데이터셋 레인**이다 — [explanation/ml-assist-architecture.md](explanation/ml-assist-architecture.md) §리스크 7.)
 
 이 폴더는 labelImg를 **이해·확장·디버깅**하려는 개발자용 문서다. 사용자 빠른 시작과 핫키 요약은 프로젝트 루트 [../README.rst](../README.rst) 에도 있다. 에이전트(LLM)용 라우팅 지도는 [llms.txt](llms.txt).
 

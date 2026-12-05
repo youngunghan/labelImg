@@ -1,6 +1,6 @@
 # labelImg
 
-> Python + PyQt5 데스크톱 이미지 바운딩박스 주석 도구(v1.8.6). 이미지 위에 사각형을 그려 라벨을 붙이고 PASCAL VOC XML / YOLO txt / CreateML JSON / COCO JSON 네 포맷으로 저장한다. 단일 윈도우 앱: `MainWindow`(labelImg.py)가 컨트롤러, `Canvas`(libs/canvas.py)가 드로잉 위젯, `Shape`(libs/shape.py)가 박스 1개. 포맷 저장은 `LabelFile`(libs/labelFile.py)이 포맷별 Writer(PascalVocWriter·YOLOWriter·CreateMLWriter·COCOWriter)로 위임하고, 로드는 `MainWindow`가 포맷별 Reader(PascalVocReader·YoloReader·CreateMLReader·COCOReader)를 직접 호출한다. VOC/YOLO/CreateML은 이미지별 사이드카, COCO는 여러 이미지를 담는 **데이터셋 json 한 개**(Import/Export COCO 레인). ML 어시스트 스파인이 붙어 있다: `libs/inference/`(모델 백엔드 심 — Detection/Mask 데이터클래스, ModelBackend ABC, StubBackend, `YoloOnnxBackend`(Phase 2, 실제 ONNX YOLO 추론), InferenceService 단일 워커 스레드풀)와 `libs/assist/`(AssistController — Auto-label/수락/거부/신뢰도 임계값, provisional 도형). 기본 설치는 **백엔드가 설정되지 않아 AI 메뉴가 비활성화**돼 있고, `model/backend`를 `yolo_onnx`로 설정하고 이 저장소 루트에서 `pip install -e ".[ai]"`(onnxruntime·numpy — 이 포크는 PyPI 미배포이므로 `pip install labelImg[ai]`는 무관한 업스트림 패키지를 받는다)를 추가해야 `YoloOnnxBackend`로 실제 모델 추론이 켜진다. 설정은 `~/.labelImgSettings.pkl`(pickle). 기본 의존성 pyqt5·lxml (AI 코어는 추가 의존성 없이 동작). 리소스(아이콘·i18n 문자열)는 `resources.qrc`를 `pyrcc5`로 `libs/resources.py`에 컴파일. 코드 정본은 이 저장소.
+> Python + PyQt5 데스크톱 이미지 바운딩박스 주석 도구(1.8.6+fork.9). 이미지 위에 사각형을 그려 라벨을 붙이고 PASCAL VOC XML / YOLO txt / CreateML JSON / COCO JSON 네 포맷으로 저장한다. 단일 윈도우 앱: `MainWindow`(labelImg.py)가 컨트롤러, `Canvas`(libs/canvas.py)가 드로잉 위젯, `Shape`(libs/shape.py)가 박스 1개. 포맷 저장은 `LabelFile`(libs/labelFile.py)이 포맷별 Writer(PascalVocWriter·YOLOWriter·CreateMLWriter·COCOWriter)로 위임하고, 로드는 `MainWindow`가 포맷별 Reader(PascalVocReader·YoloReader·CreateMLReader·COCOReader)를 직접 호출한다. VOC/YOLO/CreateML은 이미지별 사이드카, COCO는 여러 이미지를 담는 **데이터셋 json 한 개**(Import/Export COCO 레인). ML 어시스트 스파인이 붙어 있다: `libs/inference/`(모델 백엔드 심 — Detection/Mask 데이터클래스, ModelBackend ABC, StubBackend, `YoloOnnxBackend`(Phase 2, 실제 ONNX YOLO 추론), InferenceService 단일 워커 스레드풀)와 `libs/assist/`(AssistController — Auto-label/수락/거부/신뢰도 임계값, provisional 도형). 기본 설치는 **백엔드가 설정되지 않아 AI 메뉴가 비활성화**돼 있고, `model/backend`를 `yolo_onnx`로 설정하고 이 저장소 루트에서 `pip install -e ".[ai]"`(onnxruntime·numpy — 이 포크는 PyPI 미배포이므로 `pip install labelImg[ai]`는 무관한 업스트림 패키지를 받는다)를 추가해야 `YoloOnnxBackend`로 실제 모델 추론이 켜진다. 설정은 `~/.labelImgSettings.pkl`(pickle). 기본 의존성 pyqt5·lxml (AI 코어는 추가 의존성 없이 동작). 리소스(아이콘·i18n 문자열)는 `resources.qrc`를 `pyrcc5`로 `libs/resources.py`에 컴파일. 코드 정본은 이 저장소.
 
 ## Tutorials
 - [처음 실행](tutorials/first-run.md): 설치 → 이미지 폴더 열기 → 박스 그리기 → 저장
@@ -32,4 +32,4 @@
 ## Source of truth
 - 코드: `labelImg.py`, `libs/*.py`, `tools/label_to_csv.py`
 - 빌드: `Makefile`, `setup.py`, `resources.qrc`, `requirements/`
-- 버전: `libs/__init__.py` (1.8.6)
+- 버전: `libs/__init__.py` (1.8.6+fork.9, 릴리스 태그 `v1.8.6-fork.9`)

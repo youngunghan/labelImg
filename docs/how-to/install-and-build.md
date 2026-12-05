@@ -160,6 +160,6 @@ pytest를 먼저 설치해야 한다(`pip install pytest`).
 
 ## F. 패키징/배포(PyPI)
 
-`setup.py`가 버전을 `libs/__init__.py`(현재 `1.8.6`)에서 동적으로 읽고, 콘솔 스크립트 진입점 `labelImg=labelImg.labelImg:main`을 등록한다. 배포는 `make pip_upload`(= `python3 setup.py upload`, `UploadCommand`가 sdist/bdist_wheel 빌드 후 twine upload + git tag — 로컬 태그만 생성하며, `git push --tags`는 `setup.py:96`에서 주석 처리돼 원격에 푸시되지 않는다).
+`setup.py`가 버전을 `libs/__init__.py`(현재 `1.8.6+fork.9`)에서 동적으로 읽고, 콘솔 스크립트 진입점 `labelImg=labelImg.labelImg:main`을 등록한다. 배포는 `make pip_upload`(= `python3 setup.py upload`, `UploadCommand`가 sdist/bdist_wheel 빌드 후 twine upload + git tag — 로컬 태그만 생성하며, `git push --tags`는 `setup.py:96`에서 주석 처리돼 원격에 푸시되지 않는다). 릴리스 워크플로는 버전의 `+`를 `-`로 바꾸고 앞에 `v`를 붙인 태그와 일치하지 않으면 릴리스를 중단한다(`v`/`V` 허용).
 
 관련: [../explanation/architecture.md](../explanation/architecture.md)(리소스 파이프라인) · [reset-and-troubleshoot.md](reset-and-troubleshoot.md)
