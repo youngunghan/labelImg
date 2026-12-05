@@ -146,7 +146,11 @@ def build_backend(config: Optional[Mapping[str, Any]] = None) -> Optional[ModelB
     what an unconfigured caller gets.
     """
     config = config or {}
-    name = config.get('backend') or DEFAULT_BACKEND
+    name = config.get('backend')
+    if name is not None and not isinstance(name, str):
+        logger.warning('Ignoring non-string backend name: %r', name)
+        return None
+    name = name or DEFAULT_BACKEND
 
     if name is None:
         # No backend requested -- distinct from a typo'd/unknown name below,

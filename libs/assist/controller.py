@@ -183,6 +183,10 @@ class AssistController(QObject):
 
         settings = app.settings
         raw_backend_name = settings.get(SETTING_MODEL_BACKEND, DEFAULT_BACKEND)
+        if raw_backend_name is not None and not isinstance(raw_backend_name, str):
+            logger.warning('Ignoring non-string persisted %s=%r',
+                           SETTING_MODEL_BACKEND, raw_backend_name)
+            raw_backend_name = None
         if raw_backend_name == _LEGACY_IMPLICIT_DEFAULT_BACKEND:
             logger.info(
                 "Ignoring persisted %s=%r: this is the pre-fix implicit "
@@ -279,12 +283,10 @@ class AssistController(QObject):
         # outstanding when score_folder() starts and both happen to target
         # the same image path -- routing by bare path equality (the pre-fix
         # approach) misattributes exactly that race. The GENERATION half
-        # (interactive dispatches carry ``None``) does the same job for two
-        # BATCH runs: a result whose generation does not match
-        # ``self._batch_generation`` at pop time belongs to a run that has
-        # since been cancelled/replaced, even though ``_batch_active`` is
-        # true again for the NEWER run by the time it arrives -- see
-        # _dispatch_request for the full reasoning.
+        # drops results from superseded batch runs and interactive requests.
+        # Interactive dispatches carry ``_interactive_generation``. Only
+        # _pop_request_kind's empty-queue fallback returns ``None`` as the
+        # generation.
         self._pending_requests = []
 
         self.action_score_folder = None
@@ -318,30 +320,28 @@ class AssistController(QObject):
             'conf_threshold': 0.0,
         })
 
-    def set_backend(self, backend):
-        """Inject a backend directly (tests, and the Model Settings dialog).
+    def set_backend(self, backend, *, model_status=''):
+        """Replace the backend and discard the previous model's output.
 
-        A model swap invalidates everything the PREVIOUS backend produced.
-        Two halves, both required:
-
-        * ``clear_suggestions()`` drops whatever is still on the canvas (and
-          the ``_dismissed`` tracking that goes with it) -- without this,
-          switching from model A to model B left model A's boxes on screen
-          with Accept/Reject All still enabled (``has_suggestions`` reads the
-          canvas directly), so Accept All would commit model A's boxes as if
-          they were model B's output.
-        * bumping ``_interactive_generation`` invalidates any INTERACTIVE
-          request still outstanding under the old backend: without it, a
-          slow model-A prediction that resolves after this swap would be
-          silently accepted as model B's, because the image it targets can
-          easily still be the CURRENT one (_is_current alone would not catch
-          it -- the user did not navigate, they just changed the model).
-          Mirrors the exact discipline ``_batch_generation`` already applies
-          to batch runs -- see _dispatch_request/on_prediction_ready.
+        Cancelling the batch and bumping the interactive generation invalidate
+        outstanding requests. Clear completed scores and provisional boxes too.
+        Restore filesystem order only when uncertainty sorting was active:
+        a same-folder rescan can leave an older snapshot on an unsorted list.
         """
+        if self._batch_active:
+            self.cancel_batch_scoring()
         self.service.set_backend(backend)
+        self._uncertainty.clear()
+        self._invalidate_ranks()
+        self.refresh_file_list()
+        if self._sort_active:
+            self.restore_original_order()
         self._interactive_generation += 1
         self.clear_suggestions()  # also calls refresh_actions()
+        status = 'Uncertainty scores cleared.'
+        if model_status:
+            status = '%s %s' % (model_status, status)
+        self.app.status(status)
 
     def apply_model_settings(self, backend_name, model_path):
         """Validate, persist and apply one Model Settings choice.
@@ -406,16 +406,7 @@ class AssistController(QObject):
             # _build_backend), so leaving it behind cannot silently re-enable
             # AI on the next launch.
             settings.save()
-            # A batch scan cannot run without a backend -- cancel one before
-            # dropping it (mirrors on_directory_scanned's own
-            # cancel-before-invalidate discipline) so the batch never runs
-            # backend-less at all. Belt: refresh_actions' own gating fix
-            # (see that method) is the braces -- cancellation must stay
-            # reachable even if a backend becomes unavailable some OTHER
-            # way this call site does not anticipate.
-            self.cancel_batch_scoring()
-            self.set_backend(None)
-            self.app.status('AI model disabled.')
+            self.set_backend(None, model_status='AI model disabled.')
             return
 
         if backend_name not in AVAILABLE_UI_BACKENDS:
@@ -460,8 +451,8 @@ class AssistController(QObject):
         settings[SETTING_MODEL_BACKEND] = backend_name
         settings[SETTING_MODEL_PATH] = model_path
         settings.save()
-        self.set_backend(backend)
-        self.app.status('AI model applied: %s (%s)' % (backend_name, model_path))
+        self.set_backend(backend, model_status='AI model applied: %s (%s)' % (
+            backend_name, model_path))
 
     def open_model_settings_dialog(self, _value=False):
         """AI menu > Model Settings... . The ONLY place that ever calls
@@ -492,7 +483,7 @@ class AssistController(QObject):
         """
         if not self.backend_name:
             return NO_BACKEND_CONFIGURED_HINT
-        return BACKEND_UNAVAILABLE_HINT % self.backend_name
+        return BACKEND_UNAVAILABLE_HINT % (self.backend_name,)
 
     # -- actions -----------------------------------------------------------
 
