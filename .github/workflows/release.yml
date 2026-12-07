@@ -624,6 +624,7 @@ jobs:
                       for path in sorted((staging / 'licenses').rglob('*')):
                           if path.is_file():
                               notices.write(path, path.relative_to(staging).as_posix())
+                  with ZipFile('dist/labelImg-third-party-notices.zip', 'r') as notices:
                       verify_cpython_licences(notices)
               print('Licence gate passed with 0 unresolved item(s).')
 
