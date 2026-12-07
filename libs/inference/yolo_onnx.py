@@ -293,6 +293,72 @@ def _shape_of(tensor: Any) -> Tuple[int, ...]:
     return tuple(dims)
 
 
+def _end_to_end_metadata_evidence(metadata: Any) -> Optional[str]:
+    """Return why metadata declares an end-to-end/NMS output, if it does."""
+    values = dict(metadata or {})
+
+    def enabled(value: Any) -> bool:
+        if isinstance(value, bool):
+            return value
+        return str(value).strip().lower() == 'true'
+
+    if enabled(values.get('end2end', False)):
+        return "metadata key 'end2end' is true"
+
+    args_text = values.get('args')
+    if args_text is not None:
+        parsed = None
+        for parser in (json.loads, ast.literal_eval):
+            try:
+                parsed = parser(args_text) if isinstance(args_text, str) else args_text
+                break
+            except (ValueError, SyntaxError, TypeError):
+                continue
+        if isinstance(parsed, dict):
+            for key in ('nms', 'end2end'):
+                if enabled(parsed.get(key, False)):
+                    return "metadata args value %r is true" % key
+    return None
+
+
+def _is_postprocessed_candidate_count(count: int, input_width: int,
+                                     input_height: int) -> bool:
+    """Whether a six-column row count matches none of the supported raw heads."""
+    stride_sets = (
+        (8, 16, 32),
+        (8, 16, 32, 64),
+        (4, 8, 16, 32),
+        (4, 8, 16, 32, 64),
+    )
+    for strides in stride_sets:
+        cells = sum(((input_width + stride - 1) // stride)
+                    * ((input_height + stride - 1) // stride)
+                    for stride in strides)
+        if count in (cells, cells * 3):
+            return False
+    # Residuals: max_det equal to a listed head count is accepted; an unlisted
+    # raw geometry (for example two anchors per cell) is rejected.
+    return True
+
+
+def _reject_postprocessed_output(raw: Any, input_size: Optional[Tuple[int, int]],
+                                 metadata: Any = None) -> None:
+    shape = _shape_of(raw)
+    normalized = (1,) + shape if len(shape) == 2 else shape
+    evidence = _end_to_end_metadata_evidence(metadata)
+    if evidence is None and input_size is not None and len(normalized) == 3:
+        if normalized[0] == 1 and normalized[2] == 6 and normalized[1] != 6:
+            width, height = input_size
+            if _is_postprocessed_candidate_count(normalized[1], width, height):
+                evidence = 'candidate count %d matches no supported head at %dx%d' % (
+                    normalized[1], width, height)
+    if evidence is not None:
+        raise ValueError(
+            'model output shape %r is already post-processed (NMS / end-to-end '
+            'head; evidence: %s). Export a raw, non-end-to-end head without NMS.'
+            % (shape, evidence))
+
+
 def detect_layout(shape: Sequence[int], num_classes: Optional[int] = None) -> str:
     """Which Ultralytics export layout an output tensor of ``shape`` is.
 
@@ -374,7 +440,9 @@ def detect_layout(shape: Sequence[int], num_classes: Optional[int] = None) -> st
 def decode_output(raw: Any,
                   layout: Optional[str] = None,
                   num_classes: Optional[int] = None,
-                  conf_threshold: float = DEFAULT_CONF_THRESHOLD
+                  conf_threshold: float = DEFAULT_CONF_THRESHOLD,
+                  input_size: Optional[Tuple[int, int]] = None,
+                  metadata: Any = None,
                   ) -> Tuple[List[Tuple[float, float, float, float]],
                              List[float], List[int]]:
     """Raw model output -> ``(boxes_xyxy, scores, class_ids)`` in MODEL-INPUT space.
@@ -391,6 +459,7 @@ def decode_output(raw: Any,
         raw = raw.tolist()
 
     shape = _shape_of(raw)
+    _reject_postprocessed_output(raw, input_size, metadata)
     if len(shape) == 2:  # squeezed batch axis; put it back so indexing is uniform
         raw = [raw]
         shape = (1,) + shape
@@ -471,7 +540,9 @@ def postprocess(raw: Any,
                 conf_threshold: float = DEFAULT_CONF_THRESHOLD,
                 iou_threshold: float = DEFAULT_IOU_THRESHOLD,
                 max_detections: int = DEFAULT_MAX_DETECTIONS,
-                num_classes: Optional[int] = None) -> List[Detection]:
+                num_classes: Optional[int] = None,
+                input_size: Optional[Tuple[int, int]] = None,
+                metadata: Any = None) -> List[Detection]:
     """The whole dependency-free half of the backend: raw tensor -> ``Detection``s.
 
     decode -> confidence filter -> NMS -> ``inverse_letterbox``, in that order.
@@ -492,7 +563,8 @@ def postprocess(raw: Any,
         num_classes = len(names)
 
     boxes, scores, class_ids = decode_output(
-        raw, layout=layout, num_classes=num_classes, conf_threshold=conf_threshold)
+        raw, layout=layout, num_classes=num_classes, conf_threshold=conf_threshold,
+        input_size=input_size, metadata=metadata)
 
     if len(boxes) > MAX_NMS_CANDIDATES:
         # Keep the best; see MAX_NMS_CANDIDATES.
@@ -966,6 +1038,16 @@ class YoloOnnxBackend(ModelBackend):
         if hasattr(raw, 'tolist'):
             raw = raw.tolist()
         shape = _shape_of(raw)
+        metadata = {}
+        try:
+            metadata = dict(getattr(self._session.get_modelmeta(),
+                                   'custom_metadata_map', None) or {})
+        except Exception as exc:  # noqa: BLE001 - metadata is optional
+            logger.info('Could not read ONNX model metadata: %s', exc)
+        # Run before _ensure_class_names: the heuristic must see the raw shape,
+        # independent of names or an explicitly selected layout.
+        _reject_postprocessed_output(
+            raw, (self.input_width, self.input_height), metadata)
         self._ensure_class_names(shape if len(shape) == 3 else (1,) + shape)
 
         return postprocess(
@@ -977,6 +1059,8 @@ class YoloOnnxBackend(ModelBackend):
             conf_threshold=self.conf_threshold,
             iou_threshold=self.iou_threshold,
             max_detections=self.max_detections,
+            input_size=(self.input_width, self.input_height),
+            metadata=metadata,
         )
 
     def close(self) -> None:
