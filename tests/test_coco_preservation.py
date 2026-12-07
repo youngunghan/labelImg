@@ -1159,6 +1159,7 @@ def test_fresh_gui_dataset_conserves_distinct_file_names(tmp_path, open_session,
     w = open_session(root, root, format_=FORMAT_COCO).window
     _no_prompt(w, monkeypatch)
     assert not target.exists()
+    before = None
     for index, image in enumerate(paths, 1):
         _select(w, image, FORMAT_COCO)
         assert not w.canvas.shapes
