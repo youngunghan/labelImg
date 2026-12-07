@@ -508,6 +508,10 @@ class TestPostprocess(unittest.TestCase):
     def test_both_layouts_agree(self):
         self.assertEqual(self.run_scene(self.scene_v8()), self.run_scene(self.scene_v5()))
 
+    def test_score_equal_to_threshold_is_kept(self):
+        raw = v8_tensor({0: (10, 10, 4, 4, (0.25,))}, 1, 20)
+        self.assertEqual([0.25], decode_output(raw, conf_threshold=0.25)[1])
+
     def test_boxes_land_in_original_pixels_not_model_pixels(self):
         # The whole coordinate contract in one assertion: the model saw a 640x640
         # letterboxed canvas, the user sees a 1280x720 image.
@@ -1000,6 +1004,83 @@ class TestPredictWithFakeSession(unittest.TestCase):
         backend = self.build(session=self.FakeSession(raw), layout=LAYOUT_V8)
         detections = backend.predict(self.image(640, 640))
         self.assertEqual([(80.0, 170.0, 120.0, 230.0)], [d.box for d in detections])
+
+    def test_unrecognized_six_column_output_is_rejected(self):
+        rows = [[0.0] * 6 for _ in range(300)]
+        error = None
+        try:
+            self.build(session=self.FakeSession(rows)).predict(self.image(640, 640))
+        except ValueError as exc:
+            error = str(exc)
+        self.assertIsNotNone(error)
+        self.assertIn('(300, 6)', error)
+        self.assertIn('candidate count 300', error)
+        self.assertIn('post-processed', error)
+        self.assertIn('raw, non-end-to-end head without NMS', error)
+
+    def test_top_level_end2end_metadata_is_rejected(self):
+        rows = [[0.0] * 6 for _ in range(25200)]
+        session = self.FakeSession([rows], metadata={'end2end': 'true'})
+        with self.assertRaisesRegex(ValueError, "metadata key 'end2end' is true"):
+            self.build(session=session).predict(self.image(640, 640))
+
+    def test_args_nms_metadata_rejects_an_otherwise_valid_count(self):
+        rows = [[0.0] * 6 for _ in range(25200)]
+        session = self.FakeSession([rows], metadata={'args': "{'nms': True}"})
+        with self.assertRaisesRegex(ValueError, "metadata args value 'nms' is true"):
+            self.build(session=session).predict(self.image(640, 640))
+
+    def test_squeezed_six_column_output_is_rejected_by_predict(self):
+        rows = [[0.0] * 6 for _ in range(300)]
+        with self.assertRaisesRegex(ValueError, r'\(300, 6\).*candidate count 300'):
+            self.build(session=self.FakeSession(rows)).predict(self.image(640, 640))
+
+    def test_forced_v8_does_not_bypass_postprocessed_shape_check(self):
+        rows = [[0.0] * 6 for _ in range(300)]
+        with self.assertRaisesRegex(ValueError, 'candidate count 300'):
+            self.build(session=self.FakeSession([rows]), layout=LAYOUT_V8).predict(
+                self.image(640, 640))
+
+    def test_long_class_names_do_not_bypass_postprocessed_shape_check(self):
+        rows = [[0.0] * 6 for _ in range(300)]
+        with self.assertRaisesRegex(ValueError, 'candidate count 300'):
+            self.build(session=self.FakeSession([rows]),
+                       class_names=['class_%d' % i for i in range(296)]).predict(
+                           self.image(640, 640))
+
+    def test_p6_raw_v5_nc1_count_is_accepted(self):
+        rows = [[0.0] * 6 for _ in range(25500)]
+        rows[0] = [50.0, 60.0, 10.0, 12.0, 1.0, 0.9]
+        detections = self.build(session=self.FakeSession([rows])).predict(self.image(640, 640))
+        self.assertEqual(1, len(detections))
+        self.assertEqual((45.0, 54.0, 55.0, 66.0), detections[0].box)
+
+    def test_genuine_v5_nc1_count_decodes_known_box(self):
+        rows = [[0.0] * 6 for _ in range(25200)]
+        rows[0] = [100.0, 120.0, 20.0, 30.0, 1.0, 0.9]
+        detections = self.build(session=self.FakeSession([rows])).predict(self.image(640, 640))
+        self.assertEqual(1, len(detections))
+        self.assertEqual((90.0, 105.0, 110.0, 135.0), detections[0].box)
+
+    def test_p2_raw_v8_count_is_accepted(self):
+        channels = [[0.0] * 34000 for _ in range(5)]
+        self.assertEqual([], self.build(session=self.FakeSession([channels])).predict(
+            self.image(640, 640)))
+
+    def test_high_score_survives_candidate_pre_cut(self):
+        raw = v8_tensor({8399: (320, 320, 20, 20, (0.95,))}, 1, 8400)
+        detections = self.build(session=self.FakeSession(raw), conf_threshold=0.0,
+                                 max_detections=1000).predict(self.image(640, 640))
+        self.assertIn(0.95, [d.score for d in detections])
+
+    def test_letterbox_resize_uses_bilinear_interpolation(self):
+        import numpy as np
+        session = self.FakeSession(self.scene_tensor(), input_shape=(1, 3, 3, 3))
+        backend = self.build(session=session)
+        source = np.zeros((2, 2, 3), dtype=np.uint8)
+        source[1, 1, :] = 100
+        tensor = backend._letterbox(source)
+        self.assertAlmostEqual(25.0 / 255.0, float(tensor[0, 0, 1, 1]), delta=1e-6)
 
     def test_missing_numpy_is_a_missing_dependency_not_an_import_error(self):
         with mock.patch.dict(sys.modules, {'numpy': None}):
