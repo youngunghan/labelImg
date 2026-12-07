@@ -218,7 +218,7 @@ def _entry(dataset, image):
 
 
 def _absolute_path(path):
-    return os.path.abspath(os.path.normpath(path))
+    return os.path.abspath(os.path.normpath(path) if _WINDOWS else path)
 
 
 def _row_names(rows):
@@ -274,7 +274,10 @@ def _basename_keys(name):
     portable = name.replace('\\', '/')
     if _WINDOWS:
         portable = ntpath.splitdrive(portable)[1]
-    return {_match_key(os.path.basename(os.path.normpath(spelling))) for spelling in (name, portable)}
+    keys = {_match_key(os.path.basename(os.path.normpath(name)))}
+    if portable != name:
+        keys.add(_match_key(os.path.basename(os.path.normpath(portable))))
+    return keys
 
 
 def _may_have_basename(path, keys):
@@ -302,14 +305,17 @@ class _ImageBinding:
     def __init__(self, dataset_path, image_path, scan_images):
         self.dataset_path = dataset_path
         self.directory = os.path.dirname(_absolute_path(os.fspath(dataset_path)))
+        self.parent_directory = os.path.dirname(self.directory)
         self.current = _absolute_path(image_path)
         self.current_key = _match_key(self.current)
         self.current_basename = _match_key(os.path.basename(self.current))
-        self.scan = dict.fromkeys(os.fspath(path) for path in (*scan_images, image_path))
+        self.scan = dict.fromkeys(map(os.fspath, (*scan_images, image_path)))
         self.scan_keys = None
+        self.lex_paths = {}
         self.stats = {}
         self.canons = {}
         self.drive_types = {}
+        self.directory_share = _unc_share(self.directory)
         canon = self.canon(self.current)
         self.basename_keys = {self.current_basename}
         if canon is not None:
@@ -318,7 +324,7 @@ class _ImageBinding:
     def path_access(self, path):
         share = _unc_share(path)
         if share is not None:
-            return None if share == _unc_share(self.directory) else _NETWORK
+            return None if share == self.directory_share else _NETWORK
         if _WINDOWS:
             drive = ntpath.splitdrive(_strip_extended(path))[0].upper()
             if drive not in self.drive_types:
@@ -336,17 +342,19 @@ class _ImageBinding:
             access = self.path_access(path)
             if access is not None:
                 return access
-        if path not in self.stats:
+        state = self.stats.get(path)
+        if state is None:
             try:
                 info = os.stat(path)
-                self.stats[path] = info if stat.S_ISREG(info.st_mode) else _ABSENT
+                state = info if stat.S_ISREG(info.st_mode) else _ABSENT
             except (FileNotFoundError, NotADirectoryError):
-                self.stats[path] = _ABSENT
+                state = _ABSENT
             except OSError as error:
-                self.stats[path] = _UnknownPath('inaccessible: %s' % type(error).__name__)
+                state = _UnknownPath('inaccessible: %s' % type(error).__name__)
             except ValueError:
-                self.stats[path] = _INVALID
-        return self.stats[path]
+                state = _INVALID
+            self.stats[path] = state
+        return state
 
     def canon(self, path, *, from_row=False):
         if from_row and self.path_access(path) is not None:
@@ -361,15 +369,18 @@ class _ImageBinding:
                     pass
         return self.canons[path]
 
-    def identity(self, left, right, *, right_from_row=False):
+    def identity(self, left, right, *, right_from_row=False, absent_owner_is_distinct=False):
         first = self.regular_stat(left, from_row=True)
+        if absent_owner_is_distinct and first is _ABSENT:
+            return False
         second = self.regular_stat(right, from_row=right_from_row)
         if not (_present(first) and _present(second)):
             return None
         if first.st_dev and first.st_ino and second.st_dev and second.st_ino and not os.path.samestat(first, second):
             return False
-        left_canon = self.canon(left, from_row=True)
-        right_canon = self.canon(right, from_row=right_from_row)
+        # The successful stats above already checked the applicable row access.
+        left_canon = self.canon(left)
+        right_canon = self.canon(right)
         if left_canon is not None and right_canon is not None and _cpath_key(left_canon) == _cpath_key(right_canon):
             return True
         return None
@@ -379,6 +390,12 @@ class _ImageBinding:
             self.scan_keys = {_match_key(_absolute_path(path)) for path in self.scan}
         return _match_key(lex) in self.scan_keys
 
+    def lex_path(self, path):
+        lex = self.lex_paths.get(path)
+        if lex is None:
+            lex = self.lex_paths[path] = _absolute_path(path)
+        return lex
+
     def join_owner(self, raw, tier, *, use_presence_table):
         access = self.path_access(raw)
         if access is not None:
@@ -386,7 +403,7 @@ class _ImageBinding:
         raw_state = self.regular_stat(raw)
         if raw_state is _INVALID:
             return raw_state
-        lex = _absolute_path(_strip_extended(raw))
+        lex = self.lex_path(_strip_extended(raw) if _WINDOWS else raw)
         if not use_presence_table:
             if _present(raw_state) or (tier == 1 and self.scanned_lexically(lex)):
                 return lex
@@ -412,7 +429,7 @@ class _ImageBinding:
         return _UnknownPath(reason, (raw, lex))
 
     def row_owner(self, name):
-        for tier, base in ((1, self.directory), (3, os.path.dirname(self.directory))):
+        for tier, base in ((1, self.directory), (3, self.parent_directory)):
             for spelling in _spellings(name):
                 drive, tail = ntpath.splitdrive(_strip_extended(spelling)) if _WINDOWS else ('', spelling)
                 share = _unc_share(spelling)
@@ -427,26 +444,28 @@ class _ImageBinding:
                     raw = ntpath.splitdrive(self.directory)[0] + spelling
                 else:
                     raw = spelling if absolute else os.path.join(base, spelling.lstrip('/'))
-                use_presence_table = (_WINDOWS and extended) or '..' in spelling.replace('\\', '/').split('/')
+                use_presence_table = (_WINDOWS and extended) or (
+                    '..' in spelling and '..' in spelling.replace('\\', '/').split('/'))
                 owner = self.join_owner(raw, tier, use_presence_table=use_presence_table)
                 if owner is not _ABSENT:
                     return owner, tier
         return _ABSENT, None
 
     def owns_current(self, owner, tier):
-        if tier == 1 and _match_key(owner) == self.current_key and owner == _absolute_path(_strip_extended(owner)):
-            return True
-        if self.regular_stat(owner, from_row=True) is _ABSENT:
-            # A tier-1 scan entry can reserve a row even after the file vanished.
-            return False
-        return self.identity(owner, self.current)
+        if tier == 1:
+            if not _WINDOWS and owner == self.current:
+                return True
+            if _WINDOWS and _match_key(owner) == self.current_key and owner == self.lex_path(_strip_extended(owner)):
+                return True
+        # A tier-1 scan entry can reserve a row even after the file vanished.
+        return self.identity(owner, self.current, absent_owner_is_distinct=True)
 
     def scan_aliases(self, owner):
         if self.canon(owner, from_row=True) is None:
             return ()
         return tuple(spelling for spelling in self.scan
                      if _may_have_basename(spelling, self.basename_keys)
-                     and _match_key(os.path.basename(_absolute_path(spelling))) in self.basename_keys
+                     and _match_key(os.path.basename(self.lex_path(spelling))) in self.basename_keys
                      and self.identity(owner, spelling) is True)
 
     def check_aliases(self, owner, row):

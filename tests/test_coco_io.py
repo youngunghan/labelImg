@@ -540,6 +540,49 @@ def test_coco_limits_owner_probes_to_current_basename(tmp_path, monkeypatch):
     assert len(probes['realpath']) == len(set(probes['realpath']))
 
 
+@pytest.mark.skipif(os.name != 'posix', reason='asserts exact POSIX probe spellings')
+@pytest.mark.parametrize('dotdot', [False, True], ids=['present-owners', 'present-dotdot'])
+def test_dense_coco_binding_probes_each_required_spelling_once(tmp_path, monkeypatch, dotdot):
+    directory = tmp_path / 'labels' if dotdot else tmp_path
+    directory.mkdir(exist_ok=True)
+    rows, scan, raw_paths = [], [], []
+    for index in range(4):
+        name = 'seq%05d/000001.jpg' % index
+        image = tmp_path / name
+        image.parent.mkdir()
+        image.touch()
+        scan.append(str(image))
+        file_name = '../' + name if dotdot else name
+        rows.append(dict(id=index, file_name=file_name))
+        raw_paths.append(os.path.join(directory, file_name))
+
+    stat_paths, canon_calls = [], []
+    stat, realpath = os.stat, os.path.realpath
+
+    def counted_stat(path, *args, **kwargs):
+        stat_paths.append(os.fspath(path))
+        return stat(path, *args, **kwargs)
+
+    def counted_realpath(path, **kwargs):
+        canon_calls.append((path, kwargs))
+        return realpath(path, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(coco_io.os, 'stat', counted_stat)
+        patch.setattr(coco_io.os.path, 'realpath', counted_realpath)
+        binding = coco_io._ImageBinding(directory / 'annotations.json', scan[0], scan)
+        assert binding._image_for_name(dict(images=rows)) == (rows[0], 1)
+
+    expected = set(scan + raw_paths)
+    assert len(stat_paths) == len(expected)
+    assert set(stat_paths) == expected
+    strict = {'strict': True} if coco_io._STRICT_REALPATH else {}
+    expected_canons = expected if dotdot else {scan[0]}
+    assert len(canon_calls) == len(expected_canons)
+    assert {path for path, kwargs in canon_calls} == expected_canons
+    assert all(kwargs == strict for _, kwargs in canon_calls)
+
+
 def _simulated_windows(monkeypatch, files, *, drive_types=None):
     """Resolve Windows spellings against local fixture files without network I/O."""
     probes = []

@@ -87,7 +87,7 @@
 | `libs/pascal_voc_io.py` (161줄) | `PascalVocWriter` / `PascalVocReader` | `:15` / `:127` |
 | `libs/yolo_io.py` (344줄) | `YoloParseError` / `YoloSaveError` / `parse_yolo_classes` / `YOLOWriter` / `YoloReader` | `:18` / `:22` / `:26` / `:151` / `:256` |
 | `libs/create_ml_io.py` (160줄) | `CreateMLWriter` / `CreateMLReader` | `:13` / `:96` |
-| `libs/coco_io.py` (849줄, 포크) | `COCOParseError` / `COCOWriter` / `COCOReader` | `:44` / `:599` / `:803` |
+| `libs/coco_io.py` (868줄, 포크) | `COCOParseError` / `COCOWriter` / `COCOReader` | `:44` / `:618` / `:822` |
 
 상세 포맷 → [formats.md](formats.md).
 
