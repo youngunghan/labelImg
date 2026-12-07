@@ -33,6 +33,17 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.12'
+      - name: Create the release virtual environment
+        shell: pwsh
+        run: |
+          $venv = Join-Path $env:RUNNER_TEMP 'labelimg-release-venv'
+          python -m venv --clear $venv
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value (Join-Path $venv 'Scripts') -Encoding utf8
+      - name: Verify the release virtual environment
+        shell: pwsh
+        run: |
+          python -c "import sys; print(sys.executable); print(sys.version); assert sys.prefix != sys.base_prefix, 'Expected the release virtual environment'"
       # Pass the ref through the environment so PowerShell reads it as data.
       - name: Check tag matches version
         shell: pwsh
