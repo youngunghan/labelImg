@@ -12,12 +12,12 @@
   from the old model are dropped, prior uncertainty scores and ranks are cleared,
   sorted images return to their original order, and the status bar reports this.
   A non-string persisted `model/backend` is ignored with a warning and removed
-  when the app closes (`libs/assist/controller.py:323-344, 184-202`, `labelImg.py:2303-2326`).
+  when the app closes (`libs/assist/controller.py:323-344, 184-202`, `labelImg.py:2307-2330`).
 - If closing is refused (Cancel or a failed save), settings are no longer written
-  (`labelImg.py:2270-2273`).
+  (`labelImg.py:2274-2277`).
 - Delete Image (`Ctrl+Shift+D`) asks for confirmation (default No) and names the
   file, then shows the unsaved-changes prompt. It removes only the image; label
-  files stay. Folder refresh does not prompt a second time (`labelImg.py:2662-2685`).
+  files stay. Folder refresh does not prompt a second time (`labelImg.py:2666-2689`).
 - Double-clicking a file in the list autosaves or shows the unsaved-changes
   prompt before switching. Cancel keeps the current image, edits, and selection
   (`labelImg.py:1306-1340`, `1986-2018`).
@@ -25,14 +25,14 @@
   refuses the whole undo if a path is occupied or a moved file is missing; no
   files move and history stays available. It checks the original paths, prompts about unsaved changes, then checks the paths again; no files move before the prompt.
   This prevents overwriting a label created at the original path after classify
-  (`labelImg.py:2886-2917`).
+  (`labelImg.py:2890-2921`).
 - Classify (`g`/`b`) checks destination collisions across image and label
   extensions sharing a stem, and moves/renames the image and labels together.
   YOLO copies `classes.txt` byte-for-byte to a fresh destination when the label
   has reader-valid rows; an existing destination dictionary must match every
   class index used by that label or classify is refused before any move. Undo
   removes a copied dictionary only if it is unchanged and no other label needs
-  it (`labelImg.py:2689-2868`, `2886-2961`, `labelImg.py:240-296`).
+  it (`labelImg.py:2693-2872`, `2886-2961`, `labelImg.py:240-296`).
 - YOLO row parsing moved into `parse_yolo_row` (`libs/yolo_io.py:327-335`), so
   classify uses the reader's exact rules; reader behaviour is unchanged
   (`libs/yolo_io.py:294-324`).
@@ -192,7 +192,7 @@ plus capability flags):
   pure display filter).
 - **`libs/shape.py`** gained `provisional` / `confidence` / `shape_type`. A
   model's guess is drawn dashed and translucent and is **never written to disk** — one
-  filter at the single save choke point (`save_labels`, `labelImg.py:1747-1759`) drops every
+  filter at the single save choke point (`save_labels`, `labelImg.py:1751-1763`) drops every
   provisional shape, so accepting one is exactly "clear the flag" and every existing
   VOC/YOLO/CreateML/COCO writer stays byte-for-byte the same for real annotations.
 - **No model weights ship with this fork.** Ultralytics YOLOv5/v8 weights are
@@ -343,7 +343,7 @@ Effort: **S** small / **M** medium / **L** large.
 
 1. ~~**[M] YOLO reader crash-safety**~~ — **done (2026-07-07)**: missing `classes.txt`
    raises `YoloParseError` → error dialog; malformed lines are skipped and counted
-   (`libs/yolo_io.py:275-338`, `labelImg.py:2199-2205, 2140-2154, 3203-3220`), with regression tests.
+   (`libs/yolo_io.py:275-338`, `labelImg.py:2203-2209, 2144-2158, 3207-3224`), with regression tests.
 2. ~~**[S] Consistent text encodings**~~ — **done (2026-07-08)**: all YOLO and
    CreateML I/O call sites now read/write UTF-8; non-ASCII labels round-trip
    (regression-tested with Korean labels).
