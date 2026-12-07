@@ -76,7 +76,8 @@ _AnnotationScan = namedtuple('_AnnotationScan', 'image_keys stem_index dictionar
 _AnnotationRead = namedtuple('_AnnotationRead', 'shapes verified skipped_lines found_image coco', defaults=(None,))
 _AnnotationObservation = namedtuple('_AnnotationObservation', 'key version')
 _AnnotationProvenance = namedtuple('_AnnotationProvenance', 'image_key key format kind version entry')
-_COCORead = namedtuple('_COCORead', 'source observed entry shape_metadata hidden_rows crowd_rows')
+_COCORead = namedtuple('_COCORead', 'source observed entry shape_metadata hidden_rows crowd_rows binding_error',
+                       defaults=(None,))
 _COCOApproval = namedtuple('_COCOApproval', 'observed entry')
 _COCOContext = namedtuple('_COCOContext', 'observed image_key entry records')
 _COCOShapeRecord = namedtuple('_COCOShapeRecord', 'ordinal label bounds')
@@ -2141,6 +2142,9 @@ class MainWindow(QMainWindow, WindowMixin):
     def _lookup_notices(self, lookup):
         selected, sidecars, masked, rejected = lookup
         notices = []
+        if selected is not None and selected.read is not None and selected.read.coco is not None:
+            if selected.read.coco.binding_error:
+                notices.append(selected.read.coco.binding_error)
         if selected is not None and selected.read is not None and (len(sidecars) > 1 or selected.read.skipped_lines):
             name = self._candidate_name(selected, sidecars + masked)
             readable = [candidate for candidate in sidecars if candidate.read is not None]
@@ -3229,7 +3233,7 @@ class MainWindow(QMainWindow, WindowMixin):
             if _observe_annotation_target(path) != observed:
                 raise _UninspectableAnnotation('"%s" changed while reading.' % path)
             coco = _COCORead(path, observed, reader.owned_entry, reader.shape_metadata,
-                             reader.hidden_rows, reader.crowd_rows)
+                             reader.hidden_rows, reader.crowd_rows, reader.binding_error)
             return _AnnotationRead(reader.get_shapes(), reader.verified, 0, reader.found_image, coco)
         else:
             reader = CreateMLReader(path, file_path)
@@ -3343,6 +3347,10 @@ class MainWindow(QMainWindow, WindowMixin):
             self._report_annotation_error(path, candidate.error)
             return False
 
+        coco = candidate.read.coco
+        if coco is not None and coco.binding_error:
+            self.status(coco.binding_error)
+            return False
         if not candidate.read.found_image:
             return True
 
@@ -3355,7 +3363,6 @@ class MainWindow(QMainWindow, WindowMixin):
         if choosing:
             self.set_clean()
         shapes = candidate.read.shapes
-        coco = candidate.read.coco
         if previous and coco is not None:
             shapes = [shape for shape, (_, crowd) in zip(shapes, coco.shape_metadata) if not crowd]
             coco = None
@@ -3417,7 +3424,7 @@ class MainWindow(QMainWindow, WindowMixin):
         if candidate.read.found_image:
             self._load_annotation(filename, candidate.format, self.file_path, candidate=candidate, owned=True)
         else:
-            self.status('No annotations for %s in %s'
+            self.status(candidate.read.coco.binding_error or 'No annotations for %s in %s'
                         % (os.path.basename(self.file_path), os.path.basename(filename)))
         return True
 
@@ -3468,6 +3475,9 @@ class MainWindow(QMainWindow, WindowMixin):
                         self.status(' '.join(notices))
                     return False
                 coco = candidate.read.coco
+                if coco is not None and coco.binding_error:
+                    self.status(coco.binding_error)
+                    return False
                 if coco is not None and candidate.read.found_image:
                     if not any(not crowd for _, crowd in coco.shape_metadata):
                         self.status('There are no editable COCO boxes to copy from %s.' % coco.source)

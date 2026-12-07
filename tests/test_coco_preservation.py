@@ -1,5 +1,8 @@
 import json
 import os
+import string
+import subprocess
+import sys
 from copy import deepcopy
 from types import SimpleNamespace
 
@@ -1006,13 +1009,20 @@ def test_coco_does_not_bind_without_existing_join(tmp_path, open_session, monkey
     _write(target, data)
     w = open_session(image.parent, output, format_=FORMAT_COCO).window
     assert [shape.label for shape in _ordinary(w)] == ['person']
-    assert w._coco_context is None
+    binds = inside_root and os.name == 'nt'
+    assert (w._coco_context is not None) == binds
+    if binds:
+        _move_coco_box(w)
     _no_prompt(w, monkeypatch)
     assert w.save_file()
     saved = _read(target)
-    appended_name = '../images/img1.png' if inside_root else '../../images/img1.png'
-    assert saved['images'] == data['images'] + [dict(id=8, file_name=appended_name, width=16, height=16)]
-    assert saved['annotations'] == data['annotations'] + [_fresh(11, 8, 1, [4, 4, 6, 6])]
+    if binds:
+        assert saved['images'] == data['images']
+        assert saved['annotations'] == [_fresh(10, 7, 1, [5, 4, 6, 6])]
+    else:
+        appended_name = '../images/img1.png' if inside_root else '../../images/img1.png'
+        assert saved['images'] == data['images'] + [dict(id=8, file_name=appended_name, width=16, height=16)]
+        assert saved['annotations'] == data['annotations'] + [_fresh(11, 8, 1, [4, 4, 6, 6])]
 
 
 @pytest.mark.parametrize('owner', ['on-disk', 'scan-only'])
@@ -1052,15 +1062,23 @@ def test_first_gui_saver_adopts_bare_row_with_two_scanned_images(tmp_path, open_
     _no_prompt(w, monkeypatch)
     w.set_dirty()
     assert w.save_file()
-    assert _read(target)['images'] == [dict(data['images'][0], file_name='val/a.png')]
-    _select(w, train, FORMAT_COCO)
+    migrated = dict(data['images'][0], file_name='val/a.png')
+    assert _read(target)['images'] == [migrated]
+    w = open_session(val.parent, tmp_path, format_=FORMAT_COCO).window
+    assert w._coco_context.entry.id == 7
+    _move_coco_box(w)
+    _no_prompt(w, monkeypatch)
+    assert w.save_file()
+    edited = _fresh(10, 7, 1, [5, 4, 6, 6])
+    assert _read(target)['images'] == [migrated]
+    assert _read(target)['annotations'] == [edited]
+    w = open_session(train.parent, tmp_path, format_=FORMAT_COCO).window
     assert not w.canvas.shapes
     shape = _draw(w, 'new')
     assert w.save_file()
     saved = _read(target)
-    assert saved['images'] == [dict(data['images'][0], file_name='val/a.png'),
-                               dict(id=8, file_name='train/a.png', width=16, height=16)]
-    assert saved['annotations'] == data['annotations'] + [_fresh(11, 8, 2, _bbox(w, shape))]
+    assert saved['images'] == [migrated, dict(id=8, file_name='train/a.png', width=16, height=16)]
+    assert saved['annotations'] == [edited, _fresh(11, 8, 2, _bbox(w, shape))]
 
 
 @pytest.mark.parametrize('conflict', ['two-rows', 'two-images'])
@@ -1127,10 +1145,18 @@ def test_gui_refuses_append_name_collision_on_relpath_failure(tmp_path, open_ses
 @pytest.mark.skipif(os.name != 'posix', reason='POSIX treats a backslash as a literal file-name character')
 def test_fresh_gui_dataset_conserves_distinct_file_names(tmp_path, open_session, monkeypatch):
     root = tmp_path / 'R'
-    names = ('train/frame.png', 'val/frame.png', 'case/A.PNG', 'case/a.png', r'a\b.png', 'a/b.png')
+    names = ['train/a.png', 'val/a.png', 'case/A.PNG', 'case/a.png', r'a\b.png', 'a/b.png']
+    names += [f'seq{i:02d}/000001.jpg' for i in range(12)]
     paths = _make_images(root, *names)
     if os.path.samefile(paths[2], paths[3]):
         pytest.skip('requires a case-sensitive file system')
+    alias_dir = tmp_path / 'alias'
+    _directory_alias(alias_dir, paths[0].parent)
+    hard_link = root / 'hard' / 'a.png'
+    _hard_link(hard_link, paths[0])
+    if sys.version_info >= (3, 10):
+        paths.append(hard_link)
+        names.append('hard/a.png')
     target = root / 'annotations.json'
     w = open_session(root, root, format_=FORMAT_COCO).window
     _no_prompt(w, monkeypatch)
@@ -1140,10 +1166,550 @@ def test_fresh_gui_dataset_conserves_distinct_file_names(tmp_path, open_session,
         assert not w.canvas.shapes
         _draw(w, f'box-{index}')
         assert w.save_file()
-    saved = _read(target)
-    assert [row['file_name'] for row in saved['images']] == list(names)
-    assert _pairs(saved) == [(index, index) for index in range(1, len(names) + 1)]
     for index, image in enumerate(paths, 1):
         _select(w, image)
         assert [shape.label for shape in _ordinary(w)] == [f'box-{index}']
-    print(f'fresh dataset inputs={len(paths)} records_written={len(saved["images"])}', list(names))
+    w = open_session(alias_dir, root, format_=FORMAT_COCO).window
+    assert w.file_path == str(alias_dir / 'a.png') and w._coco_context.entry.id == 1
+    _move_coco_box(w)
+    _no_prompt(w, monkeypatch)
+    assert w.save_file()
+    saved = _read(target)
+    assert [row['file_name'] for row in saved['images']] == names
+    assert _pairs(saved) == [(index, index) for index in range(1, len(names) + 1)]
+    print(f'KEY-CONSERVATION inputs={len(paths) + 1} records_written={len(saved["images"])}')
+
+
+def _move_coco_box(window):
+    [shape] = _ordinary(window)
+    window.canvas.select_shape(shape)
+    window.canvas.move_one_pixel('Right')
+
+
+def _refused_coco_save(session, target, monkeypatch, *message_parts):
+    w = session.window
+    before = target.read_bytes()
+    _no_prompt(w, monkeypatch)
+    w.set_dirty()
+    with monkeypatch.context() as patch:
+        patch.setattr(coco_io, 'atomic_write_bytes', lambda *_: pytest.fail('Publication despite binding refusal'))
+        assert w.save_file(autosave=True) is False
+        assert all(part in w.statusBar().currentMessage() for part in (str(target), *message_parts))
+        assert w.save_file() is False
+        assert all(part in session.errors[-1][1] for part in (str(target), *message_parts))
+    assert w.dirty and target.read_bytes() == before
+
+
+def _binding_case(tmp_path, *names):
+    root = tmp_path / 'project'
+    output = root / 'labels'
+    output.mkdir(parents=True)
+    return output / 'annotations.json', _make_images(root, *names)
+
+
+def test_gui_own_tier_three_row_beats_bare_adoption(tmp_path, open_session, monkeypatch):
+    target, (image,) = _binding_case(tmp_path, 'images/img1.png')
+    data = _one_box_dataset('images/img1.png')
+    data['images'].insert(0, dict(id=4, file_name='img1.png', custom='dangling'))
+    _write(target, data)
+    w = open_session(image.parent, target.parent, format_=FORMAT_COCO).window
+    assert w._coco_context.entry.id == 7
+    _move_coco_box(w)
+    _no_prompt(w, monkeypatch)
+    assert w.save_file()
+    assert _read(target)['images'] == data['images']
+    assert _read(target)['annotations'] == [_fresh(10, 7, 1, [5, 4, 6, 6])]
+
+
+@pytest.mark.parametrize('bare_owner', [False, True], ids=['tier-one-and-three', 'owned-bare'])
+def test_gui_corrupted_own_rows_are_named_and_refused(tmp_path, open_session, monkeypatch, bare_owner):
+    target, (image,) = _binding_case(tmp_path, 'labels/img1.png' if bare_owner else 'images/img1.png')
+    names = ('img1.png', './img1.png') if bare_owner else ('../images/img1.png', 'images/img1.png')
+    data = _one_box_dataset(names[0])
+    data['images'].append(dict(id=8, file_name=names[1]))
+    _write(target, data)
+    session = open_session(image.parent, target.parent, format_=FORMAT_COCO)
+    w = session.window
+    parts = tuple(f'{name!r} (id {id_})' for id_, name in zip((7, 8), names))
+    assert w._coco_context is None and not w.canvas.shapes
+    assert all(part in w.statusBar().currentMessage() for part in (str(target), *parts))
+    _open_picker(monkeypatch, target)
+    assert w.import_coco_dialog()
+    assert all(part in w.statusBar().currentMessage() for part in (str(target), *parts))
+    _refused_coco_save(session, target, monkeypatch, *parts)
+
+
+def test_gui_permission_denied_tier_one_prevents_descent(tmp_path, open_session, monkeypatch):
+    target, (image,) = _binding_case(tmp_path, 'images/img1.png')
+    _write(target, _one_box_dataset('images/img1.png'))
+    denied = target.parent / 'images' / 'img1.png'
+    real_stat = os.stat
+    attempted = []
+
+    def stat(path, *args, **kwargs):
+        if os.path.normpath(os.fspath(path)) == str(denied):
+            attempted.append(path)
+            raise PermissionError('injected inaccessible tier-1 join')
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(coco_io.os, 'stat', stat)
+    session = open_session(image.parent, target.parent, format_=FORMAT_COCO)
+    w = session.window
+    assert attempted and not w.canvas.shapes and w._coco_context is None
+    parts = ('ownership of row', "'images/img1.png' (id 7)", 'network/inaccessible path')
+    assert all(part in w.statusBar().currentMessage() for part in (str(target), *parts))
+    _refused_coco_save(session, target, monkeypatch, *parts)
+
+
+@pytest.mark.parametrize('own', [False, True], ids=['foreign-only', 'with-own-row'])
+def test_gui_foreign_unc_row_is_never_probed(tmp_path, open_session, monkeypatch, own):
+    target, (image,) = _binding_case(tmp_path, 'images/img1.png')
+    foreign = dict(id=8, file_name=r'\\otherhost\share\img1.png')
+    data = _one_box_dataset('../images/img1.png') if own else {'images': [], 'annotations': [], 'categories': []}
+    data['images'].append(foreign)
+    _write(target, data)
+    probes = []
+
+    def guard(call):
+        def wrapped(path, *args, **kwargs):
+            if 'otherhost' in os.fspath(path):
+                probes.append(path)
+                raise FileNotFoundError(path)
+            return call(path, *args, **kwargs)
+        return wrapped
+    monkeypatch.setattr(coco_io.os, 'stat', guard(os.stat))
+    monkeypatch.setattr(coco_io.os.path, 'realpath', guard(os.path.realpath))
+    session = open_session(image.parent, target.parent, format_=FORMAT_COCO)
+    w = session.window
+    if own:
+        assert w._coco_context.entry.id == 7
+        _move_coco_box(w)
+        _no_prompt(w, monkeypatch)
+        assert w.save_file()
+        assert _read(target)['images'] == data['images']
+        assert _read(target)['annotations'] == [_fresh(10, 7, 1, [5, 4, 6, 6])]
+    else:
+        assert not w.canvas.shapes
+        parts = (repr(foreign['file_name']), 'id 8', 'network/inaccessible path')
+        assert all(part in w.statusBar().currentMessage() for part in parts)
+        _refused_coco_save(session, target, monkeypatch, *parts)
+    assert not probes
+
+
+def _directory_alias(alias, real):
+    try:
+        alias.symlink_to(real, target_is_directory=True)
+    except OSError as error:
+        if os.name == 'nt':
+            result = subprocess.run(['cmd', '/d', '/c', 'mklink', '/J', str(alias), str(real)],
+                                    capture_output=True, text=True)
+            if result.returncode == 0:
+                return
+            pytest.skip(f'directory symlinks and junctions are unavailable: {error}, {result.stderr}')
+        pytest.skip(f'directory symlinks are unavailable: {error}')
+
+
+def _file_alias(alias, real):
+    try:
+        alias.symlink_to(real)
+    except OSError as error:
+        pytest.skip(f'file symlinks are unavailable: {error}')
+
+
+@pytest.mark.parametrize('two_aliases', [False, True], ids=['one-alias', 'two-unscanned-owner'])
+def test_gui_aliases_of_unscanned_owner(tmp_path, open_session, monkeypatch, two_aliases):
+    target, (real,) = _binding_case(tmp_path, 'real/img1.png')
+    first = tmp_path / 'alias1'
+    _directory_alias(first, real.parent)
+    image = first / real.name
+    data = _one_box_dataset('../real/img1.png')
+    _write(target, data)
+    session = open_session(first, target.parent, format_=FORMAT_COCO)
+    w = session.window
+    assert w.file_path == str(image) and str(real) not in w.m_img_list
+    assert w._coco_context.entry.id == 7
+    if two_aliases:
+        second = tmp_path / 'alias2'
+        _directory_alias(second, real.parent)
+        other = second / real.name
+        # Retain both path spellings without asking the GUI to walk junctions.
+        w.m_img_list.append(str(other))
+        w.file_list_widget.addItem(str(other))
+        for alias in (image, other):
+            w.set_clean()
+            _select(w, alias)
+            assert not w.canvas.shapes
+            assert 'multiple scanned spellings' in w.statusBar().currentMessage()
+            _refused_coco_save(session, target, monkeypatch, 'multiple scanned spellings', 'id 7',
+                               repr(str(image)), repr(str(other)))
+    else:
+        w.m_img_list.append(str(tmp_path / 'vanished' / image.name))
+        _move_coco_box(w)
+        _no_prompt(w, monkeypatch)
+        assert w.save_file()
+        assert _read(target)['images'] == data['images']
+        assert _read(target)['annotations'] == [_fresh(10, 7, 1, [5, 4, 6, 6])]
+
+
+def _hard_link(link, original):
+    link.parent.mkdir(exist_ok=True)
+    # os.link is unprivileged on the Windows CI runner. Let an unexpected
+    # failure break CI so the hard-link assertions cannot disappear.
+    os.link(original, link)
+    assert link.samefile(original)
+
+
+def test_gui_hard_link_is_distinct_or_unresolved(tmp_path, open_session, monkeypatch):
+    target, (val,) = _binding_case(tmp_path, 'val/a.png')
+    train = val.parent.parent / 'train' / val.name
+    _hard_link(train, val)
+    data = _one_box_dataset('../val/a.png')
+    _write(target, data)
+    session = open_session(train.parent, target.parent, format_=FORMAT_COCO)
+    w = session.window
+    assert not w.canvas.shapes
+    if sys.version_info < (3, 10):
+        _refused_coco_save(session, target, monkeypatch, 'alias could not be verified', 'id 7')
+    else:
+        _draw(w, 'new')
+        _no_prompt(w, monkeypatch)
+        assert w.save_file()
+        saved = _read(target)
+        assert saved['images'] == data['images'] + [dict(id=8, file_name='../train/a.png', width=16, height=16)]
+        assert saved['annotations'][:1] == data['annotations'] and _pairs(saved) == [(10, 7), (11, 8)]
+
+
+def test_gui_alias_realpath_resolution_failure_is_refused(tmp_path, open_session, monkeypatch):
+    target, (real,) = _binding_case(tmp_path, 'real/img1.png')
+    alias = tmp_path / 'alias'
+    _directory_alias(alias, real.parent)
+    image = alias / real.name
+    assert image.samefile(real)
+    _write(target, _one_box_dataset('../real/img1.png'))
+    realpath = os.path.realpath
+
+    def partial_resolution(path, *args, **kwargs):
+        if os.fspath(path) == str(image):
+            assert not args and not kwargs
+            return str(image)
+        return realpath(path, *args, **kwargs)
+
+    monkeypatch.setattr(coco_io, '_STRICT_REALPATH', False)
+    monkeypatch.setattr(coco_io.os.path, 'realpath', partial_resolution)
+    session = open_session(alias, target.parent, format_=FORMAT_COCO)
+    w = session.window
+    assert not w.canvas.shapes and 'alias could not be verified' in w.statusBar().currentMessage()
+    _refused_coco_save(session, target, monkeypatch, 'alias could not be verified', 'id 7')
+
+
+def test_gui_opened_alias_uses_realpath_basename(tmp_path, open_session, monkeypatch):
+    target, (real,) = _binding_case(tmp_path, 'images/Long Image Name.png')
+    alias = None
+    if os.name == 'nt':
+        import ctypes
+        buffer = ctypes.create_unicode_buffer(32768)
+        size = ctypes.windll.kernel32.GetShortPathNameW(str(real), buffer, len(buffer))
+        if 0 < size < len(buffer) and os.path.basename(buffer.value).lower() != real.name.lower():
+            alias = type(real)(buffer.value)
+    if alias is None:
+        alias = tmp_path / 'short.png'
+        _file_alias(alias, real)
+    assert alias.samefile(real) and alias.name.lower() != real.name.lower()
+    data = _one_box_dataset('../images/Long Image Name.png')
+    _write(target, data)
+    w = open_session(save_dir=target.parent, format_=FORMAT_COCO).window
+    _select(w, alias, FORMAT_COCO)
+    assert w._coco_context.entry.id == 7
+    _move_coco_box(w)
+    _no_prompt(w, monkeypatch)
+    assert w.save_file()
+    assert _read(target)['images'] == data['images']
+    assert _pairs(_read(target)) == [(10, 7)]
+
+
+def test_gui_differently_named_row_alias_is_outside_candidate_scope(tmp_path, open_session, monkeypatch):
+    target, (real,) = _binding_case(tmp_path, 'images/real.png')
+    alias = real.parent / 'other.png'
+    _file_alias(alias, real)
+    data = _one_box_dataset('../images/other.png')
+    _write(target, data)
+    w = open_session(save_dir=target.parent, format_=FORMAT_COCO).window
+    _select(w, real, FORMAT_COCO)
+    assert not w.canvas.shapes
+    _draw(w, 'new')
+    _no_prompt(w, monkeypatch)
+    assert w.save_file()
+    saved = _read(target)
+    assert saved['images'] == data['images'] + [dict(id=8, file_name='../images/real.png', width=16, height=16)]
+    assert saved['annotations'][:1] == data['annotations'] and _pairs(saved) == [(10, 7), (11, 8)]
+
+
+@pytest.mark.skipif(os.name != 'posix', reason='raw symlink traversal through .. requires POSIX semantics')
+@pytest.mark.parametrize('tier,lex_present', [(1, True), (1, False), (3, True), (3, False)])
+def test_gui_coco_raw_dotdot_owner(tmp_path, open_session, monkeypatch, tier, lex_present):
+    target, (raw, other) = _binding_case(tmp_path, 'outside/x.png', 'private/x.png')
+    base = target.parent if tier == 1 else target.parent.parent / 'images'
+    base.mkdir(exist_ok=True)
+    outside = raw.parent / 'nested'
+    outside.mkdir()
+    _directory_alias(base / 'link', outside)
+    lex = base / raw.name
+    if lex_present:
+        _make_images(base, raw.name)
+        assert not lex.samefile(raw)
+    name = 'link/../x.png' if tier == 1 else 'images/link/../x.png'
+    data = _one_box_dataset(name)
+    _write(target, data)
+    session = open_session(raw.parent, target.parent, format_=FORMAT_COCO)
+    w = session.window
+    if lex_present:
+        assert not w.canvas.shapes and w._coco_context is None
+        _refused_coco_save(session, target, monkeypatch, repr(name), 'cannot be verified')
+    else:
+        assert w._coco_context.entry.id == 7
+        _move_coco_box(w)
+        _no_prompt(w, monkeypatch)
+        assert w.save_file()
+        assert _read(target)['images'] == data['images']
+        assert _read(target)['annotations'] == [_fresh(10, 7, 1, [5, 4, 6, 6])]
+        w = open_session(other.parent, target.parent, format_=FORMAT_COCO).window
+        assert not w.canvas.shapes
+        _draw(w, 'new')
+        _no_prompt(w, monkeypatch)
+        assert w.save_file()
+        saved = _read(target)
+        assert saved['images'] == data['images'] + [dict(id=8, file_name='../private/x.png', width=16, height=16)]
+        assert _pairs(saved) == [(10, 7), (11, 8)]
+
+
+def test_gui_coco_sibling_dotdot_round_trip(tmp_path, open_session, monkeypatch):
+    target, (image,) = _binding_case(tmp_path, 'images/x.png')
+    w = open_session(image.parent, target.parent, format_=FORMAT_COCO).window
+    _no_prompt(w, monkeypatch)
+    _draw(w, 'person')
+    assert w.save_file()
+    before = _read(target)
+    assert before['images'] == [dict(id=1, file_name='../images/x.png', width=16, height=16)]
+    w = open_session(image.parent, target.parent, format_=FORMAT_COCO).window
+    assert w._coco_context.entry.id == 1
+    _move_coco_box(w)
+    _no_prompt(w, monkeypatch)
+    assert w.save_file()
+    assert _read(target)['images'] == before['images']
+    assert _pairs(_read(target)) == [(1, 1)] and _read(target)['annotations'] != before['annotations']
+
+
+@pytest.mark.skipif(os.name != 'posix', reason='raw symlink traversal through .. requires POSIX semantics')
+@pytest.mark.parametrize('second', ['raw-absent', 'raw-present', 'no-second', 'rename'])
+def test_gui_coco_symlinked_dataset_directory(tmp_path, open_session, monkeypatch, second):
+    anchor = tmp_path / 'A'
+    outside = tmp_path / 'B'
+    real_labels = outside / 'elsewhere' / 'labels'
+    real_labels.mkdir(parents=True)
+    [first] = _make_images(anchor, 'project/images/x.png')
+    labels = anchor / 'project' / 'labels'
+    _directory_alias(labels, real_labels)
+    target = labels / 'annotations.json'
+    name = 'x.png' if second == 'rename' else '../images/x.png'
+    data = _one_box_dataset(name)
+    _write(target, data)
+    if second in ('raw-absent', 'raw-present'):
+        [other] = _make_images(anchor, 'images/x.png')
+    if second == 'raw-present':
+        _make_images(outside, 'images/x.png')
+    if second == 'rename':
+        _make_images(outside / 'elsewhere', 'images/x.png')
+    session = open_session(anchor, labels, format_=FORMAT_COCO)
+    w = session.window
+    _select(w, first, FORMAT_COCO)
+    assert w._coco_context.entry.id == 7
+    if second == 'rename':
+        _refused_coco_save(session, target, monkeypatch, 'rename', "'x.png' (id 7)",
+                           '../images/x.png', 'cannot be verified')
+    elif second == 'no-second':
+        _move_coco_box(w)
+        _no_prompt(w, monkeypatch)
+        assert w.save_file()
+        assert _read(target)['images'] == data['images']
+        assert _read(target)['annotations'] == [_fresh(10, 7, 1, [5, 4, 6, 6])]
+    else:
+        assert not other.samefile(first) and str(other) in w.m_img_list
+        _select(w, other, FORMAT_COCO)
+        if second == 'raw-present':
+            assert not w.canvas.shapes
+            _refused_coco_save(session, target, monkeypatch, '../../images/x.png', 'cannot be verified')
+        else:
+            assert w._coco_context is None and not w.canvas.shapes
+            _draw(w, 'new')
+            _no_prompt(w, monkeypatch)
+            assert w.save_file()
+            saved = _read(target)
+            assert saved['images'] == data['images'] + [dict(id=8, file_name='../../images/x.png', width=16, height=16)]
+            assert saved['annotations'][:1] == data['annotations'] and _pairs(saved) == [(10, 7), (11, 8)]
+
+
+def test_gui_coco_dotdot_with_two_anchors_reserves_tier_one(tmp_path, open_session, monkeypatch):
+    root = tmp_path / 'parent' / 'w' / 'R'
+    output = root / 'ann'
+    output.mkdir(parents=True)
+    [direct] = _make_images(root.parent, 'photos/a.png')
+    [other] = _make_images(root.parent.parent, 'photos/a.png')
+    assert not direct.samefile(other)
+    target = output / 'annotations.json'
+    data = _one_box_dataset('../../photos/a.png')
+    _write(target, data)
+    w = open_session(other.parent, output, format_=FORMAT_COCO).window
+    assert not w.canvas.shapes and w._coco_context is None and str(direct) not in w.m_img_list
+    _draw(w, 'new')
+    _no_prompt(w, monkeypatch)
+    assert w.save_file()
+    saved = _read(target)
+    assert saved['images'] == data['images'] + [dict(id=8, file_name='../../../photos/a.png', width=16, height=16)]
+    assert saved['annotations'][:1] == data['annotations'] and _pairs(saved) == [(10, 7), (11, 8)]
+
+
+def test_gui_generated_coco_name_must_resolve_to_opened_image(tmp_path, open_session, monkeypatch):
+    target, (image, other) = _binding_case(tmp_path, 'images/x.png', 'other/x.png')
+    _write(target, _one_box_dataset('irrelevant.png'))
+    session = open_session(image.parent, target.parent, format_=FORMAT_COCO)
+    row_owner = coco_io._ImageBinding.row_owner
+
+    def wrong_owner(binding, name):
+        if name == '../images/x.png':
+            return str(other), 1
+        return row_owner(binding, name)
+
+    monkeypatch.setattr(coco_io._ImageBinding, 'row_owner', wrong_owner)
+    _refused_coco_save(session, target, monkeypatch, '../images/x.png', 'does not resolve to the opened image')
+
+
+def test_gui_append_refuses_two_scanned_aliases(tmp_path, open_session, monkeypatch):
+    target, (image,) = _binding_case(tmp_path, 'images/x.png')
+    alias_dir = tmp_path / 'alias'
+    _directory_alias(alias_dir, image.parent)
+    alias = alias_dir / image.name
+    _write(target, _one_box_dataset('irrelevant.png'))
+    session = open_session(image.parent, target.parent, format_=FORMAT_COCO)
+    session.window.m_img_list.append(str(alias))
+    _refused_coco_save(session, target, monkeypatch, '../images/x.png', 'multiple scanned spellings',
+                       repr(str(image)), repr(str(alias)))
+
+
+def test_gui_coco_rename_collision_with_unusable_id(tmp_path, open_session, monkeypatch):
+    target, (image,) = _binding_case(tmp_path, 'images/x.png')
+    data = _one_box_dataset('x.png')
+    data['images'].append(dict(id=[], file_name='../images/x.png'))
+    _write(target, data)
+    session = open_session(image.parent, target.parent, format_=FORMAT_COCO)
+    assert session.window._coco_context.entry.id == 7
+    _refused_coco_save(session, target, monkeypatch, 'rename', "'x.png' (id 7)", "'../images/x.png' (id [])")
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='requires Win32 extended-length path semantics')
+def test_windows_extended_dotdot_probes_raw_and_stripped_lex(tmp_path, open_session, monkeypatch):
+    target, (image,) = _binding_case(tmp_path, 'images/x.png')
+    raw = '\\\\?\\' + str(image.parent / 'missing' / '..' / image.name)
+    lex = str(image)
+    real_stat = os.stat
+    states = []
+
+    def stat(path, *args, **kwargs):
+        try:
+            info = real_stat(path, *args, **kwargs)
+        except FileNotFoundError:
+            if path in (raw, lex):
+                states.append((path, 'absent'))
+            raise
+        if path in (raw, lex):
+            states.append((path, 'present'))
+        return info
+
+    monkeypatch.setattr(coco_io.os, 'stat', stat)
+    data = _one_box_dataset(raw)
+    _write(target, data)
+    w = open_session(image.parent, target.parent, format_=FORMAT_COCO).window
+    assert (raw, 'absent') in states and (lex, 'present') in states
+    assert w._coco_context.entry.id == 7
+    _move_coco_box(w)
+    _no_prompt(w, monkeypatch)
+    states.clear()
+    assert w.save_file()
+    assert (raw, 'absent') in states and (lex, 'present') in states
+    assert _read(target)['images'] == data['images']
+    assert _read(target)['annotations'] == [_fresh(10, 7, 1, [5, 4, 6, 6])]
+
+
+@pytest.fixture
+def second_drive(tmp_path):
+    import ctypes
+    physical = tmp_path / 'external'
+    physical.mkdir()
+    used_drives = ctypes.windll.kernel32.GetLogicalDrives()
+    for index in range(25, 2, -1):
+        if used_drives & (1 << index):
+            continue
+        drive = string.ascii_uppercase[index] + ':'
+        proc = subprocess.run(['subst', drive, str(physical)], capture_output=True, text=True)
+        if proc.returncode == 0:
+            try:
+                yield physical, type(tmp_path)(drive + '\\')
+            finally:
+                subprocess.run(['subst', drive, '/d'], check=True, capture_output=True)
+            return
+    pytest.skip('Windows subst could not create a second drive')
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='requires native Windows drive letters and subst')
+def test_windows_gui_cross_drive_bare_append_and_second_adoption(tmp_path, open_session, monkeypatch, second_drive):
+    physical, drive = second_drive
+    [real] = _make_images(physical, 'train/a.png')
+    image = drive / 'train' / real.name
+    target, (second,) = _binding_case(tmp_path, 'val/a.png')
+    assert not (target.parent / image.name).exists()
+    assert image.samefile(real) and not image.samefile(second)
+    assert target.parent.parent not in physical.parents
+    assert image.drive != target.drive and image.drive != second.drive
+    assert dataset_relative_name(image, target) == image.name
+    _write(target, _one_box_dataset('ignored.png'))
+    w = open_session(image.parent, target.parent, format_=FORMAT_COCO).window
+    assert w.file_path == str(image) and not w.canvas.shapes
+    _draw(w, 'first')
+    _no_prompt(w, monkeypatch)
+    assert w.save_file()
+    row = dict(id=8, file_name='a.png', width=16, height=16)
+    assert _read(target)['images'][1:] == [row]
+    w = open_session(image.parent, target.parent, format_=FORMAT_COCO).window
+    assert w._coco_context.entry.id == 8 and [shape.label for shape in _ordinary(w)] == ['first']
+    w = open_session(second.parent, target.parent, format_=FORMAT_COCO).window
+    assert w._coco_context.entry.id == 8
+    _move_coco_box(w)
+    _no_prompt(w, monkeypatch)
+    assert w.save_file()
+    assert _read(target)['images'][1:] == [dict(row, file_name='../val/a.png')]
+    assert _pairs(_read(target)) == [(10, 7), (11, 8)]
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='requires native Windows drive letters and subst')
+@pytest.mark.parametrize('name', [r'\data\img1.png', '/data/img1.png'])
+def test_windows_gui_rooted_without_drive_uses_dataset_drive(tmp_path, open_session, monkeypatch, second_drive, name):
+    _, drive = second_drive
+    [image] = _make_images(tmp_path / 'images', 'img1.png')
+    output = drive / 'labels'
+    output.mkdir()
+    target = output / 'annotations.json'
+    assert target.drive != os.path.splitdrive(os.getcwd())[0]
+    anchored = target.drive + name
+    assert not os.path.exists(anchored)
+    _write(target, _one_box_dataset(name))
+    probes = []
+    real_stat = os.stat
+
+    def stat(path, *args, **kwargs):
+        if path == anchored:
+            probes.append(path)
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(coco_io.os, 'stat', stat)
+    w = open_session(image.parent, output, format_=FORMAT_COCO).window
+    assert probes and w._coco_context is None
+    assert [shape.label for shape in _ordinary(w)] == ['person']

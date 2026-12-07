@@ -1,9 +1,11 @@
 import json
+import ntpath
 import os
 import sys
 import tempfile
 import unittest
 from copy import deepcopy
+from types import SimpleNamespace
 
 import pytest
 
@@ -11,7 +13,7 @@ dir_name = os.path.abspath(os.path.dirname(__file__))
 sys.path.insert(0, os.path.join(dir_name, '..'))
 
 from libs import coco_io
-from libs.coco_io import (COCOBoxEdit, COCOReader, COCOSaveRequest, COCOWriter, COCOParseError,
+from libs.coco_io import (COCOBindingError, COCOBoxEdit, COCOReader, COCOSaveRequest, COCOWriter, COCOParseError,
                           dataset_relative_name, is_coco_json)
 
 
@@ -501,23 +503,305 @@ def test_writer_refuses_mismatched_request_entry_with_stable_observation(tmp_pat
     assert target.read_bytes() == before
 
 
-def test_coco_limits_owner_probes_to_scan_basenames(tmp_path, monkeypatch):
-    target = tmp_path / 'annotations.json'
-    image = tmp_path / 'sub' / 'match.png'
-    data = {'images': [{'id': 1, 'file_name': 'elsewhere/match.png'},
-                       {'id': 2, 'file_name': 'elsewhere/ignored.png'}],
-            'annotations': [], 'categories': []}
-    probes = []
+def test_coco_limits_owner_probes_to_current_basename(tmp_path, monkeypatch):
+    image = tmp_path / '000001.jpg'
+    image.touch()
+    count = 1200
+    rows = [dict(id=i, file_name='seq%04d/000001.jpg' % i) for i in range(count)]
+    rows.append(dict(id=count, file_name='000001.jpg'))
+    ignored = [dict(id=i + count + 1, file_name='seq%04d/ignored-%04d.jpg' % (i, i)) for i in range(count)]
+    scan = [tmp_path / row['file_name'] for row in rows + ignored]
+    target = tmp_path / 'labels' / 'annotations.json'
+    target.parent.mkdir()
+    # Half the dense scan entries have vanished. The rest have tier-3 owners.
+    for path in scan[:count // 2]:
+        path.parent.mkdir()
+        path.touch()
+    rows[-1]['file_name'] = '../000001.jpg'
+    data = {'images': rows + ignored, 'annotations': [], 'categories': []}
+    probes = {kind: [] for kind in ('stat', 'realpath', 'drive')}
 
-    def isfile(path):
-        probes.append(os.path.basename(path))
-        return False
+    def count_calls(kind, call):
+        def counted(path, *args, **kwargs):
+            probes[kind].append(os.fspath(path))
+            return call(path, *args, **kwargs)
+        return counted
 
     with monkeypatch.context() as patch:
-        patch.setattr(coco_io.os.path, 'isfile', isfile)
-        reader = COCOReader(target, image, dataset=data)
+        patch.setattr(coco_io.os, 'stat', count_calls('stat', os.stat))
+        patch.setattr(coco_io.os.path, 'realpath', count_calls('realpath', os.path.realpath))
+        patch.setattr(coco_io, '_drive_type', count_calls('drive', lambda _: 3))
+        reader = COCOReader(target, image, dataset=data, scan_images=scan)
+    assert reader.owned_entry.id == count
+    assert len(probes['stat']) >= count
+    assert all('ignored-' not in path for paths in probes.values() for path in paths)
+    assert sum(map(len, probes.values())) <= 4 * count + 10
+    assert len(probes['stat']) == len(set(probes['stat']))
+    assert len(probes['realpath']) == len(set(probes['realpath']))
+
+
+def _simulated_windows(monkeypatch, files, *, drive_types=None):
+    """Resolve Windows spellings against local fixture files without network I/O."""
+    probes = []
+    drive_types = drive_types or {}
+    files_by_key = {ntpath.normcase(path): actual for path, actual in files.items()}
+
+    def get_file(path, kind):
+        probes.append((kind, path))
+        key = ntpath.normcase(path)
+        if key.startswith('\\\\?\\') and '..' in key.split('\\'):
+            raise FileNotFoundError(path)
+        try:
+            return files_by_key[ntpath.normpath(key)]
+        except KeyError:
+            raise FileNotFoundError(path) from None
+
+    def drive_type(drive):
+        probes.append(('drive', drive))
+        return drive_types.get(drive, 3)
+
+    def realpath(path, **kwargs):
+        get_file(path, 'realpath')
+        return ntpath.normpath(path)
+
+    def abspath(path):
+        if not ntpath.splitdrive(path)[0]:
+            path = ntpath.join('X:\\cwd', path)
+        return ntpath.normpath(path)
+
+    fake_os = SimpleNamespace(path=SimpleNamespace(**vars(ntpath)), stat=lambda path: os.stat(get_file(path, 'stat')),
+                              fspath=os.fspath, sep='\\', altsep='/')
+    fake_os.path.realpath = realpath
+    fake_os.path.abspath = abspath
+    monkeypatch.setattr(coco_io, 'os', fake_os)
+    monkeypatch.setattr(coco_io, '_WINDOWS', True)
+    monkeypatch.setattr(coco_io, '_drive_type', drive_type)
+    return probes
+
+
+@pytest.mark.parametrize('spelling', [r'\data\img1.png', '/data/img1.png'])
+def test_windows_rooted_coco_name_uses_dataset_drive(tmp_path, monkeypatch, spelling):
+    first, second = tmp_path / 'first', tmp_path / 'second'
+    first.touch()
+    second.touch()
+    assert not first.samefile(second)
+    target = r'Y:\labels\annotations.json'
+    image = r'Y:\data\img1.png'
+    other_drive = r'X:\data\img1.png'
+    data = {'images': [dict(id=7, file_name=spelling)], 'annotations': [], 'categories': []}
+    probes = _simulated_windows(monkeypatch, {image: second, other_drive: first})
+    reader = COCOReader(target, image, dataset=data)
+    assert reader.owned_entry.id == 7
+    # Opening another same-name image forces positive stat evidence at Y:.
+    reader = COCOReader(target, other_drive, dataset=data)
+    assert not reader.found_image and not reader.binding_error
+    anchored = 'Y:' + spelling
+    assert ('stat', anchored) in probes
+    assert [path for kind, path in probes if kind == 'stat' and path == other_drive] == [other_drive]
+
+    probes = _simulated_windows(monkeypatch, {other_drive: first})
+    reader = COCOReader(target, other_drive, dataset=data)
     assert reader.found_image and reader.owned_entry is None
-    assert probes and set(probes) == {'match.png'}
+    assert ('stat', anchored) in probes
+
+    probes = _simulated_windows(monkeypatch, {other_drive: first}, drive_types={'Y:': 1})
+    assert COCOReader(target, other_drive, dataset=data).found_image
+    assert ('drive', 'Y:') in probes and ('stat', anchored) not in probes
+
+
+@pytest.mark.parametrize('name,drive_type', [
+    (r'X:img1.png', 3),
+    (r'X:\data\img1.png', 4),
+    (r'X:\data\img1.png', 0),
+    (r'\\nas\share\img1.png', 4),
+    (r'\\?\UNC\nas\share\img1.png', 4),
+    ('//nas/other/img1.png', 4),
+], ids=['drive-relative', 'drive-remote', 'drive-unknown', 'mapped-vs-unc', 'extended-unc', 'slash-unc'])
+def test_windows_foreign_and_drive_relative_rows_are_unprobed(tmp_path, monkeypatch, name, drive_type):
+    local = tmp_path / 'image'
+    local.touch()
+    target = r'Y:\labels\annotations.json'
+    image = r'Y:\data\img1.png'
+    probes = _simulated_windows(monkeypatch, {image: local}, drive_types={'X:': drive_type, 'Y:': 4})
+    data = {'images': [dict(id=7, file_name=name)], 'annotations': [], 'categories': []}
+    before = deepcopy(data)
+    reader = COCOReader(target, image, dataset=data)
+    assert not reader.found_image and 'cannot be verified' in reader.binding_error
+    assert str(target) in reader.binding_error and repr(name) in reader.binding_error
+    with pytest.raises(COCOBindingError, match=r'ownership of row .*id 7'):
+        COCOWriter('', 'img1.png', (16, 16), local_img_path=image).sync_image(data, target)
+    assert data == before
+    assert {path for kind, path in probes if kind != 'drive'} == {image}
+
+
+def test_drive_relative_coco_name_is_unknown_on_native_host(tmp_path):
+    target = tmp_path / 'annotations.json'
+    image = tmp_path / 'img1.png'
+    image.touch()
+    name = 'X:img1.png'
+    target.write_text(json.dumps({'images': [dict(id=7, file_name=name)]}), encoding='utf-8')
+    before = target.read_bytes()
+    reader = COCOReader(target, image)
+    assert not reader.found_image and repr(name) in reader.binding_error
+    with pytest.raises(COCOBindingError, match='cannot be verified'):
+        COCOWriter('', image.name, (16, 16), local_img_path=image).save(target_file=target)
+    assert target.read_bytes() == before
+
+
+@pytest.mark.parametrize('target,image,name', [
+    (r'\\Nas\Share\project\labels\annotations.json',
+     r'\\NAS\SHARE\project\images\img1.png', 'images/img1.png'),
+    (r'\\Nas\Share\project\labels\coco\annotations.json',
+     r'\\NAS\SHARE\project\images\img1.png', '../../images/img1.png'),
+    (r'\\Nas\Share\project\labels\annotations.json',
+     r'\\NAS\SHARE\project\images\img1.png', r'\project\images\img1.png'),
+    (r'Y:\project\labels\annotations.json', r'Y:\project\images\img1.png', 'images/img1.png'),
+], ids=['unc-a1-1', 'same-share-outside-r', 'unc-rooted', 'remote-drive'])
+def test_same_share_coco_binding(tmp_path, monkeypatch, target, image, name):
+    local = tmp_path / 'image'
+    local.touch()
+    foreign = r'\\Nas\Other\img1.png'
+    probes = _simulated_windows(monkeypatch, {image: local}, drive_types={'Y:': 4})
+    data = {'images': [dict(id=7, file_name=name), dict(id=8, file_name=foreign)],
+            'annotations': [], 'categories': []}
+    reader = COCOReader(target, image, dataset=data)
+    assert reader.owned_entry.id == 7
+    assert COCOWriter('', 'img1.png', (16, 16), local_img_path=image).sync_image(data, target) == 7
+    assert data['images'] == [dict(id=7, file_name=name, width=16, height=16), dict(id=8, file_name=foreign)]
+    assert all('other' not in path.lower() for _, path in probes)
+
+
+@pytest.mark.parametrize('prefix', ['\\\\?\\', '//?/'])
+def test_extended_drive_spelling_classified_by_drive(tmp_path, monkeypatch, prefix):
+    file = tmp_path / 'image'
+    file.touch()
+    target = r'Y:\labels\annotations.json'
+    image = r'X:\data\img1.png'
+    name = prefix + image
+    probes = _simulated_windows(monkeypatch, {image: file, name: file})
+    data = {'images': [dict(id=7, file_name=name)], 'annotations': [], 'categories': []}
+    assert COCOReader(target, image, dataset=data).owned_entry.id == 7
+    assert ('drive', 'X:') in probes
+    assert ('stat', name) in probes and ('stat', image) in probes
+    data['images'][0]['file_name'] = image
+    assert COCOReader(target, name, dataset=data).owned_entry.id == 7
+    raw = prefix + r'X:\data\missing\..\img1.png'
+    binding = coco_io._ImageBinding(target, r'Y:\labels\other.png', ())
+    probes.clear()
+    assert binding.join_owner(raw, 1, use_presence_table=True) == image
+    assert [path for kind, path in probes if kind == 'stat'] == [raw, image]
+
+
+def test_coco_tier_three_scan_does_not_prove_owner(tmp_path):
+    image = tmp_path / 'images' / 'img1.png'
+    target = tmp_path / 'labels' / 'annotations.json'
+    data = {'images': [dict(id=7, file_name='images/img1.png')], 'annotations': [], 'categories': []}
+    reader = COCOReader(target, image, dataset=data, scan_images=[image])
+    assert reader.found_image and reader.owned_entry is None
+
+
+@pytest.mark.parametrize('tier', [1, 3])
+@pytest.mark.parametrize('raw_state,lex_state,expected', [
+    ('absent', 'absent', 'absent'),
+    ('present', 'absent', 'raw'),
+    ('absent', 'present', 'lex-at-one'),
+    ('present', 'present', 'lex'),
+    ('present', 'different', 'unknown'),
+    ('unknown', 'present', 'unknown'),
+    ('present', 'unknown', 'unknown'),
+])
+def test_coco_dotdot_presence_table(tmp_path, monkeypatch, tier, raw_state, lex_state, expected):
+    raw = str(tmp_path / 'missing' / '..' / 'a.png')
+    lex = str(tmp_path / 'a.png')
+    first, second = tmp_path / 'first', tmp_path / 'second'
+    first.touch()
+    second.touch()
+    existing = os.stat(first)
+    different = os.stat(second)
+    stat = os.stat
+    realpath = os.path.realpath
+    probes = []
+
+    def probe(path, *args, **kwargs):
+        if path not in (raw, lex):
+            return stat(path, *args, **kwargs)
+        probes.append(path)
+        state = raw_state if path == raw else lex_state
+        if state == 'absent':
+            raise FileNotFoundError(path)
+        if state == 'unknown':
+            raise PermissionError(path)
+        return different if state == 'different' else existing
+
+    def canon(path, *args, **kwargs):
+        return lex if path in (raw, lex) else realpath(path, *args, **kwargs)
+
+    monkeypatch.setattr(coco_io.os, 'stat', probe)
+    monkeypatch.setattr(coco_io.os.path, 'realpath', canon)
+    binding = coco_io._ImageBinding(tmp_path / 'annotations.json', first, (lex,))
+    expected_owner = {
+        'absent': coco_io._ABSENT,
+        'raw': raw,
+        'lex': lex,
+        'lex-at-one': lex if tier == 1 else coco_io._ABSENT,
+        'unknown': coco_io._UNKNOWN,
+    }
+    assert binding.join_owner(raw, tier, use_presence_table=True) == expected_owner[expected]
+    assert probes == [raw, lex]
+
+
+@pytest.mark.parametrize('mode', ['relative', 'different-unc', 'invalid-bare', 'unknown', 'present-other'])
+def test_coco_writer_bare_fallback(tmp_path, monkeypatch, mode):
+    if mode == 'invalid-bare' and os.name != 'posix':
+        pytest.skip('literal backslashes in basenames require POSIX')
+    if mode == 'relative':
+        monkeypatch.chdir(tmp_path)
+    output = tmp_path / 'labels'
+    output.mkdir()
+    name = r'a\b.png' if mode == 'invalid-bare' else 'img1.png'
+    current = tmp_path / 'train' / name
+    current.parent.mkdir()
+    current.touch()
+    target = output / 'annotations.json'
+    occupied = output / name
+    target.write_bytes(b'{"images":[]}')
+    before = target.read_bytes()
+    image = os.path.relpath(current, os.getcwd()) if mode == 'relative' else current
+    if mode == 'invalid-bare':
+        monkeypatch.chdir(tmp_path)
+        image = os.path.join('train', name)
+    if mode in ('different-unc', 'unknown', 'present-other'):
+        def cross_share(*args):
+            raise ValueError('different UNC shares')
+        monkeypatch.setattr(coco_io.os.path, 'relpath', cross_share)
+    if mode == 'unknown':
+        original_stat = os.stat
+
+        def stat(path, *args, **kwargs):
+            if path == str(occupied):
+                raise PermissionError(path)
+            return original_stat(path, *args, **kwargs)
+        monkeypatch.setattr(coco_io.os, 'stat', stat)
+    if mode == 'present-other':
+        occupied.touch()
+    writer = COCOWriter('', name, (16, 16), local_img_path=image)
+    assert writer.file_name_for(target) == name
+    if mode in ('invalid-bare', 'unknown', 'present-other'):
+        with pytest.raises(COCOBindingError) as error:
+            writer.save(target_file=target)
+        assert repr(name) in str(error.value) and target.read_bytes() == before
+        assert ('cannot be verified' in str(error.value)) == (mode == 'unknown')
+    else:
+        assert writer.save(target_file=target).entry.id == 1
+        assert COCOReader(target, current).owned_entry.id == 1
+        second = tmp_path / 'val' / name
+        second.parent.mkdir()
+        second.touch()
+        assert not second.samefile(current)
+        assert COCOReader(target, second).owned_entry.id == 1
+        # With relpath unavailable the first-saver migration is a no-op.
+        writer.save(target_file=target)
+        assert json.loads(target.read_bytes())['images'] == [dict(id=1, file_name=name, width=16, height=16)]
 
 
 @pytest.mark.parametrize('override', [False, True], ids=['default', 'override'])
