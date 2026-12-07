@@ -1,18 +1,17 @@
 # Separate archive globs, licence paths, URLs and hashes with semicolons.
 # Archive globs are case-insensitive. * matches within a segment; a trailing /** matches descendants.
 # module/, stdlib/, archive/, bootloader/ and static/ identify entry types in the final exe inventory.
-# attribution/ identifies supplemental upstream records tied to a shipped component.
 # Use distribution:path for dist-info, package and bundled-text. Dist-info searches its root and licenses/.
-# Use path#marker to require content in the copied file. Markers are required for base-prefix,
-# bundled-text and public-domain records. Fetched and public-domain files must match SOURCES.tsv.
+# Base-prefix rows prefix each path with base-prefix: or repo:. Use path#marker
+# to require content in the copied file. Markers are required for base-prefix,
+# bundled-text and public-domain rows. Repo paths must match SOURCES.tsv.
 # Notice-only rows require an upstream URL and inventoried native files with PE versions.
 # Qt static keys and host_dlls come from QT_ATTRIBUTION_ENUMERATION.tsv. Hosts are separate from matches.
 component	version	matches	source_kind	license_paths	upstream_license_url	corresponding_source_url	host_dlls	sha256
 labelImg	from setup.py	module/labelImg;module/labelImg/**;module/libs;module/libs/**;data/predefined_classes.txt;data/models/README.md	dist-info	labelImg:LICENSE	https://github.com/youngunghan/labelImg/blob/master/LICENSE	https://github.com/youngunghan/labelImg		""
-CPython	3.12.10	stdlib/**;base_library.zip;python3.dll;python312.dll	base-prefix	LICENSE.txt#PYTHON SOFTWARE FOUNDATION LICENSE VERSION 2	https://docs.python.org/3.12/license.html	https://www.python.org/downloads/source/		""
+CPython	3.12.10	stdlib/**;base_library.zip;python3.dll;python312.dll	base-prefix	base-prefix:LICENSE.txt#PYTHON SOFTWARE FOUNDATION LICENSE VERSION 2;repo:third_party_licenses/cpython-license-rst-3.12.10/license.rst#SipHash24	https://docs.python.org/3.12/license.html	https://www.python.org/downloads/source/		""
 CPython-zlib	1.3.1	static/cpython/zlib;zlib1.dll	fetched	third_party_licenses/zlib-1.3.1/LICENSE#Jean-loup Gailly and Mark Adler	https://raw.githubusercontent.com/python/cpython-source-deps/zlib-1.3.1/LICENSE	https://github.com/python/cpython-source-deps/tree/zlib-1.3.1		845efc77857d485d91fb3e0b884aaa929368c717ae8186b66fe1ed2495753243
 Expat	2.7.1	static/cpython/expat;libexpat.dll	fetched	third_party_licenses/expat-2.7.1/COPYING#Expat maintainers	https://raw.githubusercontent.com/python/cpython/v3.12.10/Modules/expat/COPYING	https://github.com/python/cpython/tree/v3.12.10/Modules/expat		122f2c27000472a201d337b9b31f7eb2b52d091b02857061a8880371612d9534
-SQLite	3.49.1	static/cpython/sqlite;sqlite3.dll;attribution/cpython/sqlite	public-domain	third_party_licenses/sqlite-3.49.1.0/sqlite3.h#The author disclaims copyright to this source code	https://raw.githubusercontent.com/python/cpython-source-deps/sqlite-3.49.1.0/sqlite3.h	https://github.com/python/cpython-source-deps/tree/sqlite-3.49.1.0		88da6f1963bc192dfa18a3a48b423cf1fbbb04f903202efe9a78e3a597473e18
 bzip2	1.0.8	static/cpython/bzip2;libbz2.dll	fetched	third_party_licenses/bzip2-1.0.8/LICENSE#Julian R Seward	https://raw.githubusercontent.com/python/cpython-source-deps/bzip2-1.0.8/LICENSE	https://github.com/python/cpython-source-deps/tree/bzip2-1.0.8		c6dbbf828498be844a89eaa3b84adbab3199e342eb5cb2ed2f0d4ba7ec0f38a3
 XZ-Utils	5.2.5	static/cpython/xz;liblzma.dll	public-domain	third_party_licenses/xz-5.2.5/COPYING#liblzma is in the public domain	https://raw.githubusercontent.com/python/cpython-source-deps/xz-5.2.5/COPYING	https://github.com/python/cpython-source-deps/tree/xz-5.2.5		bcb02973ef6e87ea73d331b3a80df7748407f17efdb784b61b47e0e610d3bb5c
 libmpdec	via CPython 3.12.10	static/cpython/libmpdec;libmpdec.dll	fetched	third_party_licenses/cpython-license-rst-3.12.10/license.rst#Copyright (c) 2008-2020 Stefan Krah	https://raw.githubusercontent.com/python/cpython/v3.12.10/Doc/license.rst	https://github.com/python/cpython/tree/v3.12.10/Modules/_decimal/libmpdec		341832873fd316a37927e79385093fbbfd40a467428480835fe435a80cadf4e5
@@ -20,8 +19,8 @@ PyQt5	5.15.11	module/PyQt5;module/PyQt5/**;PyQt5/Qt*.pyd;PyQt5/_QOpenGLFunctions
 PyQt5-sip	12.20.1	PyQt5/sip.*.pyd;PyQt5/sip.pyd;module/sip	dist-info	PyQt5-sip:LICENSE	https://www.riverbankcomputing.com/software/sip/license	https://pypi.org/project/PyQt5-sip/12.20.1/#files		""
 PyQt5-Qt5	5.15.2	PyQt5/Qt5/bin/Qt5*.dll;PyQt5/Qt5/plugins/*/*.dll;PyQt5/Qt5/translations/*.qm;PyQt5/Qt5/qt.conf	dist-info	PyQt5-Qt5:LICENSE*	https://www.qt.io/licensing/open-source-lgpl-obligations	https://download.qt.io/archive/qt/5.15/5.15.2/single/		""
 lxml	6.2.1	module/lxml;module/lxml/**;lxml/*.pyd;lxml/html/*.pyd;lxml/isoschematron/resources/**;lxml-6.2.1.dist-info/**	dist-info	lxml:LICENSE.txt;LICENSES.txt	https://lxml.de/	https://pypi.org/project/lxml/6.2.1/#files		""
-libxml2	via lxml 6.2.1	static/lxml/libxml2	bundled-text	lxml:LICENSES.txt#libxml2	https://gitlab.gnome.org/GNOME/libxml2/-/blob/master/Copyright	https://gitlab.gnome.org/GNOME/libxml2		""
-libxslt	via lxml 6.2.1	static/lxml/libxslt	bundled-text	lxml:LICENSES.txt#libxslt	https://gitlab.gnome.org/GNOME/libxslt/-/blob/master/Copyright	https://gitlab.gnome.org/GNOME/libxslt		""
+libxml2	via lxml 6.2.1	static/lxml/libxml2	bundled-text	lxml:LICENSES.txt#**libxml2**: MIT	https://gitlab.gnome.org/GNOME/libxml2/-/blob/master/Copyright	https://gitlab.gnome.org/GNOME/libxml2		""
+libxslt	via lxml 6.2.1	static/lxml/libxslt	bundled-text	lxml:LICENSES.txt#**libxslt**: MIT	https://gitlab.gnome.org/GNOME/libxslt/-/blob/master/Copyright	https://gitlab.gnome.org/GNOME/libxslt		""
 libiconv	1.19	static/lxml/iconv;libiconv.dll	fetched	third_party_licenses/libiconv-1.19/COPYING.LIB	https://ftp.gnu.org/pub/gnu/libiconv/libiconv-1.19.tar.gz	https://ftp.gnu.org/pub/gnu/libiconv/libiconv-1.19.tar.gz		20e50fe7aae3e56378ebf0417d9de904f55a0e61e4df315333e632a4d3555d95
 lxml-zlib	1.4	static/lxml/zlib	fetched	third_party_licenses/zlib-1.4/LICENSE	https://raw.githubusercontent.com/madler/zlib/v1.4/LICENSE	https://github.com/madler/zlib/tree/v1.4		e32ff4e00d9d94930537635291da39e7e612703334bf6fde8c7f1686fe8a45a2
 numpy	2.5.5	module/numpy;module/numpy/**;numpy/*.pyd;numpy/_core/*.pyd;numpy/fft/*.pyd;numpy/linalg/*.pyd;numpy/random/*.pyd;numpy-2.5.5.dist-info/**	dist-info	numpy:LICENSE.txt;numpy/**/*	https://numpy.org/doc/stable/license.html	https://pypi.org/project/numpy/2.5.5/#files		""

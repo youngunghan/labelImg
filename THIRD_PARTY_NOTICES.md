@@ -26,7 +26,6 @@ that enumeration.
 | bzip2 via CPython | 1.0.8 (inferred from CPython build inputs) | See the attached licence file | [bzip2 source](https://github.com/python/cpython-source-deps/tree/bzip2-1.0.8) |
 | libmpdec via CPython | Bundled version (inferred from CPython source) | BSD-2-Clause | [libmpdec in CPython](https://github.com/python/cpython/tree/v3.12.10/Modules/_decimal/libmpdec) |
 | liblzma (XZ Utils) via CPython | 5.2.5 (inferred from CPython build inputs) | public domain (upstream attribution record attached) | [XZ Utils source](https://github.com/python/cpython-source-deps/tree/xz-5.2.5) |
-| SQLite (supplemental CPython source attribution) | 3.49.1 (from CPython build inputs) | public domain (upstream attribution record attached) | [SQLite source](https://github.com/python/cpython-source-deps/tree/sqlite-3.49.1.0) |
 | PyQt5 | 5.15.11 | GPL v3 / Riverbank commercial | [Riverbank PyQt](https://www.riverbankcomputing.com/software/pyqt/), [PyQt5 5.15.11 release files](https://pypi.org/project/PyQt5/5.15.11/#files) |
 | PyQt5-sip | 12.20.1 | See the attached licence files | [Riverbank SIP](https://www.riverbankcomputing.com/software/sip/), [PyQt5-sip 12.20.1 release files](https://pypi.org/project/PyQt5-sip/12.20.1/#files) |
 | Qt via PyQt5-Qt5 | 5.15.2 | LGPL v3 for Qt. The index lists attached notices for enumerated bundled code, including public domain (upstream attribution record attached) entries. | [Qt 5.15.2 source archive](https://download.qt.io/archive/qt/5.15/5.15.2/single/) |
@@ -48,9 +47,8 @@ that enumeration.
 | PyInstaller bootloader | 6.22.3 | GPL v2 with the PyInstaller bootloader exception | [PyInstaller](https://pyinstaller.org/), [PyInstaller v6.22.3 bootloader source](https://github.com/pyinstaller/pyinstaller/tree/v6.22.3/bootloader) |
 | PyInstaller runtime modules | 6.22.3 | See the attached licence files | [PyInstaller](https://pyinstaller.org/), [PyInstaller v6.22.3 source](https://github.com/pyinstaller/pyinstaller/tree/v6.22.3) |
 
-The build environment also pins pyinstaller-hooks-contrib 2026.10,
-altgraph 0.17.5, pefile 2024.8.26 and pywin32-ctypes 0.2.3 for the
-PyInstaller build. The index lists the files that the final archive contains.
+The build-only pins are `altgraph`, `flatbuffers`, `packaging`, `pefile`,
+`protobuf`, `pyinstaller-hooks-contrib`, `pywin32-ctypes`, `setuptools`.
 
 ## Binary distribution acknowledgements
 

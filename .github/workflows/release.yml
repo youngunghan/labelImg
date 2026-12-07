@@ -100,8 +100,9 @@ jobs:
         # own, so any process that imports PyQt5 and then onnxruntime binds to
         # 14.26 and crashes (onnxruntime needs >= 14.40) -- including
         # PyInstaller's isolated subprocess during Analysis. Remove Qt's copies
-        # so everything resolves the runner's System32 runtime, and fail early
-        # if that runtime is too old.
+        # and check System32 msvcp140.dll for the minimum version. PyInstaller
+        # resolves the bundled MSVC/UCRT DLLs in its search order. Their source
+        # directory is not pinned.
         shell: pwsh
         run: |
           $system = Join-Path $env:SystemRoot 'System32\msvcp140.dll'
@@ -176,6 +177,7 @@ jobs:
           import json
           import platform
           import posixpath
+          import re
           import sys
           import sysconfig
           import tempfile
@@ -183,6 +185,15 @@ jobs:
           from importlib import metadata
           from pathlib import Path
           from zipfile import ZIP_DEFLATED, ZipFile
+
+          REPO_LICENCES = Path('third_party_licenses')
+          MICROSOFT_RUNTIME_PREFIXES = (
+              'vcruntime', 'msvcp', 'msvcr', 'concrt', 'vccorlib', 'vcomp',
+              'vcamp', 'mfc', 'ucrtbase', 'api-ms-win-', 'd3dcompiler',
+          )
+
+          def normalize_distribution(name):
+              return re.sub(r'[-_.]+', '-', name).casefold()
 
           def module_path(name):
               top_level = name.partition('.')[0]
@@ -273,13 +284,9 @@ jobs:
               stdlib = {Path(path).stem.split('.')[0] for path in entries if path.startswith('stdlib/')}
               if 'python312.dll' in entries:
                   stdlib.update(sys.builtin_module_names)
-                  # Ship the public-domain record for the pinned CPython source dependency.
-                  # SQLite itself is only in the binary inventory when its extension or DLL ships.
-                  versions['attribution/cpython/sqlite'] = 'see CPython source dependencies'
               for module, component, dll in (
                   ('zlib', 'zlib', 'zlib1.dll'),
                   ('pyexpat', 'expat', 'libexpat.dll'),
-                  ('_sqlite3', 'sqlite', 'sqlite3.dll'),
                   ('_bz2', 'bzip2', 'libbz2.dll'),
                   ('_lzma', 'xz', 'liblzma.dll'),
                   ('_decimal', 'libmpdec', 'libmpdec.dll'),
@@ -357,7 +364,7 @@ jobs:
               kind = row['source_kind']
               paths = row['license_paths']
               if kind in {'fetched', 'public-domain'}:
-                  return [Path('third_party_licenses')], paths, None
+                  return [REPO_LICENCES], paths, None
               if kind == 'base-prefix':
                   return [Path(sys.base_prefix)], paths, None
               if kind not in {'dist-info', 'package', 'bundled-text'}:
@@ -405,6 +412,7 @@ jobs:
                       index.append({
                           'component': component,
                           'version': row['version'],
+                          'licence_metadata': None,
                           'files': [],
                           'upstream_licence_url': row['upstream_license_url'],
                           'inventory': files,
@@ -432,20 +440,30 @@ jobs:
                       continue
                   evidence = {}
                   for number, pattern in enumerate(patterns):
+                      path_roots = roots
+                      from_repo = committed
+                      if kind == 'base-prefix':
+                          path_kind, _, pattern = pattern.partition(':')
+                          if path_kind == 'repo':
+                              from_repo = True
+                              path_roots = [REPO_LICENCES]
+                          elif path_kind != 'base-prefix':
+                              errors.append(f'{component}: expected base-prefix: or repo: for each licence path')
+                              continue
                       pattern, separator, marker = pattern.partition('#')
                       needs_marker = kind in {'bundled-text', 'base-prefix', 'public-domain'}
                       if (separator or needs_marker) and not marker.strip():
                           errors.append(f'{component}: missing content marker for {pattern}')
                           continue
-                      if committed:
+                      if from_repo:
                           path = Path(pattern)
-                          root, = roots
+                          root, = path_roots
                           if not path.is_relative_to(root) or '..' in path.parts:
                               errors.append(f'{component}: expected committed licence under {root}')
                               continue
                           found = [(root, path)] if path.is_file() else []
                       else:
-                          found = [(root, path) for root in roots for path in root.glob(pattern)
+                          found = [(root, path) for root in path_roots for path in root.glob(pattern)
                                    if path.is_file()]
                       if not found:
                           errors.append(f'{component}: missing licence {pattern}')
@@ -454,9 +472,9 @@ jobs:
                           if marker and marker.casefold() not in data.decode('utf-8', errors='replace').casefold():
                               errors.append(f'{component}: {pattern} lacks the notice for {marker}')
                               continue
-                          if committed:
+                          if from_repo:
                               actual = hashlib.sha256(data).hexdigest()
-                              if actual != digests[number].lower():
+                              if committed and actual != digests[number].lower():
                                   errors.append(f'{component}: SHA256 mismatch for {source.as_posix()}')
                                   continue
                               record = sources.get(pattern)
@@ -476,30 +494,33 @@ jobs:
                           copied.add(target.as_posix())
                   if kind == 'fetched' and component not in qt_hosts:
                       try:
-                          dist = metadata.distribution(component)
+                          installed = metadata.distribution(component)
                       except metadata.PackageNotFoundError:
                           pass
                       else:
-                          if row['version'] != dist.version:
-                              errors.append(f"{component}: manifest version {row['version']} != dist.version {dist.version}")
+                          if row['version'] != installed.version:
+                              errors.append(f"{component}: manifest version {row['version']} != dist.version {installed.version}")
                   if component in {'OpenSSL', 'libffi'}:
                       expected = row['version']
                       for entry in entries:
                           actual = native.get(entry, {}).get('file_version')
                           if actual is not None and actual not in {expected, f'{expected}.0'}:
                               errors.append(f'{component}: {entry} PE file version {actual} != {expected}')
-                  fields = dist.metadata if dist is not None else {}
+                  licence_metadata = None
+                  if (kind in {'dist-info', 'package'} and
+                          normalize_distribution(dist.metadata['Name']) == normalize_distribution(component)):
+                      licence_metadata = dist.metadata.get('License-Expression') or dist.metadata.get('License')
                   item = {
                       'component': component,
                       'version': (platform.python_version() if component == 'CPython' else
                                   dist.version if component == 'labelImg' else row['version']),
-                      'licence_metadata': fields.get('License-Expression') or fields.get('License'),
+                      'licence_metadata': licence_metadata,
                       'files': sorted(copied),
                       'upstream_licence_url': row['upstream_license_url'],
                       'corresponding_source_url': row['corresponding_source_url'],
                       'inventory': {entry: versions.get(entry) for entry in entries},
                   }
-                  if committed:
+                  if evidence:
                       item['version_evidence'] = evidence
                   if kind == 'public-domain':
                       item['notice'] = 'public domain (upstream attribution record attached)'
@@ -507,6 +528,41 @@ jobs:
                       item['host_dlls'] = qt_hosts[component]
                   index.append(item)
               return index, errors
+
+          def check_build_only_pins(assignments):
+              pins = {
+                  normalize_distribution(line.split('==', 1)[0])
+                  for line in Path('requirements/release-windows-py312.txt').read_text(encoding='utf-8').splitlines()
+                  if line.strip() and not line.lstrip().startswith('#')
+              }
+              build_only = pins - {normalize_distribution(component) for component in assignments}
+              print(f'Build-only pins from archive inventory: {", ".join(sorted(build_only)) or "none"}')
+              notices = Path('THIRD_PARTY_NOTICES.md').read_text(encoding='utf-8')
+              sentences = re.findall(
+                  r'^The build-only pins are (`[A-Za-z0-9_.-]+`(?:,\s+`[A-Za-z0-9_.-]+`)*)\.$',
+                  notices, re.MULTILINE,
+              )
+              if len(sentences) != 1:
+                  return ['THIRD_PARTY_NOTICES.md: expected one build-only pins sentence']
+              documented = {normalize_distribution(name) for name in re.findall(r'`([^`]+)`', sentences[0])}
+              missing = ', '.join(sorted(build_only - documented)) or 'none'
+              extra = ', '.join(sorted(documented - build_only)) or 'none'
+              if build_only != documented:
+                  return [f'THIRD_PARTY_NOTICES.md: build-only pin mismatch (missing: {missing}; extra: {extra})']
+              return []
+
+          def verify_cpython_licences(notices):
+              components = json.loads(notices.read('index.json'))['components']
+              files = next((item['files'] for item in components if item['component'] == 'CPython'), [])
+              for source, relative in (
+                  (Path(sys.base_prefix) / 'LICENSE.txt', 'LICENSE.txt'),
+                  (REPO_LICENCES / 'cpython-license-rst-3.12.10/license.rst', 'cpython-license-rst-3.12.10/license.rst'),
+              ):
+                  path = f'licenses/CPython/{relative}'
+                  if path not in files or path not in notices.namelist():
+                      sys.exit(f'CPython: missing indexed ZIP licence {path}')
+                  if notices.read(path) != source.read_bytes():
+                      sys.exit(f'CPython: ZIP licence does not match source: {path}')
 
           def main():
               manifest = Path('requirements/release-windows-py312-licenses.tsv')
@@ -522,12 +578,25 @@ jobs:
               versions.update(dict.fromkeys(qt_hosts, 'see Qt attribution enumeration'))
               assignments = {}
               for entry in sorted(entries | versions.keys()):
-                  owners = [row['component'] for row in rows if matches(entry, row)]
+                  basename = Path(entry).name.casefold()
+                  if fnmatchcase(basename, '_sqlite3*.pyd'):
+                      errors.append('unmapped: static/cpython/sqlite')
+                      continue
+                  if fnmatchcase(basename, 'sqlite3*.dll'):
+                      errors.append(f'unmapped: {entry}')
+                      continue
+                  owners = [row for row in rows if matches(entry, row)]
                   if len(owners) != 1:
-                      detail = f'ambiguous ({", ".join(owners)})' if owners else 'unmapped'
+                      detail = f'ambiguous ({", ".join(row["component"] for row in owners)})' if owners else 'unmapped'
                       errors.append(f'{detail}: {entry}')
                   else:
-                      assignments.setdefault(owners[0], []).append(entry)
+                      owner, = owners
+                      if (entry in native and basename.startswith(MICROSOFT_RUNTIME_PREFIXES) and
+                              owner['source_kind'] != 'notice-only'):
+                          errors.append(f'{entry}: Microsoft runtime requires a notice-only owner '
+                                        f'({owner["component"]} is {owner["source_kind"]})')
+                      assignments.setdefault(owner['component'], []).append(entry)
+              errors.extend(check_build_only_pins(assignments))
 
               print(f'CPython: {sys.version}')
               for entry, version in sorted(versions.items()):
@@ -555,6 +624,8 @@ jobs:
                       for path in sorted((staging / 'licenses').rglob('*')):
                           if path.is_file():
                               notices.write(path, path.relative_to(staging).as_posix())
+                  with ZipFile('dist/labelImg-third-party-notices.zip', 'r') as notices:
+                      verify_cpython_licences(notices)
               print('Licence gate passed with 0 unresolved item(s).')
 
           if __name__ == '__main__':
