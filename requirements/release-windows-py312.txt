@@ -1,5 +1,5 @@
 # Resolved by release run 47286832806 on windows-latest with Python 3.12.10.
-# Regenerate deliberately by resolving on windows-latest with Python 3.12.
+# Regenerate deliberately by resolving on windows-latest with Python 3.12.10.
 # Update THIRD_PARTY_NOTICES.md and the licence manifest in the same change.
 PyQt5==5.15.11
 PyQt5-Qt5==5.15.2
