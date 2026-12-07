@@ -1,2 +1,3 @@
-pyqt5==5.14.1
-lxml==4.9.1
+# The supported installation route is `pip install .` (see setup.py).
+pyqt5
+lxml

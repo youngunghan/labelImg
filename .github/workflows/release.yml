@@ -1,7 +1,7 @@
 name: Release
 
-# Tag push (v*) -> build the Windows exe from labelImg.spec -> create the
-# GitHub Release (auto-generated notes) with the exe + SHA256 attached.
+# Master pushes and workflow dispatches build and test the Windows exe.
+# A v* tag push also publishes the exe, SHA256 and third-party notices ZIP.
 on:
   push:
     tags: ['v*']
@@ -19,16 +19,31 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  windows-exe:
+  build:
     runs-on: windows-latest
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          python-version: '3.12'
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12.10'
+      - name: Create the release virtual environment
+        shell: pwsh
+        run: |
+          $venv = Join-Path $env:RUNNER_TEMP 'labelimg-release-venv'
+          python -m venv --clear $venv
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value (Join-Path $venv 'Scripts') -Encoding utf8
+      - name: Verify the release virtual environment
+        shell: pwsh
+        run: |
+          python -c "import sys; print(sys.executable); print(sys.version); assert sys.prefix != sys.base_prefix, 'Expected the release virtual environment'"
       # Pass the ref through the environment so PowerShell reads it as data.
       - name: Check tag matches version
         shell: pwsh
@@ -36,14 +51,49 @@ jobs:
           RELEASE_REF: ${{ github.ref }}
         run: python tools/check_release_version.py "$env:RELEASE_REF"
       - name: Install dependencies
-        # ".[ai]" pulls in this project's own REQUIRED_DEP (pyqt5, lxml) *and*
-        # EXTRA_DEP['ai'] (onnxruntime, numpy) straight from setup.py, so the
-        # release build can never drift from what libs/inference/yolo_onnx.py
-        # actually needs -- see labelImg.spec for why PyInstaller also needs
-        # collect_dynamic_libs()/collect_data_files() calls (not a blanket
-        # collect_all(), which drags in torch and breaks the build) to bundle
-        # onnxruntime correctly.
-        run: pip install pyinstaller ".[ai]"
+        shell: pwsh
+        run: |
+          python -m pip install -r requirements/release-windows-py312.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pip install --no-deps --no-build-isolation .
+      - name: Verify installed build dependencies
+        # Check the build environment before installing the test-only packages.
+        shell: pwsh
+        run: |
+          @'
+          import re
+          import sys
+          from importlib import metadata
+          from pathlib import Path
+
+          def normalize(name):
+              return re.sub(r'[-_.]+', '-', name).casefold()
+
+          pins = {}
+          for line in Path(sys.argv[1]).read_text(encoding='utf-8').splitlines():
+              line = line.strip()
+              if line and not line.startswith('#'):
+                  name, version = line.split('==')
+                  pins[normalize(name)] = version
+
+          installed = {}
+          for dist in metadata.distributions():
+              name = normalize(dist.metadata['Name'])
+              if name not in {'labelimg', 'pip'}:
+                  installed.setdefault(name, set()).add(dist.version)
+
+          errors = []
+          for name, version in sorted(pins.items()):
+              versions = installed.get(name, set())
+              if versions != {version}:
+                  found = ', '.join(sorted(versions)) or 'missing'
+                  errors.append(f'{name}: expected {version}, found {found}')
+          for name in sorted(installed.keys() - pins.keys()):
+              errors.append(f'unexpected distribution: {name} ({", ".join(sorted(installed[name]))})')
+          if errors:
+              sys.exit('\n'.join(errors))
+          print(f'All {len(pins)} build dependency pins match.')
+          '@ | python - requirements/release-windows-py312.txt
       - name: Use the system MSVC runtime instead of PyQt5's 14.26 copy
         # PyQt5-Qt5 5.15.2 ships msvcp140*.dll / vcruntime140*.dll 14.26 in
         # PyQt5/Qt5/bin. The python.org Python here has no msvcp140.dll of its
@@ -71,6 +121,18 @@ jobs:
           }
       - name: Build Qt resources
         run: pyrcc5 -o libs/resources.py resources.qrc
+      - name: Install test dependencies
+        # Keep the four test pins on a path used only by the test step.
+        shell: pwsh
+        run: python -m pip install --no-deps --target "$env:RUNNER_TEMP/labelimg-release-tests" -r requirements/release-windows-py312-test.txt
+      - name: Run unit tests
+        # pandas is absent, so tests/test_label_to_csv.py skips here. ci.yml runs it.
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          $env:PYTHONPATH = "$env:RUNNER_TEMP/labelimg-release-tests"
+          python -m pytest tests -q -p no:cacheprovider
       - name: Build exe (labelImg.spec bundles data/)
         run: pyinstaller labelImg.spec
       - name: Smoke-test the built exe
@@ -102,11 +164,449 @@ jobs:
           (Get-FileHash dist/labelImg.exe -Algorithm SHA256).Hash |
             Out-File -Encoding ascii dist/labelImg.exe.sha256
           Get-Content dist/labelImg.exe.sha256
-      - name: Create GitHub Release with artifacts
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+      - name: Inventory the final exe and collect licences
+        shell: pwsh
+        env:
+          PYTHONIOENCODING: utf-8
+        run: |
+          @'
+          import csv
+          import hashlib
+          import io
+          import json
+          import platform
+          import posixpath
+          import sys
+          import sysconfig
+          import tempfile
+          from fnmatch import fnmatchcase
+          from importlib import metadata
+          from pathlib import Path
+          from zipfile import ZIP_DEFLATED, ZipFile
+
+          def module_path(name):
+              top_level = name.partition('.')[0]
+              kind = 'stdlib' if top_level in sys.stdlib_module_names else 'module'
+              if name.startswith('setuptools._vendor.'):
+                  kind = 'vendored'
+              return f'{kind}/{name.replace(".", "/")}'
+
+          def pe_details(data):
+              import pefile
+
+              version = None
+              try:
+                  pe = pefile.PE(data=data, fast_load=True)
+                  pe.parse_data_directories(
+                      directories=[pefile.DIRECTORY_ENTRY['IMAGE_DIRECTORY_ENTRY_RESOURCE']]
+                  )
+                  for info in getattr(pe, 'VS_FIXEDFILEINFO', []):
+                      ms, ls = info.FileVersionMS, info.FileVersionLS
+                      version = '.'.join(str(n) for n in (ms >> 16, ms & 65535, ls >> 16, ls & 65535))
+                      break
+                  pe.close()
+              except pefile.PEFormatError:
+                  pass
+              return {'file_version': version, 'sha256': hashlib.sha256(data).hexdigest()}
+
+          def inventory(exe):
+              from PyInstaller.archive.readers import CArchiveReader
+
+              # This reads the same final CArchive and PYZ as pyi-archive_viewer.
+              # The PE prefix is the windowed bootloader selected by labelImg.spec.
+              archive = CArchiveReader(str(exe))
+              core_hooks = {
+                  file.stem for file in metadata.files('pyinstaller') or ()
+                  if file.parent.name == 'rthooks'
+              }
+              entries = {'bootloader/runw.exe'}
+              native = {}
+              for name, (*_, typecode) in archive.toc.items():
+                  path = name.replace('\\', '/')
+                  suffix = Path(path).suffix.lower()
+                  if suffix in {'.dll', '.pyd', '.exe'}:
+                      native[path] = pe_details(archive.extract(name))
+                  if typecode == 'z':
+                      entries.add(f'archive/{path}')
+                      pyz = archive.open_embedded_archive(name)
+                      entries.update(module_path(module) for module in pyz.toc)
+                  elif path == 'base_library.zip':
+                      entries.add(path)
+                      with ZipFile(io.BytesIO(archive.extract(name))) as library:
+                          for member in library.infolist():
+                              if member.filename.endswith('.pyc'):
+                                  module = member.filename.removesuffix('.pyc').removesuffix('/__init__')
+                                  entries.add(module_path(module.replace('/', '.')))
+                              elif not member.is_dir():
+                                  entries.add(f'{path}/{member.filename}')
+                  elif typecode == 's' and path.startswith('pyi_rth_') and path not in core_hooks:
+                      entries.add(f'runtime-hook/{path}')
+                  elif typecode in {'s', 'm', 'M'}:
+                      entries.add(module_path(path))
+                  elif suffix == '.pyd' and '/' not in path and path.split('.')[0] in sys.stdlib_module_names:
+                      entries.add(f'stdlib/{path}')
+                  else:
+                      entries.add(path)
+              return entries, native
+
+          def static_components(entries):
+              # The bundled lxml extensions expose their compiled dependency versions.
+              versions = {}
+              if any(path.startswith('lxml/etree.') for path in entries):
+                  from lxml import etree
+
+                  versions['static/lxml/libxml2'] = '.'.join(map(str, etree.LIBXML_COMPILED_VERSION))
+                  versions['static/lxml/libxslt'] = '.'.join(map(str, etree.LIBXSLT_COMPILED_VERSION))
+                  for feature in {'iconv', 'zlib'} & getattr(etree, 'LIBXML_FEATURES', set()):
+                      versions[f'static/lxml/{feature}'] = 'see lxml wheel'
+              openblas = [path for path in entries
+                          if path.casefold().startswith('numpy.libs/libscipy_openblas')]
+              if openblas:
+                  import numpy
+
+                  blas = numpy.__config__.CONFIG.get('Build Dependencies', {}).get('blas', {})
+                  versions.update(dict.fromkeys(openblas, blas.get('version', 'see NumPy wheel')))
+                  dist = metadata.distribution('numpy')
+                  notice = dist.read_text('licenses/LICENSE.txt') or dist.read_text('LICENSE.txt') or ''
+                  if 'name: gcc runtime' in notice.casefold():
+                      versions['static/numpy/gcc-runtime'] = 'see NumPy wheel'
+              stdlib = {Path(path).stem.split('.')[0] for path in entries if path.startswith('stdlib/')}
+              if 'python312.dll' in entries:
+                  stdlib.update(sys.builtin_module_names)
+                  # Ship the public-domain record for the pinned CPython source dependency.
+                  # SQLite itself is only in the binary inventory when its extension or DLL ships.
+                  versions['attribution/cpython/sqlite'] = 'see CPython source dependencies'
+              for module, component, dll in (
+                  ('zlib', 'zlib', 'zlib1.dll'),
+                  ('pyexpat', 'expat', 'libexpat.dll'),
+                  ('_sqlite3', 'sqlite', 'sqlite3.dll'),
+                  ('_bz2', 'bzip2', 'libbz2.dll'),
+                  ('_lzma', 'xz', 'liblzma.dll'),
+                  ('_decimal', 'libmpdec', 'libmpdec.dll'),
+              ):
+                  if module in stdlib and dll not in entries:
+                      versions[f'static/cpython/{component}'] = 'see CPython build'
+              return versions
+
+          def matches(entry, row):
+              parts = entry.casefold().split('/')
+              for pattern in row['matches'].casefold().split(';'):
+                  globs = pattern.split('/')
+                  if globs[-1] == '**':
+                      if len(parts) < len(globs):
+                          continue
+                      globs = globs[:-1]
+                  elif len(parts) != len(globs):
+                      continue
+                  if all(fnmatchcase(part, glob) for part, glob in zip(parts, globs)):
+                      return True
+              return False
+
+          def qt_static_components(rows, native, sources):
+              # Discovery is the U7-LICTEXT2 enumeration and its cross-engine review.
+              # Check consistency against that enumeration and the final archive inventory.
+              with Path('third_party_licenses/QT_ATTRIBUTION_ENUMERATION.tsv').open(
+                  encoding='utf-8', newline=''
+              ) as handle:
+                  included = {f"static/qt/{row['repo']}/{row['id']}": row
+                              for row in csv.DictReader(handle, delimiter='\t')
+                              if row['decision'] in {'in', 'pd-in'}}
+              manifest = {row['component']: row for row in rows
+                          if row['component'].startswith('static/qt/')}
+              errors = [f'{key}: missing manifest row for included Qt attribution'
+                        for key in sorted(included.keys() - manifest.keys())]
+              errors.extend(f'{key}: stale Qt static row (absent from included enumeration)'
+                            for key in sorted(manifest.keys() - included.keys()))
+              qt_dlls = {}
+              for path in native:
+                  if path.casefold().startswith('pyqt5/qt5/') and path.casefold().endswith('.dll'):
+                      qt_dlls.setdefault(Path(path).name.casefold(), []).append(path)
+              hosts = {}
+              for key in sorted(included.keys() & manifest.keys()):
+                  row = manifest[key]
+                  attribution = included[key]
+                  kind = 'public-domain' if attribution['decision'] == 'pd-in' else 'fetched'
+                  if (row['matches'] != key or row['host_dlls'] != attribution['host_dlls'] or
+                          row['source_kind'] != kind):
+                      errors.append(f'{key}: manifest key, host DLLs or source kind differ from Qt enumeration')
+                      continue
+                  files = (['qt_attribution.json'] if kind == 'public-domain'
+                           else attribution['license_files'].split(';'))
+                  root = f"https://raw.githubusercontent.com/qt/{attribution['repo']}/v5.15.2/"
+                  folder = posixpath.dirname(attribution['json_path'])
+                  expected = [root + posixpath.normpath(posixpath.join(folder, file.strip()))
+                              for file in files]
+                  actual = [sources.get(path.partition('#')[0], {}).get('url')
+                            for path in row['license_paths'].split(';')]
+                  if actual != expected:
+                      errors.append(f'{key}: licence paths do not resolve to the enumerated files in SOURCES.tsv')
+                      continue
+                  paths = []
+                  for host in row['host_dlls'].split(';'):
+                      name = host.removesuffix(' (uncertain)')
+                      candidates = qt_dlls.get(name.casefold(), [])
+                      if len(candidates) != 1:
+                          errors.append(f'{key}: stale or ambiguous Qt host DLL {name!r}')
+                          break
+                      paths.append(candidates[0])
+                  else:
+                      hosts[key] = paths
+              return hosts, errors
+
+          def licence_source(row):
+              kind = row['source_kind']
+              paths = row['license_paths']
+              if kind in {'fetched', 'public-domain'}:
+                  return [Path('third_party_licenses')], paths, None
+              if kind == 'base-prefix':
+                  return [Path(sys.base_prefix)], paths, None
+              if kind not in {'dist-info', 'package', 'bundled-text'}:
+                  raise ValueError(f'unknown licence source kind {kind!r}')
+              owner, paths = paths.split(':', 1)
+              site_paths = sorted({sysconfig.get_path('purelib'), sysconfig.get_path('platlib')})
+              dist = next(iter(metadata.distributions(name=owner, path=site_paths)), None)
+              if dist is None:
+                  raise metadata.PackageNotFoundError(owner)
+              if kind == 'package':
+                  return [Path(dist.locate_file(''))], paths, dist
+              info = next(
+                  (Path(dist.locate_file(file)).parent for file in dist.files or ()
+                   if file.name == 'METADATA' and file.parent.name.endswith('.dist-info')),
+                  None,
+              )
+              if info is None:
+                  raise ValueError(f'no .dist-info directory for {owner}')
+              return [info, info / 'licenses'], paths, dist
+
+          def collect_licences(rows, staging, assignments, versions, native, sources, qt_hosts):
+              index = []
+              errors = []
+              for row in rows:
+                  component = row['component']
+                  kind = row['source_kind']
+                  paths = row['license_paths']
+                  entries = assignments.get(component, [])
+                  if not entries:
+                      errors.append(f'{component}: stale {kind} row (no inventoried entry matched)')
+                      continue
+                  if kind == 'notice-only':
+                      files = {entry: native[entry] for entry in entries if entry in native}
+                      if len(files) != len(entries):
+                          errors.append(f'{component}: notice-only row matched a non-native entry')
+                          continue
+                      errors_before = len(errors)
+                      if not row['upstream_license_url'].strip():
+                          errors.append(f'{component}: notice-only row requires an upstream URL')
+                      for path, details in files.items():
+                          if not details['file_version']:
+                              errors.append(f'{component}: missing PE file version for {path}')
+                      if len(errors) != errors_before:
+                          continue
+                      index.append({
+                          'component': component,
+                          'version': row['version'],
+                          'files': [],
+                          'upstream_licence_url': row['upstream_license_url'],
+                          'inventory': files,
+                          'notice': ('Microsoft redistributable; no licence text attached '
+                                     "(redistributed under the publisher's redistribution terms; see URL)"),
+                      })
+                      continue
+                  committed = kind in {'fetched', 'public-domain'}
+                  try:
+                      roots, paths, dist = licence_source(row)
+                  except (ValueError, metadata.PackageNotFoundError) as exc:
+                      errors.append(f'{component}: {exc}')
+                      continue
+                  copied = set()
+                  patterns = paths.split(';')
+                  if '' in patterns:
+                      errors.append(f'{component}: missing licence path')
+                      continue
+                  if kind == 'dist-info':
+                      declared = dist.metadata.get_all('License-File', [])
+                      patterns = list(dict.fromkeys(patterns + declared))
+                  digests = row['sha256'].split(';')
+                  if committed and len(digests) != len(patterns):
+                      errors.append(f'{component}: expected one SHA256 per committed file')
+                      continue
+                  evidence = {}
+                  for number, pattern in enumerate(patterns):
+                      pattern, separator, marker = pattern.partition('#')
+                      needs_marker = kind in {'bundled-text', 'base-prefix', 'public-domain'}
+                      if (separator or needs_marker) and not marker.strip():
+                          errors.append(f'{component}: missing content marker for {pattern}')
+                          continue
+                      if committed:
+                          path = Path(pattern)
+                          root, = roots
+                          if not path.is_relative_to(root) or '..' in path.parts:
+                              errors.append(f'{component}: expected committed licence under {root}')
+                              continue
+                          found = [(root, path)] if path.is_file() else []
+                      else:
+                          found = [(root, path) for root in roots for path in root.glob(pattern)
+                                   if path.is_file()]
+                      if not found:
+                          errors.append(f'{component}: missing licence {pattern}')
+                      for root, source in found:
+                          data = source.read_bytes()
+                          if marker and marker.casefold() not in data.decode('utf-8', errors='replace').casefold():
+                              errors.append(f'{component}: {pattern} lacks the notice for {marker}')
+                              continue
+                          if committed:
+                              actual = hashlib.sha256(data).hexdigest()
+                              if actual != digests[number].lower():
+                                  errors.append(f'{component}: SHA256 mismatch for {source.as_posix()}')
+                                  continue
+                              record = sources.get(pattern)
+                              if not record or not record['version_evidence']:
+                                  errors.append(f'{component}: missing version evidence for {pattern}')
+                                  continue
+                              if actual != record['sha256'].lower():
+                                  errors.append(f'{component}: SHA256 mismatch against SOURCES.tsv for {pattern}')
+                                  continue
+                              evidence[pattern] = record['version_evidence']
+                          relative = source.relative_to(root)
+                          if kind in {'dist-info', 'bundled-text'} and root.name == 'licenses':
+                              relative = Path('licenses') / relative
+                          target = Path('licenses') / component / relative
+                          (staging / target).parent.mkdir(parents=True, exist_ok=True)
+                          (staging / target).write_bytes(data)
+                          copied.add(target.as_posix())
+                  if kind == 'fetched' and component not in qt_hosts:
+                      try:
+                          dist = metadata.distribution(component)
+                      except metadata.PackageNotFoundError:
+                          pass
+                      else:
+                          if row['version'] != dist.version:
+                              errors.append(f"{component}: manifest version {row['version']} != dist.version {dist.version}")
+                  if component in {'OpenSSL', 'libffi'}:
+                      expected = row['version']
+                      for entry in entries:
+                          actual = native.get(entry, {}).get('file_version')
+                          if actual is not None and actual not in {expected, f'{expected}.0'}:
+                              errors.append(f'{component}: {entry} PE file version {actual} != {expected}')
+                  fields = dist.metadata if dist is not None else {}
+                  item = {
+                      'component': component,
+                      'version': (platform.python_version() if component == 'CPython' else
+                                  dist.version if component == 'labelImg' else row['version']),
+                      'licence_metadata': fields.get('License-Expression') or fields.get('License'),
+                      'files': sorted(copied),
+                      'upstream_licence_url': row['upstream_license_url'],
+                      'corresponding_source_url': row['corresponding_source_url'],
+                      'inventory': {entry: versions.get(entry) for entry in entries},
+                  }
+                  if committed:
+                      item['version_evidence'] = evidence
+                  if kind == 'public-domain':
+                      item['notice'] = 'public domain (upstream attribution record attached)'
+                  if component in qt_hosts:
+                      item['host_dlls'] = qt_hosts[component]
+                  index.append(item)
+              return index, errors
+
+          def main():
+              manifest = Path('requirements/release-windows-py312-licenses.tsv')
+              with manifest.open(encoding='utf-8', newline='') as handle:
+                  rows = list(csv.DictReader(
+                      (line for line in handle if not line.startswith('#')), delimiter='\t'
+                  ))
+              with Path('third_party_licenses/SOURCES.tsv').open(encoding='utf-8', newline='') as handle:
+                  sources = {row['path']: row for row in csv.DictReader(handle, delimiter='\t')}
+              entries, native = inventory(Path('dist/labelImg.exe'))
+              versions = static_components(entries)
+              qt_hosts, errors = qt_static_components(rows, native, sources)
+              versions.update(dict.fromkeys(qt_hosts, 'see Qt attribution enumeration'))
+              assignments = {}
+              for entry in sorted(entries | versions.keys()):
+                  owners = [row['component'] for row in rows if matches(entry, row)]
+                  if len(owners) != 1:
+                      detail = f'ambiguous ({", ".join(owners)})' if owners else 'unmapped'
+                      errors.append(f'{detail}: {entry}')
+                  else:
+                      assignments.setdefault(owners[0], []).append(entry)
+
+              print(f'CPython: {sys.version}')
+              for entry, version in sorted(versions.items()):
+                  print(f'{entry}: {version}')
+              # Report final PE bytes, including runner DLLs, even if the licence gate fails.
+              for path, details in sorted(native.items()):
+                  print(f"{path}: file version {details['file_version']}, SHA256 {details['sha256']}")
+
+              with tempfile.TemporaryDirectory() as directory:
+                  staging = Path(directory)
+                  components, licence_errors = collect_licences(
+                      rows, staging, assignments, versions, native, sources, qt_hosts
+                  )
+                  errors.extend(licence_errors)
+                  if errors:
+                      print('\n'.join(errors), file=sys.stderr)
+                      sys.exit(f'Licence gate failed with {len(errors)} unresolved item(s).')
+                  index_path = staging / 'index.json'
+                  index_path.write_text(json.dumps({
+                      'cpython': sys.version, 'components': components, 'native_files': native,
+                  }, indent=2) + '\n', encoding='utf-8')
+                  with ZipFile('dist/labelImg-third-party-notices.zip', 'w', ZIP_DEFLATED) as notices:
+                      notices.write('THIRD_PARTY_NOTICES.md')
+                      notices.write(index_path, index_path.name)
+                      for path in sorted((staging / 'licenses').rglob('*')):
+                          if path.is_file():
+                              notices.write(path, path.relative_to(staging).as_posix())
+              print('Licence gate passed with 0 unresolved item(s).')
+
+          if __name__ == '__main__':
+              main()
+          '@ | python -
+      - name: Verify the three release files and exe checksum
+        shell: pwsh
+        run: |
+          $files = @('dist/labelImg.exe', 'dist/labelImg.exe.sha256', 'dist/labelImg-third-party-notices.zip')
+          foreach ($file in $files) {
+            if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing release file: $file" }
+          }
+          $expected = (Get-Content -LiteralPath 'dist/labelImg.exe.sha256' -Raw).Trim()
+          $actual = (Get-FileHash -LiteralPath 'dist/labelImg.exe' -Algorithm SHA256).Hash
+          if ($expected -notmatch '^[a-f0-9]{64}$' -or $expected -ne $actual) {
+            throw 'The published SHA256 does not match labelImg.exe'
+          }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: labelImg-windows
+          path: |
+            dist/labelImg.exe
+            dist/labelImg.exe.sha256
+            dist/labelImg-third-party-notices.zip
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: labelImg-windows
+          path: dist
+      - name: Check downloaded exe for corruption
+        shell: bash
+        run: |
+          expected=$(<dist/labelImg.exe.sha256)
+          expected=${expected%$'\r'}
+          if [[ ! $expected =~ ^[[:xdigit:]]{64}$ ]]; then
+            echo 'Invalid SHA256 in labelImg.exe.sha256' >&2
+            exit 1
+          fi
+          printf '%s  %s\n' "${expected,,}" dist/labelImg.exe | sha256sum --check
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           files: |
             dist/labelImg.exe
             dist/labelImg.exe.sha256
+            dist/labelImg-third-party-notices.zip
+          fail_on_unmatched_files: true
           generate_release_notes: true

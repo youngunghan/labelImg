@@ -1,0 +1,5 @@
+# Test-only dependencies resolved on the same Windows Python 3.12.10 runner image.
+pytest==9.2.0
+iniconfig==2.3.1
+pluggy==1.7.0
+pygments==2.21.0
