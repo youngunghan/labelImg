@@ -38,9 +38,6 @@ that enumeration.
 | OpenBLAS via NumPy | See the index | BSD-3-Clause | [OpenBLAS](https://www.openblas.net/), [OpenBLAS source repository](https://github.com/OpenMathLib/OpenBLAS) |
 | GCC runtime via NumPy | See the index | See the attached licence files | [GCC releases](https://gcc.gnu.org/releases.html) |
 | ONNX Runtime | 1.32.0 | MIT. Its attached `ThirdPartyNotices.txt` covers bundled components, including C++ FlatBuffers. | [ONNX Runtime](https://onnxruntime.ai/), [ONNX Runtime v1.32.0 source](https://github.com/microsoft/onnxruntime/tree/v1.32.0) |
-| protobuf | 7.36.2 | See the attached licence files | [protobuf 7.36.2 release files](https://pypi.org/project/protobuf/7.36.2/#files) |
-| packaging | 26.4 | See the attached licence files | [packaging 26.4 release files](https://pypi.org/project/packaging/26.4/#files) |
-| setuptools | 84.2.1 | See the attached licence files | [setuptools 84.2.1 release files](https://pypi.org/project/setuptools/84.2.1/#files) |
 | Microsoft Visual C++ runtime (`msvcp140*.dll`, `vcruntime140*.dll` and related DLLs) | See the index | Notice-only. No licence text attached. | [Visual Studio 2022 redistribution terms](https://learn.microsoft.com/en-us/visualstudio/releases/2022/redistribution) |
 | Microsoft Universal CRT (`ucrtbase.dll`) and Windows API shims | See the index | Notice-only. No licence text attached. | [Microsoft Universal CRT deployment](https://learn.microsoft.com/en-us/cpp/windows/universal-crt-deployment) |
 | Microsoft Direct3D shader compiler (`d3dcompiler_47.dll`) | See the index | Notice-only. No licence text attached. | [Windows SDK redistribution terms](https://learn.microsoft.com/en-us/legal/windows-sdk/redist) |
