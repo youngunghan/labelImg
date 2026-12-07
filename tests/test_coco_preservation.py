@@ -1049,6 +1049,29 @@ def test_tier_one_reserves_bare_row_for_its_owner(tmp_path, open_session, monkey
     assert saved['annotations'] == data['annotations'] + [_fresh(11, 8, 2, _bbox(w, shape))]
 
 
+@pytest.mark.parametrize('name', ['a..b.png', 'img..png', 'x...jpg'])
+def test_tier_one_reserves_bare_row_with_dotdot_substring(tmp_path, open_session, monkeypatch, name):
+    root = tmp_path / 'R'
+    owner, image = _make_images(root, name, 'sub/' + name)
+    target = root / 'annotations.json'
+    data = _one_box_dataset(name)
+    data['images'][0]['id'] = 1
+    data['annotations'][0]['image_id'] = 1
+    _write(target, data)
+    w = open_session(root, root, format_=FORMAT_COCO).window
+    assert set(w.m_img_list) == {str(owner), str(image)}
+    owner.unlink()
+    _select(w, image, FORMAT_COCO)
+    assert not w.canvas.shapes
+
+    shape = _draw(w, 'new')
+    _no_prompt(w, monkeypatch)
+    assert w.save_file()
+    saved = _read(target)
+    assert saved['images'] == data['images'] + [dict(id=2, file_name='sub/' + name, width=16, height=16)]
+    assert saved['annotations'] == data['annotations'] + [_fresh(11, 2, 2, _bbox(w, shape))]
+
+
 def test_first_gui_saver_adopts_bare_row_with_two_scanned_images(tmp_path, open_session, monkeypatch):
     train, val = _make_images(tmp_path, 'train/a.png', 'val/a.png')
     target = tmp_path / 'annotations.json'
@@ -1579,6 +1602,43 @@ def test_windows_case_sensitive_junction_keeps_distinct_rows(tmp_path, open_sess
     saved = _read(target)
     assert saved['images'] == data['images'] + [dict(id=8, file_name='real/photo.png', width=16, height=16)]
     assert saved['annotations'][:1] == data['annotations'] and _pairs(saved) == [(10, 7), (11, 8)]
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='requires Windows per-directory case sensitivity')
+def test_windows_case_sensitive_tier_three_keeps_distinct_rows(tmp_path, open_session, monkeypatch):
+    root = tmp_path / 'R'
+    images = root / 'images'
+    images.mkdir(parents=True)
+    try:
+        enabled = subprocess.run(['fsutil.exe', 'file', 'setCaseSensitiveInfo', str(images), 'enable'],
+                                 capture_output=True, text=True)
+    except OSError as error:
+        pytest.skip(f'fsutil unavailable: {error}')
+    if enabled.returncode:
+        pytest.skip(f'per-directory case sensitivity unavailable: {(enabled.stdout + enabled.stderr).strip()}')
+    owner, image = _make_images(images, 'Photo.png', 'photo.png')
+    assert not owner.samefile(image)
+
+    output = root / 'annotations'
+    output.mkdir()
+    target = output / 'annotations.json'
+    data = _one_box_dataset('images/Photo.png')
+    data['images'][0]['id'] = 9
+    data['annotations'][0]['image_id'] = 9
+    _write(target, data)
+    original = json.dumps([data['images'], data['annotations']], separators=(',', ':')).encode('utf-8')
+    w = open_session(save_dir=output, format_=FORMAT_COCO).window
+    _select(w, image, FORMAT_COCO)
+    assert not w.canvas.shapes and w._coco_context is None
+
+    shape = _draw(w, 'new')
+    _no_prompt(w, monkeypatch)
+    assert w.save_file()
+    saved = _read(target)
+    preserved = json.dumps([saved['images'][:1], saved['annotations'][:1]], separators=(',', ':')).encode('utf-8')
+    assert preserved == original
+    assert saved['images'][1:] == [dict(id=10, file_name='../images/photo.png', width=16, height=16)]
+    assert saved['annotations'][1:] == [_fresh(11, 10, 2, _bbox(w, shape))]
 
 
 @pytest.mark.skipif(os.name != 'nt', reason='requires native Windows loopback administrative shares')

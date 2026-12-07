@@ -1,6 +1,7 @@
 import json
 import ntpath
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -622,6 +623,30 @@ def _simulated_windows(monkeypatch, files, *, drive_types=None):
     return probes
 
 
+def test_coco_tier_three_folded_name_requires_identity(tmp_path, monkeypatch):
+    opened, stored = tmp_path / 'opened', tmp_path / 'stored'
+    opened.touch()
+    stored.touch()
+    target = r'C:\R\annotations\annotations.json'
+    image = r'C:\R\images\photo.png'
+    owner = r'C:\R\images\Photo.png'
+    name = 'images/Photo.png'
+    _simulated_windows(monkeypatch, {image: opened})
+    stat = coco_io.os.stat
+
+    def case_sensitive_stat(path):
+        return stored.stat() if ntpath.normpath(path) == owner else stat(path)
+
+    monkeypatch.setattr(coco_io.os, 'stat', case_sensitive_stat)
+    binding = coco_io._ImageBinding(target, image, ())
+    assert binding.row_owner(name) == (owner, 3)
+    assert coco_io._match_key(owner) == binding.current_key
+    assert binding.identity(owner, image) is False
+
+    data = dict(images=[dict(id=9, file_name=name)])
+    assert binding._image_for_name(data, reader=True) == (None, None)
+
+
 @pytest.mark.parametrize('spelling', [r'\data\img1.png', '/data/img1.png'])
 def test_windows_rooted_coco_name_uses_dataset_drive(tmp_path, monkeypatch, spelling):
     first, second = tmp_path / 'first', tmp_path / 'second'
@@ -922,6 +947,34 @@ def test_coco_binding_filters_cover_adversarial_spellings(tmp_path, monkeypatch,
         assert all(binding.scanned_lexically(path.abspath(path.normpath(name))) for name in names)
         assert binding.scan_keys == {exact_lex(name) for name in (*names, image)}
         assert not coco_io._ImageBinding(target, image, ()).scanned_lexically(path.abspath('a/b.png'))
+
+
+@pytest.mark.parametrize('windows', [False, True], ids=['posix-spellings', 'windows-spellings'])
+def test_coco_presence_table_filter_matches_exact_components(tmp_path, monkeypatch, windows):
+    spellings = ['a..b.png', 'img..png', 'x...jpg', '..', '../x.png', 'x/../y.png',
+                 '...', 'x..', '..x', 'a/..b/c.png', 'a/b../c.png']
+    extended_names = ()
+    if windows:
+        _simulated_windows(monkeypatch, {})
+        extended_names = (r'\\?\C:\x.png', '//?/C:/x.png')
+        spellings.append(r'x\..\y.png')
+    elif os.name != 'posix':
+        pytest.skip('native POSIX spelling required')
+    path = coco_io.os.path
+    directory = r'C:\R' if windows else str(tmp_path)
+    binding = coco_io._ImageBinding(path.join(directory, 'annotations.json'), path.join(directory, 'x.png'), ())
+    decisions = []
+
+    def record_join(raw, tier, *, use_presence_table):
+        decisions.append(use_presence_table)
+        return raw
+
+    monkeypatch.setattr(binding, 'join_owner', record_join)
+    for spelling in (*spellings, *extended_names):
+        decisions.clear()
+        binding.row_owner(spelling)
+        expected = '..' in re.split(r'[/\\]', spelling) or spelling in extended_names
+        assert decisions == [expected], spelling
 
 
 @pytest.mark.parametrize('tier', [1, 3])
