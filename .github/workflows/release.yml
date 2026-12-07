@@ -291,7 +291,7 @@ jobs:
               kind = row['source_kind']
               paths = row['license_paths']
               if kind == 'fetched':
-                  return [Path('.')], paths, None
+                  return [Path('third_party_licenses')], paths, None
               if kind == 'base-prefix':
                   return [Path(sys.base_prefix)], paths, None
               if kind not in {'dist-info', 'package', 'bundled-text'}:
@@ -312,13 +312,29 @@ jobs:
                   raise ValueError(f'no .dist-info directory for {owner}')
               return [info, info / 'licenses'], paths, dist
 
-          def collect_licences(rows, staging, assignments, versions):
+          def collect_licences(rows, staging, assignments, versions, native, version_evidence):
               index = []
               errors = []
               for row in rows:
                   component = row['component']
                   kind = row['source_kind']
                   paths = row['license_paths']
+                  entries = assignments.get(component, [])
+                  if kind == 'notice-only':
+                      files = {entry: native[entry] for entry in entries if entry in native}
+                      if not files:
+                          errors.append(f'{component}: stale notice-only row (no inventoried file matched)')
+                          continue
+                      index.append({
+                          'component': component,
+                          'version': row['version'],
+                          'files': [],
+                          'upstream_licence_url': row['upstream_license_url'],
+                          'inventory': files,
+                          'notice': ('Microsoft redistributable; no licence text attached '
+                                     "(redistributed under the publisher's redistribution terms; see URL)"),
+                      })
+                      continue
                   if kind == 'fetched' and ('TODO' in paths.split(';') or 'TODO' in row['sha256'].split(';')):
                       errors.append(f'{component}: missing licence (TODO path or SHA256)')
                       continue
@@ -329,6 +345,9 @@ jobs:
                       continue
                   copied = set()
                   patterns = paths.split(';')
+                  if '' in patterns:
+                      errors.append(f'{component}: missing licence path')
+                      continue
                   if kind == 'dist-info':
                       declared = dist.metadata.get_all('License-File', [])
                       patterns = list(dict.fromkeys(patterns + declared))
@@ -340,11 +359,11 @@ jobs:
                       marker = ''
                       if kind == 'fetched':
                           path = Path(pattern)
-                          expected = Path('third_party_licenses') / f"{component}-{row['version']}"
-                          if not path.is_relative_to(expected) or '..' in path.parts:
-                              errors.append(f'{component}: expected fetched licence under {expected}')
+                          root, = roots
+                          if not path.is_relative_to(root) or '..' in path.parts:
+                              errors.append(f'{component}: expected fetched licence under {root}')
                               continue
-                          found = [(path.parent, path)] if path.is_file() else []
+                          found = [(root, path)] if path.is_file() else []
                       else:
                           if kind == 'bundled-text':
                               pattern, _, marker = pattern.partition('#')
@@ -376,8 +395,7 @@ jobs:
                       except metadata.PackageNotFoundError:
                           pass
                   fields = dist.metadata if dist is not None else {}
-                  entries = assignments.get(component, [])
-                  index.append({
+                  item = {
                       'component': component,
                       'version': (platform.python_version() if component == 'CPython' else
                                   dist.version if component == 'labelImg' else row['version']),
@@ -386,7 +404,15 @@ jobs:
                       'upstream_licence_url': row['upstream_license_url'],
                       'corresponding_source_url': row['corresponding_source_url'],
                       'inventory': {entry: versions.get(entry) for entry in entries},
-                  })
+                  }
+                  if kind == 'fetched':
+                      item['version_evidence'] = {
+                          path: version_evidence[path] for path in patterns if version_evidence.get(path)
+                      }
+                      for path in patterns:
+                          if path not in item['version_evidence']:
+                              errors.append(f'{component}: missing version evidence for {path}')
+                  index.append(item)
               return index, errors
 
           def main():
@@ -395,6 +421,10 @@ jobs:
                   rows = list(csv.DictReader(
                       (line for line in handle if not line.startswith('#')), delimiter='\t'
                   ))
+              with Path('third_party_licenses/SOURCES.tsv').open(encoding='utf-8', newline='') as handle:
+                  version_evidence = {
+                      row['path']: row['version_evidence'] for row in csv.DictReader(handle, delimiter='\t')
+                  }
               entries, native = inventory(Path('dist/labelImg.exe'))
               versions = static_components(entries)
               assignments = {}
@@ -410,13 +440,15 @@ jobs:
               print(f'CPython: {sys.version}')
               for entry, version in sorted(versions.items()):
                   print(f'{entry}: {version}')
-              # Report final PE bytes, including runner DLLs, even when round 1 fails.
+              # Report final PE bytes, including runner DLLs, even if the licence gate fails.
               for path, details in sorted(native.items()):
                   print(f"{path}: file version {details['file_version']}, SHA256 {details['sha256']}")
 
               with tempfile.TemporaryDirectory() as directory:
                   staging = Path(directory)
-                  components, licence_errors = collect_licences(rows, staging, assignments, versions)
+                  components, licence_errors = collect_licences(
+                      rows, staging, assignments, versions, native, version_evidence
+                  )
                   errors.extend(licence_errors)
                   if errors:
                       print('\n'.join(errors), file=sys.stderr)
@@ -431,6 +463,7 @@ jobs:
                       for path in sorted((staging / 'licenses').rglob('*')):
                           if path.is_file():
                               notices.write(path, path.relative_to(staging).as_posix())
+              print('Licence gate passed with 0 unresolved item(s).')
 
           if __name__ == '__main__':
               main()
