@@ -69,7 +69,7 @@ graph TD
     BE -.-> SAM["MobileSamBackend.segment()/embed() — Phase 6"]
 
     LF["LabelFile (libs/labelFile.py:30)"] --> RW["PascalVoc / YOLO / CreateML<br/>Reader·Writer (기존)"]
-    LF --> COCO["COCOReader / COCOWriter<br/>libs/coco_io.py:746,546"]
+    LF --> COCO["COCOReader / COCOWriter<br/>libs/coco_io.py:803,599"]
 ```
 
 (점선 = 아직 없는 백엔드.)
@@ -85,7 +85,7 @@ graph TD
 
 | 모듈 | 책임 (한 줄) | 현황 |
 |---|---|---|
-| `libs/coco_io.py` | `COCOWriter`(`:546`)/`COCOReader`(`:746`). 이미지 항목은 데이터셋 상대경로로 식별한다(`dataset_relative_name` `libs/coco_io.py:52-87`). 저장은 변경하지 않은 행의 ID·필드와 crowd/숨김 행을 보존하고, 편집한 ordinary box만 패치하거나 새로 쓴다(`_merge` `:644`, `save` `:705`) | **완료** (1a) |
+| `libs/coco_io.py` | `COCOWriter`(`:599`)/`COCOReader`(`:803`). 이미지 항목은 데이터셋 상대경로로 식별한다(`dataset_relative_name` `libs/coco_io.py:62-97`). 저장은 변경하지 않은 행의 ID·필드와 crowd/숨김 행을 보존하고, 편집한 ordinary box만 패치하거나 새로 쓴다(`_merge` `:701`, `save` `:762`) | **완료** (1a) |
 | `libs/inference/types.py` | `Detection`(`:55`)·`Mask`(`:76`)·`SegPrompt`(`:90`)·`Prediction`(`:103`) 데이터클래스 — AI 심의 어휘. 능동학습 채점 함수 `least_confidence`(`:118`)도 여기 있다(순수 함수, `AssistController`의 Phase 4 배치 채점에서 호출) | **완료** (1b) |
 | `libs/inference/backend.py` | `ModelBackend` ABC(`:36`) — `predict`(추상, `:57`)/`segment`(`:66`)/`embed`(`:79`) + capability 플래그. 선택 의존성 부재는 `MissingDependency`(`:26`)로 신호 | **완료** (1b) |
 | `libs/inference/stub.py` | `StubBackend`(`:61`) — 결정론적·의존성 0. **테스트를 구동하는 주체**이며, Phase 1 시점의 유일한 백엔드 | **완료** (1b) |
@@ -169,7 +169,7 @@ class ModelBackend(ABC):
 
 > **`Detection.box`·`Mask.polygon`은 항상 원본 이미지 픽셀 좌표다** — 기존 Reader들이 내놓는 것과 **완전히 동일한 좌표계**다.
 
-기존 Reader는 `(label, points, None, None, difficult)` 5-튜플을 원본 픽셀로 돌려주고(예: `CreateMLReader.add_shape` `libs/create_ml_io.py:149-157`, `COCOReader.parse_json` `libs/coco_io.py:788`), `MainWindow.load_labels`(`labelImg.py:1420`)가 그걸 `Shape`로 복원한다. 예측 결과가 **같은 좌표계**를 쓰면 UI는 예측을 **Reader 출력과 구별할 필요가 없다.** 실제로 `detection_to_shape`(`libs/assist/suggestion.py:42-58`)에는 스케일 연산이 **한 줄도 없다** — 네 모서리를 그대로 `QPointF`로 올린다.
+기존 Reader는 `(label, points, None, None, difficult)` 5-튜플을 원본 픽셀로 돌려주고(예: `CreateMLReader.add_shape` `libs/create_ml_io.py:149-157`, `COCOReader.parse_json` `libs/coco_io.py:845`), `MainWindow.load_labels`(`labelImg.py:1420`)가 그걸 `Shape`로 복원한다. 예측 결과가 **같은 좌표계**를 쓰면 UI는 예측을 **Reader 출력과 구별할 필요가 없다.** 실제로 `detection_to_shape`(`libs/assist/suggestion.py:42-58`)에는 스케일 연산이 **한 줄도 없다** — 네 모서리를 그대로 `QPointF`로 올린다.
 
 letterbox(패딩·스케일) 역변환은 **백엔드 안에서** 끝난다 — `libs/inference/yolo_onnx.py`(Phase 2)가 모델 입력 텐서 좌표를 원본 픽셀로 되돌린 뒤에야 `Detection`을 만든다. **UI는 letterbox를 모른다.** 이 역변환을 UI로 새어 나가게 두면, 백엔드가 바뀔 때마다 UI가 같이 바뀐다. `StubBackend`(`libs/inference/stub.py:61-139`)가 이 계약을 **테스트에서 강제**한다: 박스가 이미지 크기의 순수 함수라서, 중간 계층이 몰래 스케일을 먹이면 숫자가 즉시 틀어진다.
 
@@ -341,8 +341,8 @@ VOC/YOLO/CreateML은 **이미지별 사이드카 경로를 유도해서 현재 �
 
 따라서 **COCO는 데이터셋 수준의 Import/Export 레인**으로 뒀다:
 
-- **명시적 데이터셋 대상**을 갖는다 — `coco_dataset_target()`(`labelImg.py:1093-1110`), 기본값은 저장 폴더의 `annotations.json`(`COCO_DEFAULT_DATASET_NAME` `libs/coco_io.py:31`). Import/Export COCO... 액션(`labelImg.py:607-610`)이 이를 덮어쓴다.
-- 저장 분기는 현재 이미지 항목을 **그 고정된 파일에 병합**한다 — `annotation_save_target`이 데이터셋 경로를 결정하고(`labelImg.py:1495-1505`), `save_labels`가 COCO 분기에서 그 타깃을 사용하며(`labelImg.py:1727-1780`), `COCOWriter.save`(`libs/coco_io.py:705`)가 기존 행을 보존하면서 변경된 항목을 패치한다.
+- **명시적 데이터셋 대상**을 갖는다 — `coco_dataset_target()`(`labelImg.py:1093-1110`), 기본값은 저장 폴더의 `annotations.json`(`COCO_DEFAULT_DATASET_NAME` `libs/coco_io.py:41`). Import/Export COCO... 액션(`labelImg.py:607-610`)이 이를 덮어쓴다.
+- 저장 분기는 현재 이미지 항목을 **그 고정된 파일에 병합**한다 — `annotation_save_target`이 데이터셋 경로를 결정하고(`labelImg.py:1495-1505`), `save_labels`가 COCO 분기에서 그 타깃을 사용하며(`labelImg.py:1727-1780`), `COCOWriter.save`(`libs/coco_io.py:762`)가 기존 행을 보존하면서 변경된 항목을 패치한다.
 - **"COCO는 이미지별 자동저장에 연결하지 않는다"는 설계 항목은 폐기됐다.** 대신 자동저장도 **같은 데이터셋 파일로 병합**된다(`save_file`의 COCO 선분기 `labelImg.py:2609-2625`). 이유: 자동저장만 예외로 두면 사용자는 "저장했는데 없다"를 겪는다. `<stem>.json` 사이드카는 여전히 **한 개도 만들어지지 않는다** — 원래 금지의 실제 목적은 그것이었다.
 - 부작용 하나는 공개해 둔다: COCO 스키마에 `verified`·`difficult` 슬롯이 없어 두 플래그는 **저장되지 않는다.** `verify_image`가 그 사실을 상태바로 알린다(`labelImg.py:2481-2506`).
 
@@ -354,7 +354,7 @@ VOC/YOLO/CreateML은 **이미지별 사이드카 경로를 유도해서 현재 �
 
 사이드카와 Open Annotation에서 `.json`을 열면 내용을 확인해 COCO와 CreateML 리더 중 하나를 선택한다.
 
-- 최상위가 `images`/`annotations`/`categories`를 가진 **dict → COCO** (`is_coco_dict` `libs/coco_io.py:104`)
+- 최상위가 `images`/`annotations`/`categories`를 가진 **dict → COCO** (`is_coco_dict` `libs/coco_io.py:114`)
 - 최상위가 **list → CreateML**
 
 각 리더가 파일 구조를 검증하며, 잘못된 입력은 파일 경로와 함께 로드 오류로 표시된다.
@@ -419,7 +419,7 @@ Phase 1 산출물도 병합 전에 같은 방식으로 교차엔진 리뷰를 �
 | 결함 | 왜 위험했나 | 지금 |
 |---|---|---|
 | **제안 추적이 프로세스를 죽인다** | 컨트롤러가 `_shapes` dict를 "화면에 뭐가 있나"의 진실로 믿었다. 사용자가 제안을 평범한 Delete로 지우면 죽은 참조가 남고, 다음 임계값 변경이 그것을 두 번째로 지우려다 `ValueError` — **슬라이더를 끄는 도중에** 터진다 | `provisional_shapes()`가 **캔버스를 직접 읽는다**(`libs/assist/controller.py:875-895`), `remove_label`은 모든 삭제를 컨트롤러에 되돌려 보고한다(`labelImg.py:1411-1416`) |
-| **COCO basename 충돌이 박스를 조용히 오염시킨다** | 데이터셋 항목을 파일명(basename)으로만 키잉했다. labelImg는 폴더를 **재귀 스캔**하므로 `train/0001.jpg`와 `val/0001.jpg`가 서로의 항목을 덮어쓰고 주석을 합집합으로 읽었다 — 예외 없이 **박스가 섞인다** | 키가 **데이터셋 상대경로**다(`dataset_relative_name` `libs/coco_io.py:52-87`). 남의 도구가 쓴 bare basename 항목은 **후보가 하나일 때만** 채택·마이그레이션한다(`_image_for_name` `libs/coco_io.py:418-458`) |
+| **COCO basename 충돌이 박스를 조용히 오염시킨다** | 데이터셋 항목을 파일명(basename)으로만 키잉했다. labelImg는 폴더를 **재귀 스캔**하므로 `train/0001.jpg`와 `val/0001.jpg`가 서로의 항목을 덮어쓰고 주석을 합집합으로 읽었다 — 예외 없이 **박스가 섞인다** | 키가 **데이터셋 상대경로**다(`dataset_relative_name` `libs/coco_io.py:62-97`). 남의 도구가 쓴 bare basename 항목은 **후보가 하나일 때만** 채택·마이그레이션한다(`_image_for_name` `libs/coco_io.py:459-507`) |
 | **Import COCO가 라벨 리스트를 어긋나게 한다** | `load_labels`가 캔버스는 통째로 갈아치우면서 라벨 리스트에는 **덧붙였다.** `load_file`은 먼저 리셋하지만 Import COCO·이전 박스 복사는 아니라서, 캔버스에 없는 도형의 리스트 항목이 남고 그걸 선택/삭제하면 `ValueError`·저장 누락 | `load_labels`가 매핑 3개를 **먼저 비운다**(`labelImg.py:1420-1441`) |
 | **Python 지원 하한 회귀** | 코어가 dataclass(3.7+)를 쓰는데 패키지 메타데이터는 더 낮은 파이썬을 계속 허용했다 — 설치는 되고 **import에서 죽는** 조합 | Phase 1에서 `REQUIRES_PYTHON`을 `>=3.7`로 올리고 classifier를 함께 정리했다. 현재 하한은 `>=3.8`이다(`setup.py:16-19`). |
 

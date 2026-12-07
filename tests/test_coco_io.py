@@ -634,18 +634,44 @@ def test_windows_foreign_and_drive_relative_rows_are_unprobed(tmp_path, monkeypa
     assert {path for kind, path in probes if kind != 'drive'} == {image}
 
 
-def test_drive_relative_coco_name_is_unknown_on_native_host(tmp_path):
-    target = tmp_path / 'annotations.json'
+@pytest.mark.skipif(os.name != 'posix', reason='A1-5 item 2 uses POSIX path spelling')
+def test_posix_drive_and_extended_names_are_probed_under_dataset_anchors(tmp_path, monkeypatch):
+    # A1-5 item 2 replaces the round-2 drive-relative refusal on POSIX.
+    target = tmp_path / 'labels' / 'annotations.json'
+    target.parent.mkdir()
     image = tmp_path / 'img1.png'
     image.touch()
-    name = 'X:img1.png'
-    target.write_text(json.dumps({'images': [dict(id=7, file_name=name)]}), encoding='utf-8')
-    before = target.read_bytes()
-    reader = COCOReader(target, image)
-    assert not reader.found_image and repr(name) in reader.binding_error
-    with pytest.raises(COCOBindingError, match='cannot be verified'):
-        COCOWriter('', image.name, (16, 16), local_img_path=image).save(target_file=target)
-    assert target.read_bytes() == before
+    monkeypatch.chdir(tmp_path)
+    probe = coco_io._ImageBinding.regular_stat
+    probes = []
+
+    def observe(binding, path, **kwargs):
+        probes.append(path)
+        return probe(binding, path, **kwargs)
+
+    monkeypatch.setattr(coco_io._ImageBinding, 'regular_stat', observe)
+    for name in ('C:/data/img1.png', '//?/C:/missing/../data/img1.png', 'X:img1.png'):
+        data = dict(images=[dict(id=7, file_name=name)], annotations=[], categories=[])
+        probes.clear()
+        reader = COCOReader(target, image, dataset=data)
+        relative = name.lstrip('/')
+        anchors = (target.parent, tmp_path)
+        if name.startswith('X:'):
+            assert not reader.found_image and not reader.binding_error
+            assert set(probes) == {str(image)}
+        else:
+            assert reader.found_image and reader.owned_entry is None and reader.entry.id == 7
+            expected = {str(anchor / relative) for anchor in anchors} | {str(image)}
+            if '..' in name:
+                expected.update(os.path.normpath(anchor / relative) for anchor in anchors)
+            assert set(probes) == expected
+
+    literal = target.parent / 'C:/data/img1.png'
+    literal.parent.mkdir(parents=True)
+    literal.touch()
+    data['images'][0]['file_name'] = 'C:/data/img1.png'
+    assert COCOReader(target, literal, dataset=data).owned_entry.id == 7
+    assert COCOWriter('', literal.name, (16, 16), local_img_path=literal).sync_image(data, target) == 7
 
 
 @pytest.mark.parametrize('target,image,name', [
@@ -700,6 +726,161 @@ def test_coco_tier_three_scan_does_not_prove_owner(tmp_path):
     assert reader.found_image and reader.owned_entry is None
 
 
+@pytest.mark.parametrize('case', ['stat-fails', 'same-stat', 'zero-ino', 'zero-dev', 'wrong-realpath', 'realpath-fails'])
+def test_coco_identity_precedence_and_unresolved_save(tmp_path, monkeypatch, case):
+    image, other = (tmp_path / name / 'x.png' for name in ('opened', 'stored'))
+    for path in (image, other):
+        path.parent.mkdir()
+        path.touch()
+    target = tmp_path / 'annotations.json'
+    target.write_text(json.dumps(dict(images=[dict(id=7, file_name='stored/x.png')])), encoding='utf-8')
+    before = target.read_bytes()
+    stat, realpath = os.stat, os.path.realpath
+    if case == 'wrong-realpath':
+        monkeypatch.setattr(coco_io, '_STRICT_REALPATH', False)
+
+    def file_stat(path, *args, **kwargs):
+        if path == str(other):
+            if case == 'stat-fails':
+                raise FileNotFoundError(path)
+            if case.startswith('zero-'):
+                info = stat(other)
+                return SimpleNamespace(st_mode=info.st_mode, st_ino=0 if case == 'zero-ino' else info.st_ino,
+                                       st_dev=0 if case == 'zero-dev' else info.st_dev)
+        return stat(path, *args, **kwargs)
+
+    def resolve(path, **kwargs):
+        if case == 'wrong-realpath' and path in (str(other), str(image)):
+            assert not kwargs
+            return str(image)
+        if case == 'realpath-fails' and path in (str(other), str(image)):
+            raise OSError('injected realpath failure')
+        return realpath(path, **kwargs)
+
+    monkeypatch.setattr(coco_io.os, 'stat', file_stat)
+    monkeypatch.setattr(coco_io.os.path, 'realpath', resolve)
+    if case == 'same-stat':
+        monkeypatch.setattr(coco_io.os.path, 'samestat', lambda *_: True)
+    binding = coco_io._ImageBinding(target, image, ())
+    distinct = case in ('wrong-realpath', 'realpath-fails')
+    assert binding.identity(str(other), str(image)) is (False if distinct else None)
+    writer = COCOWriter('', 'x.png', (16, 16), local_img_path=image)
+    reader = COCOReader(target, image)
+    assert reader.owned_entry is None
+    if case in ('same-stat', 'zero-dev', 'zero-ino'):
+        assert "alias could not be verified" in reader.binding_error and 'id 7' in reader.binding_error
+        with pytest.raises(COCOBindingError, match='alias could not be verified'):
+            writer.save(target_file=target)
+        assert target.read_bytes() == before
+    else:
+        assert not reader.binding_error
+        assert writer.save(target_file=target).entry.id == 8
+        assert [row['id'] for row in json.loads(target.read_bytes())['images']] == [7, 8]
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows CI checks case-preserving Windows cpaths')
+@pytest.mark.parametrize('case', ['same-stat', 'zero-id', 'different-stat'])
+def test_windows_cpath_leaf_case_does_not_bind(tmp_path, monkeypatch, case):
+    opened, stored = tmp_path / 'opened', tmp_path / 'stored'
+    opened.touch()
+    stored.touch()
+    image = r'C:\ci\photo.png'
+    alias = r'C:\alias\Photo.png'
+    target = r'C:\labels\annotations.json'
+    _simulated_windows(monkeypatch, {image: opened, alias: stored if case == 'different-stat' else opened})
+    stat = coco_io.os.stat
+
+    def file_stat(path):
+        info = stat(path)
+        if case == 'zero-id' and path == alias:
+            return SimpleNamespace(st_mode=info.st_mode, st_ino=0, st_dev=info.st_dev)
+        return info
+
+    realpath = coco_io.os.path.realpath
+    monkeypatch.setattr(coco_io.os, 'stat', file_stat)
+    monkeypatch.setattr(coco_io.os.path, 'realpath',
+                        lambda path, **kw: r'C:\ci\Photo.png' if path == alias else realpath(path, **kw))
+    data = dict(images=[dict(id=7, file_name=alias)], annotations=[], categories=[])
+    binding = coco_io._ImageBinding(target, image, ())
+    assert binding.identity(alias, image) is (False if case == 'different-stat' else None)
+    reader = COCOReader(target, image, dataset=data)
+    assert reader.owned_entry is None and not reader.shapes
+    if case == 'different-stat':
+        assert not reader.binding_error
+    else:
+        assert 'alias could not be verified' in reader.binding_error
+        with pytest.raises(COCOBindingError, match='alias could not be verified'):
+            COCOWriter('', 'photo.png', (16, 16), local_img_path=image).sync_image(data, target)
+
+
+@pytest.mark.parametrize('left,right,same', [
+    (r'c:\ci\Photo.png', r'C:\ci\Photo.png', True),
+    (r'\\Nas\SHARE\ci\Photo.png', r'\\NAS\share\ci\Photo.png', True),
+    (r'\\NÄS\SHARE\ci\Photo.png', r'\\näs\share\ci\Photo.png', None),
+], ids=['drive', 'unc', 'unc-unicode'])
+def test_windows_cpath_folds_only_ascii_in_prefix(tmp_path, monkeypatch, left, right, same):
+    local = tmp_path / 'image'
+    local.touch()
+    target, alias, image = r'C:\labels\a.json', r'C:\alias\Photo.png', r'C:\ci\Photo.png'
+    _simulated_windows(monkeypatch, {image: local, alias: local})
+    monkeypatch.setattr(coco_io.os.path, 'realpath', lambda path, **kw: left if path == alias else right)
+    assert coco_io._ImageBinding(target, image, ()).identity(alias, image) is same
+
+
+@pytest.mark.parametrize('windows', [False, True], ids=['posix-spellings', 'windows-spellings'])
+@pytest.mark.parametrize('filter_kind', ['row', 'scan-basename', 'scan-keys'])
+def test_coco_binding_filters_cover_adversarial_spellings(tmp_path, monkeypatch, windows, filter_kind):
+    # Each filter has a separate exact oracle over the full corpus.
+    names = ['x.png', 'X.png', 'x.png/', 'x.png\\', 'x.png/.', 'x.png/sub/..', 'x.png/sub/../..', '..',
+             'a/../x.png', r'a\b.png', 'a/b.png', 'a:b.png', r'C:x.png', 'C:/x.png', r'C:\x.png',
+             r'\\?\C:\x.png', '//?/C:/x.png', 'bad\0/../x.png', 'bad\0/x.png', 'bad\0.png']
+    if windows:
+        _simulated_windows(monkeypatch, {})
+    elif os.name != 'posix':
+        pytest.skip('native POSIX spelling required')
+    path = coco_io.os.path
+    target = path.join(r'C:\data' if windows else str(tmp_path), 'annotations.json')
+    image = path.join(path.dirname(target), 'x.png')
+
+    def exact_key(value):
+        return path.normcase(value.replace('\\', '/') if windows else value)
+
+    def exact_lex(value):
+        return exact_key(path.abspath(path.normpath(value)))
+
+    portable = [name.replace('\\', '/') for name in names]
+    if windows:
+        portable = [ntpath.splitdrive(name)[1] for name in portable]
+    rows = [dict(id=index + 1, file_name=name) for index, name in enumerate(names)]
+    if filter_kind == 'row':
+        exact = [{exact_key(path.basename(path.normpath(value))) for value in (name, normalized)}
+                 for name, normalized in zip(names, portable)]
+        assert [coco_io._basename_keys(name) for name in names] == exact
+        for key in set().union(*exact):
+            binding = coco_io._ImageBinding(target, image, names)
+            binding.basename_keys = {key}
+            attempted = []
+            monkeypatch.setattr(binding, 'row_owner',
+                                lambda name: (attempted.append(name) or coco_io._INVALID, None))
+            binding._image_for_name(dict(images=rows))
+            assert attempted == [name for name, keys in zip(names, exact) if key in keys]
+    elif filter_kind == 'scan-basename':
+        exact = [exact_key(path.basename(path.abspath(path.normpath(name)))) for name in names]
+        for key in set(exact):
+            binding = coco_io._ImageBinding(target, image, names)
+            binding.basename_keys = {key}
+            monkeypatch.setattr(binding, 'canon', lambda spelling, **kw: image)
+            monkeypatch.setattr(binding, 'identity', lambda *_: True)
+            expected = tuple(name for name in (*names, image)
+                             if exact_key(path.basename(path.abspath(path.normpath(name)))) == key)
+            assert binding.scan_aliases(image) == expected
+    else:
+        binding = coco_io._ImageBinding(target, image, names)
+        assert all(binding.scanned_lexically(path.abspath(path.normpath(name))) for name in names)
+        assert binding.scan_keys == {exact_lex(name) for name in (*names, image)}
+        assert not coco_io._ImageBinding(target, image, ()).scanned_lexically(path.abspath('a/b.png'))
+
+
 @pytest.mark.parametrize('tier', [1, 3])
 @pytest.mark.parametrize('raw_state,lex_state,expected', [
     ('absent', 'absent', 'absent'),
@@ -744,9 +925,14 @@ def test_coco_dotdot_presence_table(tmp_path, monkeypatch, tier, raw_state, lex_
         'raw': raw,
         'lex': lex,
         'lex-at-one': lex if tier == 1 else coco_io._ABSENT,
-        'unknown': coco_io._UNKNOWN,
     }
-    assert binding.join_owner(raw, tier, use_presence_table=True) == expected_owner[expected]
+    result = binding.join_owner(raw, tier, use_presence_table=True)
+    if expected == 'unknown':
+        reason = ('`..` resolves to two different files' if lex_state == 'different'
+                  else 'inaccessible: PermissionError')
+        assert result == coco_io._UnknownPath(reason, (raw, lex))
+    else:
+        assert result == expected_owner[expected]
     assert probes == [raw, lex]
 
 
@@ -791,6 +977,8 @@ def test_coco_writer_bare_fallback(tmp_path, monkeypatch, mode):
             writer.save(target_file=target)
         assert repr(name) in str(error.value) and target.read_bytes() == before
         assert ('cannot be verified' in str(error.value)) == (mode == 'unknown')
+        if mode == 'unknown':
+            assert 'inaccessible: PermissionError' in str(error.value)
     else:
         assert writer.save(target_file=target).entry.id == 1
         assert COCOReader(target, current).owned_entry.id == 1

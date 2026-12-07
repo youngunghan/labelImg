@@ -7,7 +7,7 @@
 COCO는 이 포크가 지원하는 4번째 포맷이며, 나머지 셋(PascalVOC/YOLO/CreateML)과 근본적으로 다르다.
 **COCO는 이미지별 사이드카가 아니라 데이터셋 전체를 담는 파일 하나**다 — `images[]`/`annotations[]`/`categories[]`가
 여러 이미지를 한 json에 함께 담는다. 그래서 이 앱도 COCO만은 "이미지 stem에서 유도한 파일"이 아니라
-**고정된 데이터셋 json 하나**로 취급한다(`libs/coco_io.py:23-29`, `labelImg.py:449-452, 1093-1110`).
+**고정된 데이터셋 json 하나**로 취급한다(`libs/coco_io.py:33-39`, `labelImg.py:449-452, 1093-1110`).
 
 ## 절차
 
@@ -20,7 +20,7 @@ COCO는 이 포크가 지원하는 4번째 포맷이며, 나머지 셋(PascalVOC
 ## 데이터셋 json은 어디에 쓰이나
 
 - **기본 대상**: `<저장 폴더>/annotations.json` — `Change Save Dir`로 지정한 저장 폴더(없으면 이미지가 있는
-  폴더) 밑의 `annotations.json`(`COCO_DEFAULT_DATASET_NAME`, `libs/coco_io.py:31`)이다
+  폴더) 밑의 `annotations.json`(`COCO_DEFAULT_DATASET_NAME`, `libs/coco_io.py:41`)이다
   (`coco_dataset_target`, `labelImg.py:1093-1110`).
 - **File → Import COCO...** / **File → Export COCO...**(`labelImg.py:607-610`, 단축키 없음)로 다른 json을
   명시적으로 고를 수 있다. 한 번 고르면 그 파일이 이후 저장·자동저장의 대상으로 세션 내내 고정된다
@@ -63,7 +63,7 @@ COCO는 이 포크가 지원하는 4번째 포맷이며, 나머지 셋(PascalVOC
 
 - 새 박스와 위치·크기를 편집한 박스는 좌상단 기준 `[x, y, width, height]`의 `bbox`, `width * height`의 `area`, `iscrowd: 0`으로 저장된다.
 - `file_name`은 파일 basename이 아니라 **데이터셋 json이 있는 폴더 기준 상대경로**다
-  (`dataset_relative_name`, `libs/coco_io.py:52-83`). `Open Dir`는 하위 폴더까지 재귀로 스캔하므로
+  (`dataset_relative_name`, `libs/coco_io.py:62-93`). `Open Dir`는 하위 폴더까지 재귀로 스캔하므로
   (`os.walk`), `train/0001.jpg`와 `val/0001.jpg`처럼 같은 basename을 가진 두 이미지가 서로 다른 항목으로
   구분되게 하기 위한 설계다. 이미지 경로와 데이터셋 json이 같은 드라이브의 절대경로가 아니면(둘 중 하나가
   상대경로거나 Windows에서 드라이브가 다르면) basename으로 대체된다.
@@ -74,7 +74,7 @@ COCO는 이 포크가 지원하는 4번째 포맷이며, 나머지 셋(PascalVOC
 사이드카나 Open Annotation에서 `.json`을 열면 파일 내용을 확인해 COCO와 CreateML 리더 중 하나를 선택한다. Import COCO는 선택한 파일을 COCO로 검증하고, 성공한 뒤 포맷과 저장 대상을 갱신한다.
 
 - 최상위가 `images`/`annotations`/`categories` 중 하나라도 가진 **dict**면 → COCO (`is_coco_dict`,
-  `libs/coco_io.py:104-113`)
+  `libs/coco_io.py:114-123`)
 - 최상위가 **list**면 → CreateML
 
 이미지를 열 때는 기본 위치, 소유권이 확인된 플랫 위치 순으로 사이드카를 확인한다. 각 위치에서는 가장 최신의 읽을 수 있는 사이드카를 연다. 시각이 같으면 VOC → YOLO → CreateML JSON 순서로 고른다. 읽을 수 없는 후보가 있거나 수정 시각을 확인할 수 없어 선택이 모호하면 해당 위치의 사이드카를 열지 않고 사용자의 선택을 기다린다. COCO로 판별된 JSON은 수정 시각 비교에서 제외한다.

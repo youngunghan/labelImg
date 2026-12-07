@@ -6,7 +6,6 @@ import ntpath
 import os
 import stat
 import sys
-from collections import defaultdict
 from copy import copy
 from dataclasses import dataclass
 from typing import Callable, Optional
@@ -17,7 +16,18 @@ from libs.constants import DEFAULT_ENCODING
 _WINDOWS = os.name == 'nt'
 _STRICT_REALPATH = sys.version_info >= (3, 10)
 _DRIVE_UNKNOWN, _DRIVE_NO_ROOT_DIR, _DRIVE_REMOTE = 0, 1, 4
-_ABSENT, _UNKNOWN = object(), object()
+_ABSENT, _INVALID = object(), object()
+
+
+@dataclass(frozen=True)
+class _UnknownPath:
+    reason: str
+    dotdot_paths: tuple = ()
+
+
+_NETWORK = _UnknownPath('network path not probed')
+_DRIVE_RELATIVE = _UnknownPath('drive-relative path not probed')
+_ASCII_LOWER = str.maketrans('ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')
 
 JSON_EXT = '.json'
 ENCODE_METHOD = DEFAULT_ENCODING
@@ -212,7 +222,9 @@ def _absolute_path(path):
 
 
 def _row_names(rows):
-    return ', '.join('%r (id %r)' % (row.get('file_name'), row.get('id')) for row in rows)
+    return ', '.join('%r (%s)' % (row.get('file_name'),
+                                  'id %r' % row['id'] if _usable_id(row.get('id')) else 'unusable id')
+                     for row in rows)
 
 
 def _extended(path):
@@ -220,7 +232,7 @@ def _extended(path):
 
 
 def _strip_extended(path):
-    if _extended(path):
+    if _WINDOWS and _extended(path):
         tail = path[4:]
         if tail[:4].lower() in ('unc\\', 'unc/'):
             return path[:2] + tail[4:]
@@ -229,10 +241,19 @@ def _strip_extended(path):
 
 
 def _unc_share(path):
-    path = _strip_extended(path).replace('/', '\\')
-    if path.startswith('\\\\'):
-        return ntpath.splitdrive(path)[0].casefold()
+    if path.startswith(('\\\\', '//', '\\/', '/\\')) and (_WINDOWS or not _extended(path)):
+        path = _strip_extended(path).replace('/', '\\')
+        if path.startswith('\\\\'):
+            return ntpath.splitdrive(path)[0].casefold()
     return None
+
+
+def _cpath_key(path):
+    if _WINDOWS:
+        root, tail = ntpath.splitdrive(path)
+        if (len(root) == 2 and root.endswith(':')) or root.startswith(('\\\\', '//')):
+            return root.translate(_ASCII_LOWER) + tail
+    return path
 
 
 def _drive_type(drive):
@@ -244,14 +265,35 @@ def _drive_type(drive):
 
 
 def _spellings(name):
-    if _extended(name):
+    if '\\' not in name or (_WINDOWS and _extended(name)):
         return (name,)
-    return tuple(dict.fromkeys((name, name.replace('\\', '/'))))
+    return name, name.replace('\\', '/')
 
 
 def _basename_keys(name):
-    return {_match_key(os.path.basename(os.path.normpath(spelling)))
-            for spelling in (name, ntpath.splitdrive(name.replace('\\', '/'))[1])}
+    portable = name.replace('\\', '/')
+    if _WINDOWS:
+        portable = ntpath.splitdrive(portable)[1]
+    return {_match_key(os.path.basename(os.path.normpath(spelling))) for spelling in (name, portable)}
+
+
+def _may_have_basename(path, keys):
+    # Any spelling that can change its last component during normalization
+    # goes through the exact filter.
+    if _WINDOWS:
+        slash = max(path.rfind('/'), path.rfind('\\'))
+        if path.startswith(('\\\\', '//', '\\/', '/\\')) or (slash < 0 and path[1:2] == ':'):
+            return True
+        leaf = path[slash + 1:]
+        return not leaf or leaf.endswith(('.', ' ')) or _match_key(leaf) in keys
+    if '\\' in path:
+        return True
+    leaf = path.rpartition('/')[2]
+    return leaf in ('', '.', '..') or leaf in keys
+
+
+def _present(state):
+    return state is not _ABSENT and state is not _INVALID and not isinstance(state, _UnknownPath)
 
 
 class _ImageBinding:
@@ -264,12 +306,10 @@ class _ImageBinding:
         self.current_key = _match_key(self.current)
         self.current_basename = _match_key(os.path.basename(self.current))
         self.scan = dict.fromkeys(os.fspath(path) for path in (*scan_images, image_path))
-        self.scan_keys = {_match_key(_absolute_path(path)) for path in self.scan}
+        self.scan_keys = None
         self.stats = {}
         self.canons = {}
         self.drive_types = {}
-        self.scan_by_canon = None
-        self.aliases = {}
         canon = self.canon(self.current)
         self.basename_keys = {self.current_basename}
         if canon is not None:
@@ -278,7 +318,7 @@ class _ImageBinding:
     def path_access(self, path):
         share = _unc_share(path)
         if share is not None:
-            return None if share == _unc_share(self.directory) else _UNKNOWN
+            return None if share == _unc_share(self.directory) else _NETWORK
         if _WINDOWS:
             drive = ntpath.splitdrive(_strip_extended(path))[0].upper()
             if drive not in self.drive_types:
@@ -288,7 +328,7 @@ class _ImageBinding:
                 return _ABSENT
             dataset_drive = ntpath.splitdrive(_strip_extended(self.directory))[0].upper()
             if drive_type in (_DRIVE_REMOTE, _DRIVE_UNKNOWN) and drive != dataset_drive:
-                return _UNKNOWN
+                return _NETWORK
         return None
 
     def regular_stat(self, path, *, from_row=False):
@@ -302,8 +342,10 @@ class _ImageBinding:
                 self.stats[path] = info if stat.S_ISREG(info.st_mode) else _ABSENT
             except (FileNotFoundError, NotADirectoryError):
                 self.stats[path] = _ABSENT
-            except (OSError, ValueError):
-                self.stats[path] = _UNKNOWN
+            except OSError as error:
+                self.stats[path] = _UnknownPath('inaccessible: %s' % type(error).__name__)
+            except ValueError:
+                self.stats[path] = _INVALID
         return self.stats[path]
 
     def canon(self, path, *, from_row=False):
@@ -311,10 +353,10 @@ class _ImageBinding:
             return None
         if path not in self.canons:
             self.canons[path] = None
-            if self.regular_stat(path) not in (_UNKNOWN, _ABSENT):
+            if _present(self.regular_stat(path)):
                 try:
                     resolved = os.path.realpath(path, strict=True) if _STRICT_REALPATH else os.path.realpath(path)
-                    self.canons[path] = _match_key(_strip_extended(resolved))
+                    self.canons[path] = _strip_extended(resolved)
                 except (OSError, ValueError):
                     pass
         return self.canons[path]
@@ -322,66 +364,77 @@ class _ImageBinding:
     def identity(self, left, right, *, right_from_row=False):
         first = self.regular_stat(left, from_row=True)
         second = self.regular_stat(right, from_row=right_from_row)
-        if first in (_UNKNOWN, _ABSENT) or second in (_UNKNOWN, _ABSENT):
+        if not (_present(first) and _present(second)):
             return None
-        if not os.path.samestat(first, second):
+        if first.st_dev and first.st_ino and second.st_dev and second.st_ino and not os.path.samestat(first, second):
             return False
         left_canon = self.canon(left, from_row=True)
         right_canon = self.canon(right, from_row=right_from_row)
-        if left_canon is None or right_canon is None:
-            return None
-        if left_canon == right_canon:
+        if left_canon is not None and right_canon is not None and _cpath_key(left_canon) == _cpath_key(right_canon):
             return True
-        return False if _STRICT_REALPATH else None
+        return None
+
+    def scanned_lexically(self, lex):
+        if self.scan_keys is None:
+            self.scan_keys = {_match_key(_absolute_path(path)) for path in self.scan}
+        return _match_key(lex) in self.scan_keys
 
     def join_owner(self, raw, tier, *, use_presence_table):
-        lex = _absolute_path(_strip_extended(raw))
         access = self.path_access(raw)
         if access is not None:
             return access
+        raw_state = self.regular_stat(raw)
+        if raw_state is _INVALID:
+            return raw_state
+        lex = _absolute_path(_strip_extended(raw))
         if not use_presence_table:
-            if tier == 1 and _match_key(lex) in self.scan_keys:
+            if _present(raw_state) or (tier == 1 and self.scanned_lexically(lex)):
                 return lex
-            state = self.regular_stat(raw, from_row=True)
-            return state if state in (_ABSENT, _UNKNOWN) else lex
+            return raw_state
 
-        raw_state = self.regular_stat(raw, from_row=True)
         lex_state = self.regular_stat(lex, from_row=True)
-        if raw_state is _UNKNOWN or lex_state is _UNKNOWN:
-            return _UNKNOWN
+        for state in (raw_state, lex_state):
+            if isinstance(state, _UnknownPath):
+                return _UnknownPath(state.reason, (raw, lex))
+        if lex_state is _INVALID:
+            return _UnknownPath('`..` identity could not be resolved', (raw, lex))
         if raw_state is _ABSENT and lex_state is _ABSENT:
             return _ABSENT
         if raw_state is _ABSENT:
             return lex if tier == 1 else _ABSENT
         if lex_state is _ABSENT:
             return raw
-        return lex if self.identity(raw, lex, right_from_row=True) is True else _UNKNOWN
+        matches = self.identity(raw, lex, right_from_row=True)
+        if matches is True:
+            return lex
+        reason = ('`..` resolves to two different files' if matches is False
+                  else '`..` identity could not be resolved')
+        return _UnknownPath(reason, (raw, lex))
 
     def row_owner(self, name):
         for tier, base in ((1, self.directory), (3, os.path.dirname(self.directory))):
             for spelling in _spellings(name):
-                # ntpath recognises drive-qualified and UNC spellings on POSIX too.
-                plain = _strip_extended(spelling)
-                drive, tail = ntpath.splitdrive(plain)
+                drive, tail = ntpath.splitdrive(_strip_extended(spelling)) if _WINDOWS else ('', spelling)
                 share = _unc_share(spelling)
                 if drive and share is None and not tail.startswith(('\\', '/')):
-                    return _UNKNOWN, tier
+                    return _DRIVE_RELATIVE, tier
                 rooted = _WINDOWS and spelling.startswith(('\\', '/'))
-                absolute = bool(drive or share or rooted or os.path.isabs(spelling))
+                extended = _extended(spelling)
+                absolute = bool(drive or share or rooted or (os.path.isabs(spelling) and not extended))
                 if tier == 3 and (absolute or _is_bare_name(name)):
                     continue
                 if rooted and not drive and share is None:
                     raw = ntpath.splitdrive(self.directory)[0] + spelling
                 else:
-                    raw = spelling if absolute else os.path.join(base, spelling)
-                use_presence_table = _extended(spelling) or '..' in spelling.replace('\\', '/').split('/')
+                    raw = spelling if absolute else os.path.join(base, spelling.lstrip('/'))
+                use_presence_table = (_WINDOWS and extended) or '..' in spelling.replace('\\', '/').split('/')
                 owner = self.join_owner(raw, tier, use_presence_table=use_presence_table)
                 if owner is not _ABSENT:
                     return owner, tier
         return _ABSENT, None
 
-    def owns_current(self, owner):
-        if _match_key(owner) == self.current_key and owner == _absolute_path(_strip_extended(owner)):
+    def owns_current(self, owner, tier):
+        if tier == 1 and _match_key(owner) == self.current_key and owner == _absolute_path(_strip_extended(owner)):
             return True
         if self.regular_stat(owner, from_row=True) is _ABSENT:
             # A tier-1 scan entry can reserve a row even after the file vanished.
@@ -389,45 +442,37 @@ class _ImageBinding:
         return self.identity(owner, self.current)
 
     def scan_aliases(self, owner):
-        canon = self.canon(owner, from_row=True)
-        if canon is None:
+        if self.canon(owner, from_row=True) is None:
             return ()
-        if self.scan_by_canon is None:
-            self.scan_by_canon = defaultdict(list)
-            for spelling in self.scan:
-                if _match_key(os.path.basename(_absolute_path(spelling))) not in self.basename_keys:
-                    continue
-                resolved = self.canon(spelling)
-                if resolved is not None:
-                    self.scan_by_canon[resolved].append(spelling)
-
-        info = self.regular_stat(owner, from_row=True)
-        identity_key = canon, info.st_dev, info.st_ino
-        if identity_key not in self.aliases:
-            self.aliases[identity_key] = tuple(
-                spelling for spelling in self.scan_by_canon[canon]
-                if os.path.samestat(info, self.regular_stat(spelling)))
-        return self.aliases[identity_key]
+        return tuple(spelling for spelling in self.scan
+                     if _may_have_basename(spelling, self.basename_keys)
+                     and _match_key(os.path.basename(_absolute_path(spelling))) in self.basename_keys
+                     and self.identity(owner, spelling) is True)
 
     def check_aliases(self, owner, row):
         aliases = self.scan_aliases(owner)
         if len(aliases) >= 2:
+            entry = 'new row %r' % row['file_name'] if 'id' not in row else _row_names([row])
             raise COCOBindingError('Ambiguous COCO image entry in "%s": %s has multiple scanned spellings: %s.'
-                                   % (self.dataset_path, _row_names([row]), ', '.join(map(repr, aliases))))
+                                   % (self.dataset_path, entry, ', '.join(map(repr, aliases))))
 
     def _image_for_name(self, dataset, *, reader=False):
-        images = [row for row in dataset['images'] if _usable_id(row.get('id'))]
+        images = dataset['images']
         own, bare, fallback, unknown, unresolved = [], [], [], [], []
         for row in images:
             name = str(row.get('file_name', ''))
+            if not _may_have_basename(name, self.basename_keys) or not _usable_id(row.get('id')):
+                continue
             keys = _basename_keys(name)
             if not keys & self.basename_keys:
                 continue
             owner, tier = self.row_owner(name)
-            if owner is _UNKNOWN:
-                unknown.append(row)
+            if isinstance(owner, _UnknownPath):
+                unknown.append((row, owner))
+            elif owner is _INVALID:
+                continue
             elif owner is not _ABSENT:
-                matches = self.owns_current(owner)
+                matches = self.owns_current(owner, tier)
                 if matches is True:
                     own.append((row, owner, tier))
                 elif matches is None:
@@ -440,6 +485,11 @@ class _ImageBinding:
 
         if len(own) >= 2:
             self.ambiguous([row for row, _, _ in own])
+        if own:
+            targeted = [(row, state) for row, state in unknown
+                        if any(self.identity(path, self.current) is True for path in state.dotdot_paths)]
+            if targeted:
+                self.refuse_unknown(targeted)
         if unresolved:
             raise COCOBindingError('In "%s", alias could not be verified for %s.'
                                    % (self.dataset_path, _row_names(unresolved)))
@@ -448,8 +498,7 @@ class _ImageBinding:
             self.check_aliases(owner, row)
             return self.unique_id(images, row), tier
         if unknown:
-            raise COCOBindingError('In "%s", ownership of row %s cannot be verified (network/inaccessible path).'
-                                   % (self.dataset_path, _row_names(unknown)))
+            self.refuse_unknown(unknown)
         rows = bare or fallback
         if not rows:
             return None, None
@@ -460,8 +509,12 @@ class _ImageBinding:
     def ambiguous(self, rows):
         raise COCOBindingError('Ambiguous COCO image entry in "%s": %s.' % (self.dataset_path, _row_names(rows)))
 
+    def refuse_unknown(self, rows):
+        details = ', '.join('%s (%s)' % (_row_names([row]), state.reason) for row, state in rows)
+        raise COCOBindingError('In "%s", ownership of row %s cannot be verified.' % (self.dataset_path, details))
+
     def unique_id(self, images, row):
-        conflicts = [other for other in images if _same_id(other['id'], row['id'])]
+        conflicts = [other for other in images if _same_id(other.get('id'), row['id'])]
         if len(conflicts) != 1:
             self.ambiguous(conflicts)
         return row
@@ -469,13 +522,13 @@ class _ImageBinding:
     def check_name(self, name, bare_fallback):
         if not _basename_keys(name) & self.basename_keys:
             raise COCOBindingError('the generated name does not resolve to the opened image')
-        owner, _ = self.row_owner(name)
-        if owner is _UNKNOWN:
-            raise COCOBindingError('ownership cannot be verified (network/inaccessible path)')
+        owner, tier = self.row_owner(name)
+        if isinstance(owner, _UnknownPath):
+            raise COCOBindingError('ownership cannot be verified (%s)' % owner.reason)
         if owner is _ABSENT and bare_fallback and _is_bare_name(name) and _match_key(name) == self.current_basename:
             return
-        if owner is not _ABSENT:
-            matches = self.owns_current(owner)
+        if owner is not _ABSENT and owner is not _INVALID:
+            matches = self.owns_current(owner, tier)
             if matches is True:
                 self.check_aliases(owner, {'file_name': name})
                 return
@@ -608,8 +661,12 @@ class COCOWriter:
         image, tier = binding._image_for_name(dataset)
         file_name, bare_fallback = self._name_for(target_file)
         if image is None or tier == 2:
-            action = ('append COCO image %r' % file_name if image is None
-                      else 'rename COCO image %s to %r' % (_row_names([image]), file_name))
+            if image is None:
+                action = 'append COCO image %r' % file_name
+            elif image['file_name'] == file_name:
+                action = 'reuse COCO image %s' % _row_names([image])
+            else:
+                action = 'rename COCO image %s to %r' % (_row_names([image]), file_name)
             message = 'Cannot %s in "%s": ' % (action, target_file)
             collisions = [row for row in dataset['images'] if row is not image
                           and _match_key(row.get('file_name', '')) == _match_key(file_name)]
