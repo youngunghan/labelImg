@@ -35,8 +35,21 @@ def txt2csv(location, training_dir, path_prefix, class_labels):
             if not f.read().strip():
                 continue
 
-        # Read in txt as csv
-        df_txt = pd.read_csv(file_whole_name, sep=" ", header=None)
+        # Validate class ids against their physical line numbers before parsing.
+        with open(file_whole_name, 'r') as f:
+            for line_number, line in enumerate(f, start=1):
+                fields = line.split()
+                if not fields:
+                    continue
+                class_id = int(fields[0])
+                if class_id < 0 or class_id >= len(class_labels):
+                    raise ValueError(
+                        f"{file_whole_name}:{line_number}: class id {class_id} "
+                        f"is outside 0..{len(class_labels) - 1}")
+
+        # Read in txt as csv; whitespace separation accepts spaces and tabs.
+        df_txt = pd.read_csv(file_whole_name, sep=r"\s+", engine="python",
+                             header=None)
 
         # Create data for each labels
         for index, row in df_txt.iterrows():
@@ -113,16 +126,16 @@ def xml2csv(location, training_dir, path_prefix):
             bounding_box = label_object.find("bndbox")
 
             # Add the upper left coordinate
-            x_min = float(bounding_box.find("xmin").text) / width
-            y_min = float(bounding_box.find("ymin").text) / height
+            x_min = min(max(0.0, float(bounding_box.find("xmin").text) / width), 1.0)
+            y_min = min(max(0.0, float(bounding_box.find("ymin").text) / height), 1.0)
             temp_csv.extend([x_min, y_min])
 
             # Add the lower left coordinate (not necessary, left blank)
             temp_csv.extend(["", ""])
 
             # Add the lower right coordinate
-            x_max = float(bounding_box.find("xmax").text) / width
-            y_max = float(bounding_box.find("ymax").text) / height
+            x_max = min(max(0.0, float(bounding_box.find("xmax").text) / width), 1.0)
+            y_max = min(max(0.0, float(bounding_box.find("ymax").text) / height), 1.0)
             temp_csv.extend([x_max, y_max])
 
             # Add the upper right coordinate (not necessary, left blank)
@@ -155,16 +168,24 @@ if __name__ == "__main__":
                        help="Output name of csv file")
     arg_p.add_argument("-c", "--classes",
                        type=str,
-                       default=os.path.join("..", "data", "predefined_classes.txt"),
+                       default=None,
                        help="Label classes path")
     args = vars(arg_p.parse_args())
 
     # Class labels
     class_labels = []
 
+    if args["classes"] is None:
+        root_classes = os.path.join(args["location"], "classes.txt")
+        if os.path.isfile(root_classes):
+            args["classes"] = root_classes
+        else:
+            args["classes"] = os.path.join("..", "data", "predefined_classes.txt")
+            print(f"Warning: using default class file {args['classes']}")
+
     # Load in the defined classes
     if os.path.exists(args["classes"]) is True:
-        with codecs.open(args["classes"], 'r', 'utf8') as f:
+        with codecs.open(args["classes"], 'r', 'utf-8-sig') as f:
             for line in f:
                 line = line.strip()
                 class_labels.append(line)
