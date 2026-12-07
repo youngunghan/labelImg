@@ -3,6 +3,8 @@
 import json
 import math
 import os
+from collections import defaultdict
+from copy import copy
 from dataclasses import dataclass
 from typing import Callable, Optional
 
@@ -29,6 +31,10 @@ class COCOParseError(ValueError):
     and shows an error dialog, so a mis-targeted save (e.g. at a CreateML
     json) reports cleanly instead of crashing or silently clobbering the file.
     """
+
+
+class COCOBindingError(COCOParseError):
+    """The dataset has conflicting image rows or owners."""
 
 
 def _empty_dataset():
@@ -189,29 +195,87 @@ def _entry(dataset, image):
     return COCOEntry(image_id, (image, annotations, categories))
 
 
-def _image_for_name(dataset, file_name, *, reader=False, exact_only=False):
-    wanted = _match_key(file_name)
-    basename = _match_key(os.path.basename(_to_posix(file_name)))
+def _absolute_path(path):
+    return os.path.abspath(os.path.normpath(path))
+
+
+def _row_names(rows):
+    return ', '.join('%r (id %r)' % (row.get('file_name'), row.get('id')) for row in rows)
+
+
+def _row_owner(directory, name, paths_by_key):
+    """Return the first owner path and its tier, including owners outside the scan."""
+    names = tuple(dict.fromkeys((name, name.replace('\\', '/'))))
+    for tier, base in ((1, directory), (3, os.path.dirname(directory))):
+        if tier == 3 and _is_bare_name(name):
+            break
+        for spelling in names:
+            path = os.path.join(base, spelling)
+            key = _match_key(_absolute_path(path))
+            if (tier == 1 and key in paths_by_key) or os.path.isfile(path):
+                return tier, key
+    return None, None
+
+
+def _image_for_name(dataset, dataset_path, image_path, scan_images=(), *, reader=False):
+    """Resolve ownership for the scan and optionally return an unowned row for display."""
+    directory = os.path.dirname(_absolute_path(dataset_path))
+    current = os.fspath(image_path)
+    candidates = {os.fspath(path): ([], [], []) for path in (*scan_images, current)}
+    paths_by_key, paths_by_basename = defaultdict(list), defaultdict(list)
+    for path in candidates:
+        absolute = _absolute_path(path)
+        paths_by_key[_match_key(absolute)].append(path)
+        paths_by_basename[_match_key(os.path.basename(absolute))].append(path)
+
+    rows_by_basename = defaultdict(list)
     images = [row for row in dataset['images'] if _usable_id(row.get('id'))]
-    candidates = [row for row in images if _match_key(row.get('file_name', '')) == wanted]
-    if not candidates and not exact_only:
-        candidates = [row for row in images if (reader or _is_bare_name(str(row.get('file_name', ''))))
-                      and _match_key(os.path.basename(_to_posix(row.get('file_name', '')))) == basename]
-    if not candidates:
-        return None
-    image = candidates[0]
-    if len(candidates) != 1 or sum(_same_id(row['id'], image['id']) for row in images) != 1:
-        if reader:
-            return None
-        raise COCOParseError('Ambiguous COCO image entry for "%s".' % file_name)
-    return image
+    for index, row in enumerate(images):
+        name = str(row.get('file_name', ''))
+        for spelling in dict.fromkeys((name, name.replace('\\', '/'))):
+            basename = _match_key(os.path.basename(os.path.normpath(spelling)))
+            rows_by_basename[basename].append(index)
+
+    fallback = []
+    current_basename = _match_key(os.path.basename(_absolute_path(current)))
+    fallback_indices = set(rows_by_basename.get(current_basename, ())) if reader else set()
+    relevant = {index for basename in paths_by_basename for index in rows_by_basename.get(basename, ())}
+    for index in sorted(relevant):
+        row = images[index]
+        name = str(row.get('file_name', ''))
+        tier, owner = _row_owner(directory, name, paths_by_key)
+        if owner is not None:
+            for path in paths_by_key.get(owner, ()):
+                candidates[path][tier - 1].append(row)
+        elif _is_bare_name(name):
+            for path in paths_by_basename[_match_key(name)]:
+                candidates[path][1].append(row)
+        if owner is None and not _is_bare_name(name) and index in fallback_indices:
+            fallback.append(row)
+
+    best = {path: next(((tier, rows) for tier, rows in enumerate(tiers, 1) if rows), (0, []))
+            for path, tiers in candidates.items()}
+    tier, rows = best[current]
+    rows = rows or fallback
+    if not rows:
+        return None, None
+    row = rows[0]
+    if len(rows) != 1:
+        conflicts = rows
+    elif tier == 3 and any(path != current and other == (3, rows) for path, other in best.items()):
+        conflicts = rows
+    else:
+        conflicts = [other for other in images if _same_id(other['id'], row['id'])]
+        if len(conflicts) == 1:
+            return row, tier
+    if reader:
+        return None, None
+    raise COCOBindingError('Ambiguous COCO image entry in "%s": %s.' % (dataset_path, _row_names(conflicts)))
 
 
-def resolve_coco_output(dataset, file_name, image_id):
-    image = _image_for_name(dataset, file_name, exact_only=True)
-    if image is None or not _same_id(image['id'], image_id):
-        return None
-    return _entry(dataset, image)
+def resolve_coco_output(dataset, image_id):
+    images = [row for row in dataset['images'] if _same_id(row.get('id'), image_id)]
+    return _entry(dataset, images[0]) if len(images) == 1 else None
 
 
 def _category_names(dataset):
@@ -255,6 +319,7 @@ class COCOSaveRequest:
     crowd_ordinals: tuple
     check_observation: Callable[[], None]
     destination_exists: bool
+    scan_images: Optional[tuple] = None
 
 
 @dataclass(frozen=True)
@@ -268,13 +333,14 @@ class COCOSaveResult:
 
 class COCOWriter:
 
-    def __init__(self, folder_name, filename, img_size, database_src='Unknown', local_img_path=None):
+    def __init__(self, folder_name, filename, img_size, database_src='Unknown', local_img_path=None, *, scan_images=()):
         self.folder_name = folder_name
         self.filename = filename
         self.database_src = database_src
         self.img_size = img_size
         self.box_list = []
         self.local_img_path = local_img_path
+        self.scan_images = scan_images
         self.verified = False
 
     def add_bnd_box(self, x_min, y_min, x_max, y_max, name, difficult):
@@ -312,24 +378,39 @@ class COCOWriter:
         return self.filename
 
     def entry_for(self, dataset, target_file):
-        image = _image_for_name(dataset, self.file_name_for(target_file))
+        image, _ = self._resolve_image(dataset, target_file)
         return None if image is None else _entry(dataset, image)
 
+    def _resolve_image(self, dataset, target_file):
+        dataset_path = target_file or COCO_DEFAULT_DATASET_NAME
+        image_path = self.local_img_path or os.path.join(os.path.dirname(dataset_path), self.filename)
+        return _image_for_name(dataset, dataset_path, image_path, self.scan_images)
+
     def sync_image(self, dataset, target_file=None):
-        """Reuse an exact or unique legacy image row, or append a new one."""
+        """Reuse an owned image row, or append a new one."""
         height, width = self.img_size[:2]
         file_name = self.file_name_for(target_file)
-        image = _image_for_name(dataset, file_name)
+        image, tier = self._resolve_image(dataset, target_file)
         if image is None:
+            collisions = [row for row in dataset['images']
+                          if _match_key(row.get('file_name', '')) == _match_key(file_name)]
+            if collisions:
+                raise COCOBindingError('Cannot append COCO image %r to "%s": existing %s.'
+                                       % (file_name, target_file, _row_names(collisions)))
             if any('id' in row and row['id'] is None for row in dataset['images']):
                 raise COCOParseError('Cannot allocate a COCO image ID with an existing NoneType image ID.')
             image_id = _next_id((dataset['images'], 'id'), (dataset['annotations'], 'image_id'))
             image = {'id': image_id, 'file_name': file_name}
             dataset['images'].append(image)
-        elif _match_key(image.get('file_name', '')) != _match_key(file_name):
+        elif tier == 2 and _match_key(image.get('file_name', '')) != _match_key(file_name):
             image['file_name'] = file_name
         image.update(width=width, height=height)
         return image['id']
+
+    def prepare_image(self, dataset, target_file):
+        scratch = {'images': [row.copy() for row in dataset['images']], 'annotations': dataset['annotations']}
+        image_id = self.sync_image(scratch, target_file)
+        return scratch['images'], image_id, resolve_coco_output(dataset, image_id)
 
     @staticmethod
     def _set_geometry(row, box):
@@ -409,11 +490,15 @@ class COCOWriter:
         if request is not None:
             request.check_observation()
 
-        entry = self.entry_for(dataset, target_file)
+        writer = self
+        if request is not None and request.scan_images is not None:
+            writer = copy(self)
+            writer.scan_images = request.scan_images
+        images, image_id, entry = writer.prepare_image(dataset, target_file)
         if request is not None and (request.entry != entry or (request.bound and entry is None)):
             raise COCOParseError('"%s" changed while saving. Review it and try again.' % target_file)
 
-        image_id = self.sync_image(dataset, target_file)
+        dataset['images'] = images
         bound = request is not None and request.bound
         mapped_crowd = request.crowd_ordinals if bound else ()
         ordinals, crowd_ordinals, lost = self._merge(dataset, entry, image_id, class_list, bound, mapped_crowd)
@@ -425,7 +510,7 @@ class COCOWriter:
             output = _validate_dataset(json.loads(data), target_file)
         except (TypeError, ValueError) as error:
             raise COCOParseError('Could not serialize "%s": %s' % (target_file, error)) from error
-        output_entry = resolve_coco_output(output, self.file_name_for(target_file), image_id)
+        output_entry = resolve_coco_output(output, image_id)
         if output_entry is None:
             raise COCOParseError('Could not resolve the serialized COCO image entry in "%s".' % target_file)
         counts = tuple(len(output[key]) for key in ('images', 'annotations', 'categories'))
@@ -437,28 +522,32 @@ class COCOWriter:
 
 class COCOReader:
 
-    def __init__(self, json_path, file_path, *, dataset=None):
+    def __init__(self, json_path, file_path, *, dataset=None, scan_images=()):
         self.shapes = []
         self.shape_metadata = []
         self.hidden_rows = 0
         self.crowd_rows = 0
         self.json_path = json_path
         self.filename = os.path.basename(file_path)
-        self.relative_name = dataset_relative_name(file_path, json_path)
+        self.file_path = file_path
+        self.scan_images = scan_images
         # COCO has no verified flag.
         self.verified = False
         self.found_image = False
         self.entry = None
+        self.owned_entry = None
         self.parse_json(dataset)
 
     def parse_json(self, dataset=None):
         if dataset is None:
             dataset = load_coco_dataset(self.json_path)
-        image = _image_for_name(dataset, self.relative_name, reader=True)
+        image, tier = _image_for_name(dataset, self.json_path, self.file_path, self.scan_images, reader=True)
         if image is None:
             return
         self.found_image = True
         self.entry = _entry(dataset, image)
+        if tier:
+            self.owned_entry = self.entry
         names = _category_names(dataset)
         for ordinal, row in enumerate(self.entry.snapshot[1]):
             crowd, label, points = _classify(row, names)

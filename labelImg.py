@@ -57,7 +57,7 @@ from libs.yolo_io import ENCODE_METHOD as YOLO_ENCODING
 from libs.yolo_io import TXT_EXT
 from libs.create_ml_io import CreateMLReader
 from libs.create_ml_io import JSON_EXT
-from libs.coco_io import (COCOBoxEdit, COCOReader, COCOSaveRequest, COCOWriter, COCO_DEFAULT_DATASET_NAME,
+from libs.coco_io import (COCOBindingError, COCOBoxEdit, COCOReader, COCOSaveRequest, COCOWriter, COCO_DEFAULT_DATASET_NAME,
                           is_coco_json, load_coco_dataset, resolve_coco_output)
 from libs.inference.service import InferenceService
 from libs.assist.controller import AssistController
@@ -1530,14 +1530,12 @@ class MainWindow(QMainWindow, WindowMixin):
         return data
 
     def _coco_writer_entry(self, path, data):
-        scratch = {'images': [row.copy() for row in data['images']], 'annotations': data['annotations']}
         writer = self._coco_writer(self.file_path)
-        writer.sync_image(scratch, path)
-        return writer.entry_for(data, path)
+        return writer.prepare_image(data, path)[2]
 
     def _coco_writer(self, file_path):
         return COCOWriter('', os.path.basename(file_path), (self.image.height(), self.image.width()),
-                          local_img_path=file_path)
+                          local_img_path=file_path, scan_images=self.m_img_list)
 
     @staticmethod
     def _require_annotation_target_current(path, observed):
@@ -1598,6 +1596,12 @@ class MainWindow(QMainWindow, WindowMixin):
                 return observed
             else:
                 approval = observed
+        except COCOBindingError as error:
+            message = str(error)
+            if compatible and context.observed != observed:
+                message = _COCO_STALE + ' ' + message
+            self._annotation_save_error(message, autosave, bold=False)
+            return None
         except _COCO_ERRORS as error:
             self._annotation_save_error(_COCO_STALE if compatible else str(error), autosave, bold=not compatible)
             return None
@@ -1642,8 +1646,7 @@ class MainWindow(QMainWindow, WindowMixin):
             if observed.version is not None and observed.version[3] is not None:
                 if coco_result is not None:
                     data = self._coco_data_for_observation(path, observed)
-                    image = coco_result.entry.snapshot[0]
-                    entry = resolve_coco_output(data, image['file_name'], coco_result.entry.id)
+                    entry = resolve_coco_output(data, coco_result.entry.id)
                     authority = entry == coco_result.entry and _observe_annotation_target(path) == observed
                 else:
                     stem, _ = annotation_stems(self.file_path, self.dir_name, self.default_save_dir)
@@ -1682,7 +1685,8 @@ class MainWindow(QMainWindow, WindowMixin):
             edits.append(COCOBoxEdit(entry.id, record.ordinal, moved, shape.label != record.label))
         crowd_ordinals = tuple(records[shape].ordinal for shape in crowd if shape in records)
         check = partial(self._require_annotation_target_current, path, approval.observed)
-        request = COCOSaveRequest(entry, bound, crowd_ordinals, check, approval.observed.version is not None)
+        request = COCOSaveRequest(entry, bound, crowd_ordinals, check, approval.observed.version is not None,
+                                  tuple(self.m_img_list))
         return request, edits
 
     def _install_coco_write(self, path, observed, result, shapes, edits, crowd, bound):
@@ -3221,11 +3225,11 @@ class MainWindow(QMainWindow, WindowMixin):
         elif format_ == LabelFileFormat.COCO:
             observed = _observe_annotation_target(path)
             data = self._coco_data_for_observation(path, observed, action='reading')
-            reader = COCOReader(path, file_path, dataset=data)
-            entry = self._coco_read_entry(path, file_path, data, reader)
+            reader = COCOReader(path, file_path, dataset=data, scan_images=self.m_img_list)
             if _observe_annotation_target(path) != observed:
                 raise _UninspectableAnnotation('"%s" changed while reading.' % path)
-            coco = _COCORead(path, observed, entry, reader.shape_metadata, reader.hidden_rows, reader.crowd_rows)
+            coco = _COCORead(path, observed, reader.owned_entry, reader.shape_metadata,
+                             reader.hidden_rows, reader.crowd_rows)
             return _AnnotationRead(reader.get_shapes(), reader.verified, 0, reader.found_image, coco)
         else:
             reader = CreateMLReader(path, file_path)
@@ -3276,14 +3280,6 @@ class MainWindow(QMainWindow, WindowMixin):
         self.error_message('Error opening annotation',
                            '<b>Could not load "%s"</b>.<br/>%s'
                            % (escape(path, quote=False), escape(str(error), quote=False)))
-
-    def _coco_read_entry(self, path, file_path, data, reader):
-        if reader.entry is None:
-            return None
-        writer_entry = self._coco_writer(file_path).entry_for(data, path)
-        if writer_entry is not None and writer_entry.snapshot[0] is reader.entry.snapshot[0]:
-            return reader.entry
-        return None
 
     @staticmethod
     def _coco_hidden_notice(coco):

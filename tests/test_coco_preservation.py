@@ -933,3 +933,217 @@ def test_import_reads_one_observed_parse_and_rejects_racing_version(corpus, monk
     assert w.import_coco_dialog() is False and calls == [str(target), str(racing_target)]
     assert 'changed while reading' in c.errors[-1][1]
     assert (w._coco_context, w._annotation_provenance, tuple(w.canvas.shapes), w.coco_dataset_path, w.dirty) == before
+
+
+def _one_box_dataset(name):
+    return {
+        'images': [dict(id=7, file_name=name, width=16, height=16)],
+        'annotations': [_fresh(10, 7, 1, [4, 4, 6, 6])],
+        'categories': [{'id': 1, 'name': 'person'}],
+    }
+
+
+@pytest.mark.parametrize('name,directory_decoy', [
+    ('images/img1.png', False),
+    (r'images\img1.png', False),
+    ('./images/../images/img1.png', True),
+], ids=['a1-1', 'backslashes', 'directory-decoy'])
+def test_root_relative_coco_edit_updates_original_row(tmp_path, open_session, monkeypatch, name, directory_decoy):
+    root = tmp_path / 'R'
+    output = root / 'annotations'
+    output.mkdir(parents=True)
+    if directory_decoy:
+        (output / 'images' / 'img1.png').mkdir(parents=True)
+    [image] = _make_images(root, 'images/img1.png')
+    target = output / 'annotations.json'
+    data = _one_box_dataset(name)
+    _write(target, data)
+    w = open_session(root, output, format_=FORMAT_COCO).window
+    assert w.file_path == str(image)
+    [shape] = _ordinary(w)
+    assert _bbox(w, shape) == [4, 4, 6, 6]
+    assert w._coco_context.entry.id == 7
+    w.canvas.select_shape(shape)
+    w.canvas.move_one_pixel('Right')
+    _no_prompt(w, monkeypatch)
+    assert w.save_file()
+    saved = _read(target)
+    assert saved['images'] == data['images']
+    assert saved['annotations'] == [_fresh(10, 7, 1, [5, 4, 6, 6])]
+    assert w._annotation_provenance.entry.id == 7
+    print('existing dataset', _pairs(saved), saved['images'], saved['annotations'][0]['bbox'])
+
+
+def test_dataset_directory_image_owns_row_before_parent_image(tmp_path, open_session, monkeypatch):
+    root = tmp_path / 'R'
+    direct, parent = _make_images(root, 'annotations/images/img1.png', 'images/img1.png')
+    output = root / 'annotations'
+    target = output / 'annotations.json'
+    data = _one_box_dataset('images/img1.png')
+    _write(target, data)
+    direct_window = open_session(direct.parent, output, format_=FORMAT_COCO).window
+    assert direct_window._coco_context.entry.id == 7
+    assert [shape.label for shape in _ordinary(direct_window)] == ['person']
+    w = open_session(parent.parent, output, format_=FORMAT_COCO).window
+    assert w.m_img_list == [str(parent)] and not w.canvas.shapes
+    shape = _draw(w, 'new')
+    _no_prompt(w, monkeypatch)
+    assert w.save_file()
+    saved = _read(target)
+    assert saved['images'] == data['images'] + [dict(id=8, file_name='../images/img1.png', width=16, height=16)]
+    assert saved['annotations'] == data['annotations'] + [_fresh(11, 8, 2, _bbox(w, shape))]
+
+
+@pytest.mark.parametrize('candidate', ['too-deep', 'missing-component'])
+def test_coco_does_not_bind_without_existing_join(tmp_path, open_session, monkeypatch, candidate):
+    root = tmp_path / 'R'
+    output = root / 'annotations'
+    output.mkdir(parents=True)
+    inside_root = candidate == 'missing-component'
+    [image] = _make_images(root if inside_root else tmp_path, 'images/img1.png')
+    target = output / 'annotations.json'
+    data = _one_box_dataset('missing/../images/img1.png' if inside_root else 'images/img1.png')
+    _write(target, data)
+    w = open_session(image.parent, output, format_=FORMAT_COCO).window
+    assert [shape.label for shape in _ordinary(w)] == ['person']
+    assert w._coco_context is None
+    _no_prompt(w, monkeypatch)
+    assert w.save_file()
+    saved = _read(target)
+    appended_name = '../images/img1.png' if inside_root else '../../images/img1.png'
+    assert saved['images'] == data['images'] + [dict(id=8, file_name=appended_name, width=16, height=16)]
+    assert saved['annotations'] == data['annotations'] + [_fresh(11, 8, 1, [4, 4, 6, 6])]
+
+
+@pytest.mark.parametrize('owner', ['on-disk', 'scan-only'])
+def test_tier_one_reserves_bare_row_for_its_owner(tmp_path, open_session, monkeypatch, owner):
+    root = tmp_path / 'R'
+    [image] = _make_images(root, 'sub/a.png')
+    if owner == 'on-disk':
+        _make_images(root, 'a.png')
+    target = root / 'annotations.json'
+    data = _one_box_dataset('a.png')
+    _write(target, data)
+    original = json.dumps(data['images'][0], separators=(',', ':')).encode()
+    w = open_session(image.parent, root, format_=FORMAT_COCO).window
+    assert w.m_img_list == [str(image)]
+    if owner == 'scan-only':
+        w.m_img_list.append(str(root / 'a.png'))
+        _select(w, image, FORMAT_COCO)
+    assert not w.canvas.shapes
+    shape = _draw(w, 'new')
+    _no_prompt(w, monkeypatch)
+    assert w.save_file()
+    saved = _read(target)
+    assert json.dumps(saved['images'][0], separators=(',', ':')).encode() == original
+    assert saved['images'][1:] == [dict(id=8, file_name='sub/a.png', width=16, height=16)]
+    assert saved['annotations'] == data['annotations'] + [_fresh(11, 8, 2, _bbox(w, shape))]
+
+
+def test_first_gui_saver_adopts_bare_row_with_two_scanned_images(tmp_path, open_session, monkeypatch):
+    train, val = _make_images(tmp_path, 'train/a.png', 'val/a.png')
+    target = tmp_path / 'annotations.json'
+    data = _one_box_dataset('a.png')
+    _write(target, data)
+    w = open_session(tmp_path, tmp_path, format_=FORMAT_COCO).window
+    assert set(w.m_img_list) == {str(train), str(val)}
+    _select(w, val)
+    assert w._coco_context.entry.id == 7
+    _no_prompt(w, monkeypatch)
+    w.set_dirty()
+    assert w.save_file()
+    assert _read(target)['images'] == [dict(data['images'][0], file_name='val/a.png')]
+    _select(w, train, FORMAT_COCO)
+    assert not w.canvas.shapes
+    shape = _draw(w, 'new')
+    assert w.save_file()
+    saved = _read(target)
+    assert saved['images'] == [dict(data['images'][0], file_name='val/a.png'),
+                               dict(id=8, file_name='train/a.png', width=16, height=16)]
+    assert saved['annotations'] == data['annotations'] + [_fresh(11, 8, 2, _bbox(w, shape))]
+
+
+@pytest.mark.parametrize('conflict', ['two-rows', 'two-images'])
+def test_gui_refuses_ambiguous_coco_binding(tmp_path, open_session, monkeypatch, conflict):
+    root = tmp_path / 'R'
+    [image] = _make_images(root, 'images/img1.png')
+    output = root / 'annotations'
+    output.mkdir()
+    target = output / 'annotations.json'
+    data = _one_box_dataset('images/img1.png')
+    if conflict == 'two-rows':
+        data['images'].append(dict(id=8, file_name='./images/img1.png'))
+    _write(target, data)
+    before = target.read_bytes()
+    session = open_session(root, output, format_=FORMAT_COCO)
+    w = session.window
+    if conflict == 'two-images':
+        assert w._coco_context.entry.id == 7
+        alias = str(image.parent) + os.sep + '.' + os.sep + image.name
+        w.m_img_list.append(alias)
+    else:
+        assert not w.canvas.shapes
+    _no_prompt(w, monkeypatch)
+    _draw(w, 'new')
+    assert w.save_file(autosave=True) is False
+    message = w.statusBar().currentMessage()
+    assert all(text in message for text in (str(target), "'images/img1.png' (id 7)"))
+    assert w.save_file() is False
+    message = session.errors[-1][1]
+    assert all(text in message for text in (str(target), "'images/img1.png' (id 7)"))
+    if conflict == 'two-rows':
+        assert "'./images/img1.png' (id 8)" in message
+    assert w.dirty and target.read_bytes() == before
+
+
+@pytest.mark.parametrize('name', ['a.png', 'A.PNG'], ids=['exact-case', 'folded-case'])
+def test_gui_refuses_append_name_collision_on_relpath_failure(tmp_path, open_session, monkeypatch, name):
+    root = tmp_path / 'R'
+    [owner, image] = _make_images(root, name, 'sub/a.png')
+    target = root / 'annotations.json'
+    _write(target, _one_box_dataset(name))
+    before = target.read_bytes()
+    match_key = coco_io._match_key
+    monkeypatch.setattr(coco_io, '_match_key', lambda path: match_key(path).lower())
+    session = open_session(image.parent, root, format_=FORMAT_COCO)
+    w = session.window
+    assert w.m_img_list == [str(image)] and owner.is_file() and not w.canvas.shapes
+    _draw(w, 'new')
+    _no_prompt(w, monkeypatch)
+    relpath = os.path.relpath
+
+    def cross_drive(path, start=None):
+        if os.fspath(path) == str(image) and os.fspath(start) == str(root):
+            raise ValueError('different drives')
+        return relpath(path, start)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os.path, 'relpath', cross_drive)
+        assert w.save_file() is False
+    assert all(text in session.errors[-1][1] for text in (str(target), f'{name!r} (id 7)'))
+    assert w.dirty and target.read_bytes() == before
+
+
+@pytest.mark.skipif(os.name != 'posix', reason='POSIX treats a backslash as a literal file-name character')
+def test_fresh_gui_dataset_conserves_distinct_file_names(tmp_path, open_session, monkeypatch):
+    root = tmp_path / 'R'
+    names = ('train/frame.png', 'val/frame.png', 'case/A.PNG', 'case/a.png', r'a\b.png', 'a/b.png')
+    paths = _make_images(root, *names)
+    if os.path.samefile(paths[2], paths[3]):
+        pytest.skip('requires a case-sensitive file system')
+    target = root / 'annotations.json'
+    w = open_session(root, root, format_=FORMAT_COCO).window
+    _no_prompt(w, monkeypatch)
+    assert not target.exists()
+    for index, image in enumerate(paths, 1):
+        _select(w, image, FORMAT_COCO)
+        assert not w.canvas.shapes
+        _draw(w, f'box-{index}')
+        assert w.save_file()
+    saved = _read(target)
+    assert [row['file_name'] for row in saved['images']] == list(names)
+    assert _pairs(saved) == [(index, index) for index in range(1, len(names) + 1)]
+    for index, image in enumerate(paths, 1):
+        _select(w, image)
+        assert [shape.label for shape in _ordinary(w)] == [f'box-{index}']
+    print(f'fresh dataset inputs={len(paths)} records_written={len(saved["images"])}', list(names))

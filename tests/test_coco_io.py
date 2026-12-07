@@ -482,5 +482,59 @@ def test_result_snapshot_describes_serialized_utf8_bytes(tmp_path, monkeypatch):
     assert '사람'.encode('utf-8') in output and result.box_ordinals == (0,) and result.records_written == (1, 1, 1)
 
 
+def test_writer_refuses_mismatched_request_entry_with_stable_observation(tmp_path):
+    target = tmp_path / 'annotations.json'
+    image = tmp_path / 'a.png'
+    writer = COCOWriter('', image.name, (16, 16), local_img_path=image)
+    recorded = {'images': [{'id': 7, 'file_name': 'a.png', 'width': 8}],
+                'annotations': [], 'categories': []}
+    current = deepcopy(recorded)
+    current['images'][0]['width'] = 16
+    target.write_text(json.dumps(current), encoding='utf-8')
+    before = target.read_bytes()
+    observed = []
+    request = COCOSaveRequest(writer.entry_for(recorded, target), True, (), lambda: observed.append(True), True)
+    writer.add_bnd_box(2, 3, 5, 7, 'person', False)
+    with pytest.raises(COCOParseError, match='changed while saving'):
+        writer.save(target_file=target, request=request)
+    assert observed == [True, True]
+    assert target.read_bytes() == before
+
+
+def test_coco_limits_owner_probes_to_scan_basenames(tmp_path, monkeypatch):
+    target = tmp_path / 'annotations.json'
+    image = tmp_path / 'sub' / 'match.png'
+    data = {'images': [{'id': 1, 'file_name': 'elsewhere/match.png'},
+                       {'id': 2, 'file_name': 'elsewhere/ignored.png'}],
+            'annotations': [], 'categories': []}
+    probes = []
+
+    def isfile(path):
+        probes.append(os.path.basename(path))
+        return False
+
+    with monkeypatch.context() as patch:
+        patch.setattr(coco_io.os.path, 'isfile', isfile)
+        reader = COCOReader(target, image, dataset=data)
+    assert reader.found_image and reader.owned_entry is None
+    assert probes and set(probes) == {'match.png'}
+
+
+@pytest.mark.parametrize('override', [False, True], ids=['default', 'override'])
+def test_profile_isolation_allows_test_overrides(tmp_path, monkeypatch, override):
+    variables = ('HOME', 'USERPROFILE', 'APPDATA', 'XDG_CONFIG_HOME')
+    assert [os.environ[key] for key in variables] == [str(tmp_path)] * len(variables)
+    assert os.path.expanduser('~') == str(tmp_path)
+    if override:
+        other = tmp_path / 'custom-profile'
+        other.mkdir()
+        for key in variables:
+            monkeypatch.setenv(key, str(other))
+        assert os.path.expanduser('~') == str(other)
+        assert [os.environ[key] for key in variables] == [str(other)] * len(variables)
+        monkeypatch.setattr(os.path, 'expanduser', lambda _: str(tmp_path))
+        assert os.path.expanduser('~') == str(tmp_path)
+
+
 if __name__ == '__main__':
     unittest.main()
