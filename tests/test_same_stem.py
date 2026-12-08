@@ -1,4 +1,5 @@
 from contextlib import nullcontext
+from dataclasses import dataclass
 import json
 import ntpath
 import os
@@ -72,28 +73,69 @@ def _simulate_case_alias(monkeypatch, original, alias):
     stat = os.stat
 
     def case_alias(path, *args, **kwargs):
+        # Match only the alias created in this test's temporary directory.
         return stat(original if path == str(alias) or path == alias else path, *args, **kwargs)
 
     monkeypatch.setattr(os, 'stat', case_alias)
 
 
-def _simulate_zero_file_ids(monkeypatch):
+@dataclass(frozen=True)
+class _ZeroFileIds:
+    _info: os.stat_result
+    st_ino = 0
+    st_dev = 0
+
+    def __getattr__(self, name):
+        return getattr(self._info, name)
+
+    def __getitem__(self, index):
+        return (self._info[:1] + (0, 0) + self._info[3:])[index]
+
+    def __iter__(self):
+        return iter(self[:])
+
+    def __len__(self):
+        return len(self._info)
+
+
+def _simulate_zero_file_ids(monkeypatch, root):
     stat = os.stat
+    root = Path(os.path.abspath(root))
+    resolved_root = Path(os.path.realpath(root))
 
     def zero_file_ids(path, *args, **kwargs):
         info = stat(path, *args, **kwargs)
-        fields = list(info)
-        fields[1:3] = [0, 0]
-        extras = {name: getattr(info, name) for name in dir(info)
-                  if name.startswith('st_') and name not in ('st_ino', 'st_dev')}
-        return os.stat_result(fields, extras)
+        if kwargs.get('dir_fd') is not None or not isinstance(path, (str, bytes, os.PathLike)):
+            return info
+        path = os.fsdecode(path)
+        # Exclude both paths outside the test directory and symlinks that leave it.
+        if (root in Path(os.path.abspath(path)).parents
+                and resolved_root in Path(os.path.realpath(path)).parents):
+            return _ZeroFileIds(info)
+        return info
 
     monkeypatch.setattr(os, 'stat', zero_file_ids)
 
 
+def test_simulate_zero_file_ids(tmp_path, monkeypatch):
+    first, second = tmp_path / 'first', tmp_path / 'second'
+    first.write_bytes(b'one')
+    second.write_bytes(b'two')
+    real = os.stat(first)
+
+    with monkeypatch.context() as patch:
+        _simulate_zero_file_ids(patch, tmp_path)
+        a, b = os.stat(first), os.stat(second)
+        assert a.st_ino == 0 and a.st_dev == 0
+        assert a.st_size == real.st_size and a.st_mode == real.st_mode
+        assert os.path.samestat(a, b) is True
+        assert isinstance(os.stat(tmp_path.parent), os.stat_result)
+
+
 @pytest.mark.parametrize('file_ids', ['valid-ids', 'zero-ids'])
 @pytest.mark.parametrize('peer_location', ['same-directory', 'scanned-legacy'])
-def test_voc_case_alias_refuses_foreign_save(dataset, open_session, dialogs, monkeypatch, peer_location, file_ids):
+def test_voc_case_alias_refuses_foreign_save(
+        dataset, open_session, dialogs, monkeypatch, tmp_path, peer_location, file_ids):
     root, output = dataset
     if peer_location == 'same-directory':
         owner, other = _make_images(root, 'B.jpg', 'b.png')
@@ -112,26 +154,27 @@ def test_voc_case_alias_refuses_foreign_save(dataset, open_session, dialogs, mon
         # The scanned trainer's flat legacy slot can be the root image's primary slot.
         published.replace(original)
     alias = output / 'b.xml'
-    _simulate_case_alias(monkeypatch, original, alias)
-    if file_ids == 'zero-ids':
-        _simulate_zero_file_ids(monkeypatch)
-        # Model a volume that accepts both spellings without canonicalizing them.
-        annotation_key = labelimg._annotation_key
-        spellings = {str(original), str(alias)}
-        monkeypatch.setattr(labelimg, '_annotation_key',
-                            lambda path: path if path in spellings else annotation_key(path))
-    before = _snapshot(root, output)
+    with monkeypatch.context() as patch:
+        _simulate_case_alias(patch, original, alias)
+        if file_ids == 'zero-ids':
+            _simulate_zero_file_ids(patch, tmp_path)
+            # Model a volume that accepts both spellings without canonicalizing them.
+            annotation_key = labelimg._annotation_key
+            spellings = {str(original), str(alias)}
+            patch.setattr(labelimg, '_annotation_key',
+                          lambda path: path if path in spellings else annotation_key(path))
+        before = _snapshot(root, output)
 
-    _select(window, other)
-    assert _canvas_labels(window) == [] and owner.name in window.statusBar().currentMessage()
-    _edit(session, [], 'refused edit')
-    assert window.save_file() is False
-    assert session.errors and owner.name in session.errors[-1][1] and not answers.overwrites
-    assert window.dirty and _snapshot(root, output) == before
-    monkeypatch.setattr(window, 'save_file_dialog', lambda **kwargs: str(alias.with_suffix('')))
-    assert window.save_file_as() is False
-    assert len(answers.overwrites) == 1 and owner.name in answers.overwrites[0][1]
-    assert _snapshot(root, output) == before
+        _select(window, other)
+        assert _canvas_labels(window) == [] and owner.name in window.statusBar().currentMessage()
+        _edit(session, [], 'refused edit')
+        assert window.save_file() is False
+        assert session.errors and owner.name in session.errors[-1][1] and not answers.overwrites
+        assert window.dirty and _snapshot(root, output) == before
+        patch.setattr(window, 'save_file_dialog', lambda **kwargs: str(alias.with_suffix('')))
+        assert window.save_file_as() is False
+        assert len(answers.overwrites) == 1 and owner.name in answers.overwrites[0][1]
+        assert _snapshot(root, output) == before
 
 
 @pytest.mark.skipif(os.name == 'nt', reason='Requires a case-sensitive POSIX directory')
@@ -155,30 +198,31 @@ def test_voc_case_variants_stay_independent_on_case_sensitive_volume(dataset, op
     assert sidecars[0].read_bytes() == untouched and b'<name>lowercase edit</name>' in sidecars[1].read_bytes()
 
 
-def test_zero_file_ids_do_not_grant_voc_ownership(dataset, open_session, dialogs, monkeypatch):
+def test_zero_file_ids_do_not_grant_voc_ownership(dataset, open_session, dialogs, monkeypatch, tmp_path):
     root, output = dataset
     owner, other = _make_images(root, 'a.jpg', 'a.png')
     sidecar = output / 'a.xml'
     _voc_file(sidecar, owner, 'jpg label', str(owner))
     before = _snapshot(root, output)
-    _simulate_zero_file_ids(monkeypatch)
-    session = open_session(root, output)
-    window = session.window
-    answers = dialogs(window)
+    with monkeypatch.context() as patch:
+        _simulate_zero_file_ids(patch, tmp_path)
+        session = open_session(root, output)
+        window = session.window
+        answers = dialogs(window)
 
-    _select(window, other)
-    assert _canvas_labels(window) == [] and str(owner) in window.statusBar().currentMessage()
-    _edit(session, [], 'foreign edit')
-    assert window.save_file() is False
-    assert session.errors and str(owner) in session.errors[-1][1] and not answers.overwrites
-    assert _snapshot(root, output) == before
+        _select(window, other)
+        assert _canvas_labels(window) == [] and str(owner) in window.statusBar().currentMessage()
+        _edit(session, [], 'foreign edit')
+        assert window.save_file() is False
+        assert session.errors and str(owner) in session.errors[-1][1] and not answers.overwrites
+        assert _snapshot(root, output) == before
 
-    _select(window, owner)
-    assert _canvas_labels(window) == ['jpg label']
-    _edit(session, [], 'owner edit')
-    assert window.save_file() is True and not answers.overwrites
-    assert b'<name>owner edit</name>' in sidecar.read_bytes()
-    assert _snapshot(root) == {owner: before[owner], other: before[other]}
+        _select(window, owner)
+        assert _canvas_labels(window) == ['jpg label']
+        _edit(session, [], 'owner edit')
+        assert window.save_file() is True and not answers.overwrites
+        assert b'<name>owner edit</name>' in sidecar.read_bytes()
+        assert _snapshot(root) == {owner: before[owner], other: before[other]}
 
 
 def test_equal_file_path_keys_bypass_stat(dataset, monkeypatch):
@@ -629,24 +673,25 @@ def test_save_as_prompts_for_shared_case_variant_legacy_yolo(dataset, open_sessi
     sidecar, alias = output / 'B.txt', output / 'b.txt'
     sidecar.write_bytes(OLD_ANNOTATION)
     (output / 'classes.txt').write_bytes(b'car\n')
-    _simulate_case_alias(monkeypatch, sidecar, alias)
-    annotation_key = labelimg._annotation_key
-    monkeypatch.setattr(labelimg, '_annotation_key',
-                        lambda path: annotation_key(str(sidecar) if path == str(alias) else path))
-    session = open_session(root, output, format_=FORMAT_YOLO)
-    window = session.window
-    answers = dialogs(window)
-    assert window.file_path == str(image) and _canvas_labels(window) == ['car']
-    [peer] = _make_images(root, 'train/b.png')
-    before = _snapshot(root, output)
-    monkeypatch.setattr(window, 'save_file_dialog', lambda **kwargs: str(alias.with_suffix('')))
-    _edit(session, ['car'], 'bike')
+    with monkeypatch.context() as patch:
+        _simulate_case_alias(patch, sidecar, alias)
+        annotation_key = labelimg._annotation_key
+        patch.setattr(labelimg, '_annotation_key',
+                      lambda path: annotation_key(str(sidecar) if path == str(alias) else path))
+        session = open_session(root, output, format_=FORMAT_YOLO)
+        window = session.window
+        answers = dialogs(window)
+        assert window.file_path == str(image) and _canvas_labels(window) == ['car']
+        [peer] = _make_images(root, 'train/b.png')
+        before = _snapshot(root, output)
+        patch.setattr(window, 'save_file_dialog', lambda **kwargs: str(alias.with_suffix('')))
+        _edit(session, ['car'], 'bike')
 
-    assert window.save_file_as() is False
-    assert len(answers.overwrites) == 1
-    path, reason = answers.overwrites[0]
-    assert path == alias and 'Multiple images share' in reason and str(peer) in reason
-    assert window.dirty and _snapshot(root, output) == before
+        assert window.save_file_as() is False
+        assert len(answers.overwrites) == 1
+        path, reason = answers.overwrites[0]
+        assert path == alias and 'Multiple images share' in reason and str(peer) in reason
+        assert window.dirty and _snapshot(root, output) == before
 
 
 def test_classify_rechecks_shared_yolo_created_by_yes_save(dataset, open_session, dialogs):
