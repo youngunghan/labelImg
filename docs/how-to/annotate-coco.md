@@ -7,13 +7,13 @@
 COCO는 이 포크가 지원하는 4번째 포맷이며, 나머지 셋(PascalVOC/YOLO/CreateML)과 근본적으로 다르다.
 **COCO는 이미지별 사이드카가 아니라 데이터셋 전체를 담는 파일 하나**다 — `images[]`/`annotations[]`/`categories[]`가
 여러 이미지를 한 json에 함께 담는다. 그래서 이 앱도 COCO만은 "이미지 stem에서 유도한 파일"이 아니라
-**고정된 데이터셋 json 하나**로 취급한다(`libs/coco_io.py:33-39`, `labelImg.py:463-466, 1107-1124`).
+**고정된 데이터셋 json 하나**로 취급한다(`libs/coco_io.py:33-39`, `labelImg.py:483-486, 1127-1144`).
 
 ## 절차
 
 1. 앱을 실행한다.
 2. 툴바 포맷 버튼(`Ctrl+Y`)을 세 번 눌러 **COCO**로 바꾼다(PascalVOC→YOLO→CreateML→**COCO**→PascalVOC 순환,
-   `labelImg.py:1021-1032`).
+   `labelImg.py:1041-1052`).
 3. `Open`/`Open Dir`로 이미지를 열고 박스를 그린다.
 4. `Ctrl+S`로 저장한다.
 
@@ -21,10 +21,10 @@ COCO는 이 포크가 지원하는 4번째 포맷이며, 나머지 셋(PascalVOC
 
 - **기본 대상**: `<저장 폴더>/annotations.json` — `Change Save Dir`로 지정한 저장 폴더(없으면 이미지가 있는
   폴더) 밑의 `annotations.json`(`COCO_DEFAULT_DATASET_NAME`, `libs/coco_io.py:41`)이다
-  (`coco_dataset_target`, `labelImg.py:1191-1208`).
-- **File → Import COCO...** / **File → Export COCO...**(`labelImg.py:621-624`, 단축키 없음)로 다른 json을
+  (`coco_dataset_target`, `labelImg.py:1211-1228`).
+- **File → Import COCO...** / **File → Export COCO...**(`labelImg.py:641-644`, 단축키 없음)로 다른 json을
   명시적으로 고를 수 있다. 한 번 고르면 그 파일이 이후 저장·자동저장의 대상으로 세션 내내 고정된다
-  (`self.coco_dataset_path`, `labelImg.py:463-465, 1107-1124`).
+  (`self.coco_dataset_path`, `labelImg.py:483-485, 1127-1144`).
   - **Import COCO...**에서 현재 이미지의 항목을 불러온다. 이미지 항목이 없으면 상태바에 `No annotations for ...`를 표시하고, 현재 캔버스를 유지한 채 가져온 파일을 COCO 저장 대상으로 지정한다.
   - **Export COCO...**: 저장 대상 json을 고른 뒤(없는 파일이면 새로 만들어짐) **즉시 현재 이미지를 그 파일에
     병합 저장**한다.
@@ -78,7 +78,7 @@ COCO는 이 포크가 지원하는 4번째 포맷이며, 나머지 셋(PascalVOC
 - 최상위가 **list**면 → CreateML
 
 이미지를 열 때는 기본 위치, 소유권이 확인된 플랫 위치 순으로 사이드카를 확인한다. 각 위치에서는 가장 최신의 읽을 수 있는 사이드카를 연다. 시각이 같으면 VOC → YOLO → CreateML JSON 순서로 고른다. 읽을 수 없는 후보가 있거나 수정 시각을 확인할 수 없어 선택이 모호하면 해당 위치의 사이드카를 열지 않고 사용자의 선택을 기다린다. COCO로 판별된 JSON은 수정 시각 비교에서 제외한다.
-사이드카가 선택되지 않으면 COCO 데이터셋을 확인한다(`_annotation_source`, `labelImg.py:2231`).
+사이드카가 선택되지 않으면 COCO 데이터셋을 확인한다(`_annotation_source`, `labelImg.py:2251`).
 [저장 경로와 자동 탐색](../reference/formats.md#저장-경로와-자동-탐색)
 저장 대상으로 따로 지정하지 않은 기본 `annotations.json`이 다른 용도의 파일이면 조용히 건너뛰므로 COCO로 전환되지 않는다. COCO 구조의 기본 파일이 검증에 실패하면 오류를 표시하고 해당 파일에 덮어쓰기를 막으며 기존 포맷을 유지한다. 유효한 COCO 데이터셋에 현재 이미지 항목이 있으면 자동 로드 시 COCO로 전환한다. 섹션이 생략되면 빈 목록으로 처리한다. 목록이 아닌 섹션이나 형식이 잘못된 `bbox`는 로드와 병합 모두에서 오류로 처리한다.
 
@@ -88,7 +88,7 @@ COCO는 이 포크가 지원하는 4번째 포맷이며, 나머지 셋(PascalVOC
 - **이미지 분류(Good/Bad, `g`/`b`)로 이미지를 옮기면 COCO 데이터셋의 항목은 그대로 남는다.** COCO는
   이미지별 사이드카가 없어서(다른 이미지들의 항목까지 들어있는 공용 파일이라) 함께 옮길 파일이 없다.
   분류 후 상태바에 "COCO dataset entry left in place; boxes were not moved" 라고 명시적으로 알린다
-  (`labelImg.py:2881-2885`). 즉 이미지를 옮긴 뒤에는 데이터셋 json에 더 이상 존재하지 않는 경로를 가리키는
+  (`labelImg.py:2901-2905`). 즉 이미지를 옮긴 뒤에는 데이터셋 json에 더 이상 존재하지 않는 경로를 가리키는
   고아 항목이 남으므로, 필요하면 수동으로 정리해야 한다. 같은 이유로 이미지 파일을 앱 밖에서 직접
   옮기거나 이름을 바꿔도 데이터셋 항목은 따라가지 않는다 — 새 경로는 새 항목으로 다시 저장해야 한다.
 - COCO 저장에는 YOLO처럼 **"default class"(single-class) 기능이 참조되지 않는다**(다른 포맷과 동일한

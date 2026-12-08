@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 import json
 import ntpath
 import os
@@ -68,19 +69,31 @@ def _simulate_case_alias(monkeypatch, original, alias):
         return
     # Expose both spellings without letting realpath collapse them on POSIX.
     alias.write_bytes(original.read_bytes())
-    pair = {original, alias}
-    samefile = os.path.samefile
+    stat = os.stat
 
-    def case_alias(left, right):
-        if {Path(left), Path(right)} == pair and original.exists() and alias.exists():
-            return True
-        return samefile(left, right)
+    def case_alias(path, *args, **kwargs):
+        return stat(original if path == str(alias) or path == alias else path, *args, **kwargs)
 
-    monkeypatch.setattr(os.path, 'samefile', case_alias)
+    monkeypatch.setattr(os, 'stat', case_alias)
 
 
+def _simulate_zero_file_ids(monkeypatch):
+    stat = os.stat
+
+    def zero_file_ids(path, *args, **kwargs):
+        info = stat(path, *args, **kwargs)
+        fields = list(info)
+        fields[1:3] = [0, 0]
+        extras = {name: getattr(info, name) for name in dir(info)
+                  if name.startswith('st_') and name not in ('st_ino', 'st_dev')}
+        return os.stat_result(fields, extras)
+
+    monkeypatch.setattr(os, 'stat', zero_file_ids)
+
+
+@pytest.mark.parametrize('file_ids', ['valid-ids', 'zero-ids'])
 @pytest.mark.parametrize('peer_location', ['same-directory', 'scanned-legacy'])
-def test_voc_case_alias_refuses_foreign_save(dataset, open_session, dialogs, monkeypatch, peer_location):
+def test_voc_case_alias_refuses_foreign_save(dataset, open_session, dialogs, monkeypatch, peer_location, file_ids):
     root, output = dataset
     if peer_location == 'same-directory':
         owner, other = _make_images(root, 'B.jpg', 'b.png')
@@ -100,6 +113,13 @@ def test_voc_case_alias_refuses_foreign_save(dataset, open_session, dialogs, mon
         published.replace(original)
     alias = output / 'b.xml'
     _simulate_case_alias(monkeypatch, original, alias)
+    if file_ids == 'zero-ids':
+        _simulate_zero_file_ids(monkeypatch)
+        # Model a volume that accepts both spellings without canonicalizing them.
+        annotation_key = labelimg._annotation_key
+        spellings = {str(original), str(alias)}
+        monkeypatch.setattr(labelimg, '_annotation_key',
+                            lambda path: path if path in spellings else annotation_key(path))
     before = _snapshot(root, output)
 
     _select(window, other)
@@ -133,6 +153,53 @@ def test_voc_case_variants_stay_independent_on_case_sensitive_volume(dataset, op
     _edit(session, [], 'lowercase edit')
     assert window.save_file() is True and not answers.overwrites
     assert sidecars[0].read_bytes() == untouched and b'<name>lowercase edit</name>' in sidecars[1].read_bytes()
+
+
+def test_zero_file_ids_do_not_grant_voc_ownership(dataset, open_session, dialogs, monkeypatch):
+    root, output = dataset
+    owner, other = _make_images(root, 'a.jpg', 'a.png')
+    sidecar = output / 'a.xml'
+    _voc_file(sidecar, owner, 'jpg label', str(owner))
+    before = _snapshot(root, output)
+    _simulate_zero_file_ids(monkeypatch)
+    session = open_session(root, output)
+    window = session.window
+    answers = dialogs(window)
+
+    _select(window, other)
+    assert _canvas_labels(window) == [] and str(owner) in window.statusBar().currentMessage()
+    _edit(session, [], 'foreign edit')
+    assert window.save_file() is False
+    assert session.errors and str(owner) in session.errors[-1][1] and not answers.overwrites
+    assert _snapshot(root, output) == before
+
+    _select(window, owner)
+    assert _canvas_labels(window) == ['jpg label']
+    _edit(session, [], 'owner edit')
+    assert window.save_file() is True and not answers.overwrites
+    assert b'<name>owner edit</name>' in sidecar.read_bytes()
+    assert _snapshot(root) == {owner: before[owner], other: before[other]}
+
+
+def test_equal_file_path_keys_bypass_stat(dataset, monkeypatch):
+    root, _ = dataset
+    path = str(root / 'a.jpg')
+    alias = str(root / 'nested' / '..' / 'a.jpg')
+
+    def unavailable(*args, **kwargs):
+        raise PermissionError('File ID unavailable')
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, 'stat', unavailable)
+        same = labelimg._same_existing_file(path, alias)
+    assert same is True
+
+
+def test_zero_volume_id_is_unknown_on_windows(monkeypatch):
+    info = SimpleNamespace(st_ino=123, st_dev=0)
+    windows_os = SimpleNamespace(**{**vars(os), 'name': 'nt', 'stat': lambda path: info})
+    monkeypatch.setattr(labelimg, 'os', windows_os)
+    assert not labelimg._same_existing_file('left.jpg', 'right.jpg')
 
 
 def test_shared_voc_path_alias_is_owned(dataset, open_session, dialogs):
@@ -173,6 +240,30 @@ def test_directory_named_like_image_is_not_a_sharer(dataset, open_session, dialo
     _edit(session, [], 'updated')
     assert window.save_file() is True and not answers.overwrites
     assert b'<name>updated</name>' in sidecar.read_bytes()
+
+
+def test_sidecar_scan_skips_unreadable_entry_and_finds_real_peer(dataset, open_session, dialogs, monkeypatch):
+    root, output = dataset
+    owner, other = _make_images(root, 'a.jpg', 'a.png')
+    _voc_file(output / 'a.xml', owner, 'jpg label', str(owner))
+    session = open_session(save_dir=output)
+    window = session.window
+    dialogs(window)
+    scandir = os.scandir
+
+    def is_file():
+        raise PermissionError('Cannot inspect this entry')
+
+    def entries_with_error(path):
+        if path != str(root):
+            return scandir(path)
+        with scandir(path) as entries:
+            return nullcontext([SimpleNamespace(name='a.jpeg', is_file=is_file), *entries])
+
+    monkeypatch.setattr(os, 'scandir', entries_with_error)
+    _select(window, other)
+    assert not window.m_img_list and _canvas_labels(window) == []
+    assert 'it belongs to "%s"' % owner in window.statusBar().currentMessage()
 
 
 def test_existing_nonimage_path_falls_back_to_voc_filename(dataset, open_session, dialogs):
@@ -532,6 +623,32 @@ def test_shared_yolo_overwrite_prompts_without_a_directory_scan(
     assert sidecar.read_bytes().startswith(b'1 ') and dictionary.read_bytes() == b'car\nbike\n'
 
 
+def test_save_as_prompts_for_shared_case_variant_legacy_yolo(dataset, open_session, dialogs, monkeypatch):
+    root, output = dataset
+    [image] = _make_images(root, 'train/B.jpg')
+    sidecar, alias = output / 'B.txt', output / 'b.txt'
+    sidecar.write_bytes(OLD_ANNOTATION)
+    (output / 'classes.txt').write_bytes(b'car\n')
+    _simulate_case_alias(monkeypatch, sidecar, alias)
+    annotation_key = labelimg._annotation_key
+    monkeypatch.setattr(labelimg, '_annotation_key',
+                        lambda path: annotation_key(str(sidecar) if path == str(alias) else path))
+    session = open_session(root, output, format_=FORMAT_YOLO)
+    window = session.window
+    answers = dialogs(window)
+    assert window.file_path == str(image) and _canvas_labels(window) == ['car']
+    [peer] = _make_images(root, 'train/b.png')
+    before = _snapshot(root, output)
+    monkeypatch.setattr(window, 'save_file_dialog', lambda **kwargs: str(alias.with_suffix('')))
+    _edit(session, ['car'], 'bike')
+
+    assert window.save_file_as() is False
+    assert len(answers.overwrites) == 1
+    path, reason = answers.overwrites[0]
+    assert path == alias and 'Multiple images share' in reason and str(peer) in reason
+    assert window.dirty and _snapshot(root, output) == before
+
+
 def test_classify_rechecks_shared_yolo_created_by_yes_save(dataset, open_session, dialogs):
     root, output = dataset
     image, other = _make_images(root, 'a.jpg', 'a.png')
@@ -660,12 +777,43 @@ def test_classify_rechecks_sidecars_changed_during_move_confirmation(dataset, op
     assert other.name in session.errors[-1][1]
 
 
+def test_classify_rechecks_new_sharer_during_move_confirmation(dataset, open_session, dialogs, monkeypatch):
+    root, output = dataset
+    image, other = _make_images(root, 'a.jpg', 'a.png')
+    sidecar = output / 'a.txt'
+    sidecar.write_bytes(OLD_ANNOTATION)
+    (output / 'classes.txt').write_bytes(b'car\n')
+    session = open_session(root, output, format_=FORMAT_YOLO)
+    window = session.window
+    answers = dialogs(window)
+    new_peer = root / 'a.bmp'
+    before = _snapshot(root, output)
+
+    def confirm_move(path, reason):
+        answers.moves.append((Path(path), reason))
+        _make_images(root, new_peer.name)
+        before[new_peer] = new_peer.read_bytes()
+        return True
+
+    monkeypatch.setattr(window, '_confirm_shared_sidecar_move', confirm_move)
+    _classify(window, 'g')
+
+    assert len(answers.moves) == 1
+    path, reason = answers.moves[0]
+    assert path == sidecar and str(other) in reason and str(new_peer) not in reason
+    assert session.errors and 'changed during confirmation' in session.errors[-1][1]
+    assert str(new_peer) in session.errors[-1][1]
+    assert window.file_path == str(image) and not window.classify_history
+    assert _snapshot(root, output) == before and not root.with_name(root.name + '_good').exists()
+
+
 @pytest.mark.parametrize('content', [
     pytest.param(b'{not json', id='syntax'),
     pytest.param(b'[{"annotations": []}]', id='missing-image'),
     pytest.param(b'{}', id='not-a-list'),
     pytest.param(b'[{"image": "a.jpg", "annotations": [null]}]', id='invalid-annotation'),
     pytest.param(b'[{"image": "", "annotations": []}]', id='empty-image'),
+    pytest.param(b'[]', id='empty-list'),
 ])
 def test_unreadable_shared_createml_confirms_before_move(dataset, open_session, dialogs, monkeypatch, content):
     root, output = dataset
@@ -697,11 +845,12 @@ def test_unreadable_shared_createml_confirms_before_move(dataset, open_session, 
     assert _snapshot(destination) == {destination / image.name: before[image], destination / sidecar.name: content}
 
 
-def test_unreadable_unshared_createml_moves_without_confirmation(dataset, open_session, dialogs):
+@pytest.mark.parametrize('content', [pytest.param(b'{not json', id='syntax'), pytest.param(b'[]', id='empty-list')])
+def test_unreadable_unshared_createml_moves_without_confirmation(dataset, open_session, dialogs, content):
     root, output = dataset
     [image] = _make_images(root, 'a.jpg')
     sidecar = output / 'a.json'
-    sidecar.write_bytes(b'{not json')
+    sidecar.write_bytes(content)
     before = _snapshot(root, output)
     session = open_session(root, output, format_=FORMAT_CREATEML)
     answers = dialogs(session.window)
@@ -709,6 +858,32 @@ def test_unreadable_unshared_createml_moves_without_confirmation(dataset, open_s
     destination = root.with_name(root.name + '_good')
     assert not answers.moves and not _snapshot(root, output)
     assert _snapshot(destination) == {destination / image.name: before[image], destination / sidecar.name: before[sidecar]}
+
+
+def test_classify_asks_before_moving_permission_denied_createml(dataset, open_session, dialogs, monkeypatch):
+    root, output = dataset
+    image, other = _make_images(root, 'a.jpg', 'a.png')
+    sidecar = output / 'a.json'
+    _legacy_file(sidecar, image, label='car')
+    session = open_session(root, output, format_=FORMAT_CREATEML)
+    window = session.window
+    answers = dialogs(window)
+    before = _snapshot(root, output)
+    load_annotations = labelimg.load_create_ml_annotations
+
+    def permission_denied(path):
+        if Path(path) == sidecar:
+            raise PermissionError('Cannot open this annotation')
+        return load_annotations(path)
+
+    monkeypatch.setattr(labelimg, 'load_create_ml_annotations', permission_denied)
+    _classify(window, 'g')
+
+    assert len(answers.moves) == 1
+    path, reason = answers.moves[0]
+    assert path == sidecar and 'unknown image owner' in reason and str(other) in reason
+    assert window.file_path == str(image) and not window.classify_history
+    assert _snapshot(root, output) == before and not root.with_name(root.name + '_good').exists()
 
 
 def test_unreadable_createml_still_vetoes_move_with_known_other_entry(dataset, open_session, dialogs):

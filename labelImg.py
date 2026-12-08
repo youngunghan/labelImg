@@ -341,10 +341,18 @@ def read_legacy_voc_path(xml_path):
 
 
 def _same_existing_file(left, right):
+    """Compare paths, returning None when existing files have unreliable IDs."""
+    if _path_key(left) == _path_key(right):
+        return True
     try:
-        return os.path.samefile(left, right)
+        left_info, right_info = os.stat(left), os.stat(right)
     except OSError:
         return False
+    if not left_info.st_ino or not right_info.st_ino:
+        return None
+    if os.name == 'nt' and (not left_info.st_dev or not right_info.st_dev):
+        return None
+    return os.path.samestat(left_info, right_info)
 
 
 def _sharing_images(image_path, sidecar, scanned_images, image_root, save_dir):
@@ -360,18 +368,31 @@ def _sharing_images(image_path, sidecar, scanned_images, image_root, save_dir):
 
     def shares_sidecar(other):
         primary, legacy = annotation_stems(other, image_root, save_dir)
-        return any(_annotation_key(slot + suffix) == target or _same_existing_file(slot + suffix, sidecar)
-                   for slot in (primary, legacy) if slot is not None)
+        for slot in (primary, legacy):
+            if slot is None:
+                continue
+            path = slot + suffix
+            key = _annotation_key(path)
+            if key == target:
+                return True
+            same = _same_existing_file(path, sidecar)
+            # Both spellings exist, but the filesystem could not distinguish them.
+            if same or (same is None and key.casefold() == target.casefold()):
+                return True
+        return False
 
     try:
         with os.scandir(directory) as entries:
             for entry in entries:
                 other_stem, ext = os.path.splitext(entry.name)
                 other_stem = other_stem.casefold()
-                if other_stem == stem and ext.lower() in extensions and entry.is_file():
-                    other = _path_key(entry.path)
-                    if other not in owners and shares_sidecar(other):
-                        owners[other] = entry.path
+                try:
+                    if other_stem == stem and ext.lower() in extensions and entry.is_file():
+                        other = _path_key(entry.path)
+                        if other not in owners and shares_sidecar(other):
+                            owners[other] = entry.path
+                except OSError:
+                    continue
     except OSError:
         pass
 
@@ -402,8 +423,7 @@ def _shared_voc_owner(path, image_path, owners):
             and (os.name != 'nt' or os.path.splitdrive(recorded)[0])):
         if _same_existing_file(recorded, image_path):
             return image_path, None
-        if _path_key(recorded) == _path_key(image_path) or (os.path.isfile(recorded)
-                and os.path.splitext(recorded)[1].lower() in _image_extensions()):
+        if os.path.isfile(recorded) and os.path.splitext(recorded)[1].lower() in _image_extensions():
             return owners.get(_path_key(recorded), recorded), None
     if filename:
         matches = [owner for owner in owners if os.path.basename(owner) == os.path.normcase(filename)]
@@ -2901,7 +2921,7 @@ class MainWindow(QMainWindow, WindowMixin):
         if others:
             return ('Cannot classify with CreateML annotation "%s". It also contains entries for %s.' % (
                 path, ', '.join('"%s"' % other for other in others)), True)
-        return None, readable and all(entry['image'] for entry in entries)
+        return None, readable and bool(entries) and all(entry['image'] for entry in entries)
 
     def _confirm_shared_sidecar_move(self, path, reason):
         dialog = QMessageBox(QMessageBox.Warning, 'Move shared annotation?',
