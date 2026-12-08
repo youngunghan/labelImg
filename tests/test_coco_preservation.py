@@ -301,7 +301,12 @@ def test_unbound_destination_omits_displayed_crowd(corpus, monkeypatch, route):
         assert w.import_coco_dialog()
     elif route != 'export-empty':
         _dir_picker(monkeypatch, target.parent)
-        assert w.change_save_dir_dialog()
+        prompted_in = []
+        with monkeypatch.context() as prompt_patch:
+            prompt_patch.setattr(w, 'discard_changes_dialog',
+                                 lambda: prompted_in.append(w.default_save_dir) or QMessageBox.No)
+            assert w.change_save_dir_dialog()
+        assert prompted_in == [str(c.output)]
     assert w._coco_context is backup and w.shapes_to_items[crowd] is item
     if route == 'export-empty':
         w.label_hist = ['person']

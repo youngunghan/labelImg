@@ -32,7 +32,7 @@ labelImg는 같은 화면 작업 결과를 **네 가지 포맷**으로 저장할
 
 ### YOLO — 학습기 친화적 정규화 txt + classes.txt
 
-한 줄에 박스 하나를 `class_index cx cy w h`로 쓴다. 좌표는 이미지 크기로 정규화해 소수점 여섯 자리로 기록한다(`libs/yolo_io.py:251`). 라벨 TXT 바로 옆의 `classes.txt`에서 0부터 시작하는 인덱스를 이름에 대응시킨다(`libs/yolo_io.py:264-266, 289-290, 303`). YOLO에는 difficult가 없어 다시 읽으면 항상 `False`다(`libs/yolo_io.py:323-324`).
+한 줄에 박스 하나를 `class_index cx cy w h`로 쓴다. 좌표는 이미지 크기로 정규화해 소수점 여섯 자리로 기록한다(`libs/yolo_io.py:255`). 라벨 TXT 바로 옆의 `classes.txt`에서 0부터 시작하는 인덱스를 이름에 대응시킨다(`libs/yolo_io.py:268-270, 293-294, 307`). YOLO에는 difficult가 없어 다시 읽으면 항상 `False`다(`libs/yolo_io.py:327-328`).
 
 기존 사전 순서는 이전에 쓴 모든 유효한 ID가 가리키는 이름을 결정한다. 새 이름만 끝에 추가하면 이 참조가 유지된다. 중복 인덱스도 남겨 두고, 새 박스에는 같은 이름의 첫 번째 ID를 쓴다. 읽기 결과가 같은 사전의 바이트는 유지한다. 읽을 때 사전 양끝의 빈 줄은 인덱스를 차지하지 않으므로 확장 시 사라질 수 있다.
 
@@ -76,7 +76,7 @@ CreateML과 COCO는 `.json` 확장자를 공유한다. 사이드카와 Open Anno
 
 네 Reader는 모두 **같은 5-튜플** `(label, points, line_color, fill_color, difficult)`을 반환한다(예: `libs/pascal_voc_io.py:133`, COCO는 `libs/coco_io.py:841-866`). 색 두 자리는 `None`이라 색 결정은 상위(MainWindow/Shape 기본색·`generate_color_by_text`)에 위임된다. `points`는 `[(xmin,ymin),(xmax,ymin),(xmax,ymax),(xmin,ymax)]` 시계방향 4코너로 통일돼, MainWindow의 라벨 로드 경로가 포맷과 무관하게 동작한다.
 
-writer 인터페이스는 완전히 대칭이 아니다. `PascalVocWriter`·`YOLOWriter`·`COCOWriter`는 `add_bnd_box(x_min, y_min, x_max, y_max, name, difficult)`로 박스를 모은 뒤 `save()`로 직렬화한다(COCO는 `libs/coco_io.py:630-637`, `:781`). `YOLOWriter.save()`와 `COCOWriter.save()`는 둘 다 `class_list`를 추가로 받지만(`libs/yolo_io.py:184`, `libs/coco_io.py:781`) 쓰임이 다르다 — YOLO는 인덱스를 매기려고, COCO는 `category_id` 매핑을 만들려고(`sync_categories`, `libs/coco_io.py:639-651`) 받는다. 셋 다 `target_file`을 받지만 VOC/YOLO는 `None`이면 `self.filename` 기반 경로로 조용히 대체하는 데 반해(`libs/pascal_voc_io.py:112-113`, `libs/yolo_io.py:190-191`), COCO는 `target_file`이 없으면 **바로 예외**를 던진다(`COCOParseError`, `libs/coco_io.py:44-51`) — 데이터셋 레인에는 "이미지 stem으로 대체" 같은 폴백 경로 자체가 없기 때문이다. 반면 `CreateMLWriter`는 `add_bnd_box`가 없다 — 생성자에서 `shapes` 리스트를 통째로 받아(`libs/create_ml_io.py:44`) `write()`(`libs/create_ml_io.py:64`)로 직렬화하고, `class_list`는 받지 않는다(`LabelFile.save_create_ml_format`이 인자로 받지만 writer에 전달하지 않음, `libs/labelFile.py:41`).
+writer 인터페이스는 완전히 대칭이 아니다. `PascalVocWriter`·`YOLOWriter`·`COCOWriter`는 `add_bnd_box(x_min, y_min, x_max, y_max, name, difficult)`로 박스를 모은 뒤 `save()`로 직렬화한다(COCO는 `libs/coco_io.py:630-637`, `:781`). `YOLOWriter.save()`와 `COCOWriter.save()`는 둘 다 `class_list`를 추가로 받지만(`libs/yolo_io.py:188`, `libs/coco_io.py:781`) 쓰임이 다르다 — YOLO는 인덱스를 매기려고, COCO는 `category_id` 매핑을 만들려고(`sync_categories`, `libs/coco_io.py:639-651`) 받는다. 셋 다 `target_file`을 받지만 VOC/YOLO는 `None`이면 `self.filename` 기반 경로로 조용히 대체하는 데 반해(`libs/pascal_voc_io.py:112-113`, `libs/yolo_io.py:194-195`), COCO는 `target_file`이 없으면 **바로 예외**를 던진다(`COCOParseError`, `libs/coco_io.py:44-51`) — 데이터셋 레인에는 "이미지 stem으로 대체" 같은 폴백 경로 자체가 없기 때문이다. 반면 `CreateMLWriter`는 `add_bnd_box`가 없다 — 생성자에서 `shapes` 리스트를 통째로 받아(`libs/create_ml_io.py:44`) `write()`(`libs/create_ml_io.py:64`)로 직렬화하고, `class_list`는 받지 않는다(`LabelFile.save_create_ml_format`이 인자로 받지만 writer에 전달하지 않음, `libs/labelFile.py:41`).
 
 ## 설계상 함정 / 비대칭 (요약)
 

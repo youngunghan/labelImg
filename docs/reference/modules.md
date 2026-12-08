@@ -38,7 +38,7 @@
 | `file_item_double_clicked` / `delete_image` | `:1328` / `:2684` | 파일 목록의 더블 클릭은 자동 저장 또는 미저장 확인을 거친다. Delete Image는 파일명과 편집 처리 여부를 확인하고 이미지 파일만 삭제한다. |
 | `save_file` / `save_file_as` / `_save_file` | `:2327` / `:2345` / `:2372` | 일반 저장은 `annotation_stems`(`:170-187`)로 경로를 계산. Save As는 지정 경로. `_save_file`은 성공 후 수정 상태를 지우고 실제 경로를 표시 |
 | `yolo_dataset_classes_context` / `may_continue` | `:969` / `:2705` | YOLO 사전 및 고아 후보 전달 · 미저장 확인에서 Yes의 경우 저장 성공 여부 반환 |
-| `classify_current_image` / `undo_classify` / `create_classify_actions` / `edit_classify_categories` / `rebuild_classify_actions` | `:2731` / `:2928` / `:3006` / `:3019` / `:3078` | (로컬 확장) 사용자 정의 카테고리(기본 g→good·b→bad, `SETTING_CLASSIFY_TARGETS`) 단축키로 현재 이미지+라벨(.xml/.txt/.json)을 형제 폴더 `<폴더>_<이름>`으로 이동 후 다음 이미지 표시, Ctrl+Z로 직전 분류 원복. File > Edit Classify Categories로 카테고리를 라이브 편집(메뉴/단축키 재구성, 재시작 불필요). 기본 사이드카 또는 선택된 절대 경로 일치 플랫 VOC를 함께 옮기고, 남은 플랫 파일은 상태바에 경로를 표시한다. 대상 stem이 충돌하면 이미지와 사이드카에 같은 새 stem을 부여한다. YOLO 사전은 이동 전에 검증하고, Undo는 원래 경로와 분류한 파일을 확인한 뒤 미저장 확인을 거쳐 파일을 복원한다. 내부 헬퍼 `_cleanup_dest_dir` `:2965` / `_taken` `:3039` / `_rollback` `:3070` |
+| `classify_current_image` / `undo_classify` / `create_classify_actions` / `edit_classify_categories` / `rebuild_classify_actions` | `:2731` / `:2928` / `:3006` / `:3019` / `:3078` | (로컬 확장) 사용자 정의 카테고리(기본 g→good·b→bad, `SETTING_CLASSIFY_TARGETS`) 단축키로 현재 이미지+라벨(.xml/.txt/.json)을 형제 폴더 `<폴더>_<이름>`으로 이동 후 다음 이미지 표시, Ctrl+Z로 직전 분류 원복. File > Edit Classify Categories로 카테고리를 라이브 편집(메뉴/단축키 재구성, 재시작 불필요). 기본 사이드카 또는 선택된 절대 경로 일치 플랫 VOC를 함께 옮기고, 남은 플랫 파일은 상태바에 경로를 표시한다. 대상 stem이 충돌하면 이미지와 사이드카에 같은 새 stem을 부여한다. YOLO 사전은 이동 전에 검증하고, Undo는 원래 경로와 분류한 파일을 확인한 뒤 미저장 확인을 거쳐 파일을 복원한다. 내부 헬퍼 `_cleanup_dest_dir` `:2967` / `_taken` `:3041` / `_rollback` `:3072` |
 | `get_persistent_classes_file` / `edit_default_classes` / `reload_predefined_classes` | `:2780` / `:2800` / `:2819` | (로컬 확장) `predefined_classes.txt` 영속 경로 결정(frozen exe면 exe 옆 파일, 없으면 번들 기본으로 부트스트랩) · Edit Default Classes 다이얼로그(Ctrl+Shift+E, 저장 후 리로드) · 클래스 목록 리로드(`label_hist`·`default_label`·`LabelDialog`·기본라벨 콤보 갱신) |
 | `_read_annotation` / `_load_annotation` | `:2846` / `:2981` | 리더를 선택하고 검증된 박스를 표시한다. 현재 이미지에서 로드에 실패한 파일의 경로는 저장 거부 집합에 들어간다. |
 | `import_coco_dialog` / `export_coco_dialog` | `:3034` / `:3064` | Import는 선택한 데이터셋을 검증한 후 포맷과 저장 대상을 갱신한다. Export는 현재 이미지를 지정한 파일에 병합한다. |
@@ -46,11 +46,11 @@
 
 주의: 소스가 수정되면 (특히 후반부) 라인 번호가 밀릴 수 있다 — 정확한 위치는 심볼명 검색으로 재확인한다.
 
-## `libs/canvas.py` (769줄) — `Canvas(QWidget)`
+## `libs/canvas.py` (768줄) — `Canvas(QWidget)`
 
 드로잉/편집 캔버스. 시그널 7종: `zoomRequest`,`lightRequest`,`scrollRequest`,`newShape`,`selectionChanged`,`shapeMoved`,`drawingPolygon`(`:24-31`). 모드 `CREATE,EDIT`(`:33`), `epsilon=24.0`(정점 근접).
 
-주요 메서드: `mouseMoveEvent`(`:114`)·`mousePressEvent`(`:265`)·`mouseReleaseEvent`(`:285`)·`handle_drawing`(`:331`)·`finalise`(`:588`)·`bounded_move_vertex`(`:412`)·`bounded_move_shape`(`:450`)·`select_shape`/`select_shape_point`(`:364`/`:375`)·`paintEvent`(`:509`)·`transform_pos`(`:571`)·`wheelEvent`(`:619`)·`keyPressEvent`(`:643`)·`load_pixmap`(`:729`)·`load_shapes`(`:734`).
+주요 메서드: `mouseMoveEvent`(`:114`)·`mousePressEvent`(`:265`)·`mouseReleaseEvent`(`:285`)·`handle_drawing`(`:331`)·`finalise`(`:588`)·`bounded_move_vertex`(`:412`)·`bounded_move_shape`(`:450`)·`select_shape`/`select_shape_point`(`:364`/`:375`)·`paintEvent`(`:509`)·`transform_pos`(`:571`)·`wheelEvent`(`:619`)·`keyPressEvent`(`:643`)·`load_pixmap`(`:728`)·`load_shapes`(`:733`).
 
 ## `libs/shape.py` (247줄) — `Shape`
 
@@ -85,7 +85,7 @@
 | 파일 | 클래스 | 위치 |
 |---|---|---|
 | `libs/pascal_voc_io.py` (180줄) | `PascalVocWriter` / `PascalVocReader` | `:15` / `:127` |
-| `libs/yolo_io.py` (344줄) | `YoloParseError` / `YoloSaveError` / `parse_yolo_classes` / `YOLOWriter` / `YoloReader` | `:18` / `:22` / `:26` / `:151` / `:256` |
+| `libs/yolo_io.py` (348줄) | `YoloParseError` / `YoloSaveError` / `parse_yolo_classes` / `YOLOWriter` / `YoloReader` | `:20` / `:24` / `:28` / `:155` / `:260` |
 | `libs/create_ml_io.py` (160줄) | `CreateMLWriter` / `CreateMLReader` | `:13` / `:96` |
 | `libs/coco_io.py` (868줄, 포크) | `COCOParseError` / `COCOWriter` / `COCOReader` | `:44` / `:618` / `:822` |
 

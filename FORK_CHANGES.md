@@ -32,10 +32,10 @@
   has reader-valid rows; an existing destination dictionary must match every
   class index used by that label or classify is refused before any move. Undo
   removes a copied dictionary only if it is unchanged and no other label needs
-  it (`labelImg.py:2731-2910`, `2886-2961`, `labelImg.py:248-304`).
-- YOLO row parsing moved into `parse_yolo_row` (`libs/yolo_io.py:327-335`), so
+  it (`labelImg.py:2733-2912`, `2886-2961`, `labelImg.py:248-304`).
+- YOLO row parsing moved into `parse_yolo_row` (`libs/yolo_io.py:331-339`), so
   classify uses the reader's exact rules; reader behaviour is unchanged
-  (`libs/yolo_io.py:294-324`).
+  (`libs/yolo_io.py:298-328`).
 - `libs/__init__.py` now reports `1.8.6+fork.9` (PEP 440 local version). Tags
   replace `+` with `-` after prefixing `v` (`v1.8.6-fork.9`). `release.yml`
   rejects a mismatching tag via `tools/check_release_version.py` and passes the
@@ -343,7 +343,7 @@ Effort: **S** small / **M** medium / **L** large.
 
 1. ~~**[M] YOLO reader crash-safety**~~ — **done (2026-07-07)**: missing `classes.txt`
    raises `YoloParseError` → error dialog; malformed lines are skipped and counted
-   (`libs/yolo_io.py:275-338`, `labelImg.py:2241-2247, 2182-2196, 3246-3263`), with regression tests.
+   (`libs/yolo_io.py:279-342`, `labelImg.py:2241-2247, 2182-2196, 3246-3263`), with regression tests.
 2. ~~**[S] Consistent text encodings**~~ — **done (2026-07-08)**: all YOLO and
    CreateML I/O call sites now read/write UTF-8; non-ASCII labels round-trip
    (regression-tested with Korean labels).

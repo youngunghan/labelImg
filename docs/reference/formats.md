@@ -93,13 +93,13 @@ Windows에서는 더 깊게 미러링된 경로가 `MAX_PATH` 한도를 넘기 �
 <class_index> <x_center> <y_center> <width> <height>
 ```
 
-- 출력 포맷 `"%d %.6f %.6f %.6f %.6f\n"` (`yolo_io.py:251`).
+- 출력 포맷 `"%d %.6f %.6f %.6f %.6f\n"` (`yolo_io.py:255`).
 - 모두 **0~1 정규화**:
   - `x_center = (x_min + x_max) / 2 / img_size[1]`
   - `y_center = (y_min + y_max) / 2 / img_size[0]`
   - `w = (x_max - x_min) / img_size[1]`
-  - `h = (y_max - y_min) / img_size[0]` (`yolo_io.py:174-178`)
-- 역변환(읽기): `cx ± w/2`, `cy ± h/2`를 `[0,1]`로 클램프 후 너비·높이를 곱하고 `round` (`yolo_io.py:303-311`).
+  - `h = (y_max - y_min) / img_size[0]` (`yolo_io.py:178-182`)
+- 역변환(읽기): `cx ± w/2`, `cy ± h/2`를 `[0,1]`로 클램프 후 너비·높이를 곱하고 `round` (`yolo_io.py:307-315`).
 
 사이드카 `classes.txt` — 라벨 txt와 **같은 디렉터리**에 저장:
 
@@ -110,8 +110,8 @@ dog
 ```
 
 - 한 줄당 클래스명, **줄 번호(0부터) = `class_index`**.
-- 기존 인덱스는 중복과 중간 빈 줄까지 보존한다. 새 이름은 클래스 목록 순서, 박스 순서로 사본 끝에 추가한다. 새 박스는 같은 이름의 첫 번째 ID를 사용한다(`yolo_io.py:181-183, 213-218`).
-- 기본 Reader는 어노테이션의 실제 경로 옆 사전을 읽는다(`yolo_io.py:264-266`). `classes.txt`를 `strip('\n').split('\n')`로 로드해 `self.classes[int(class_index)]`로 라벨 조회(`yolo_io.py:27,290,303`).
+- 기존 인덱스는 중복과 중간 빈 줄까지 보존한다. 새 이름은 클래스 목록 순서, 박스 순서로 사본 끝에 추가한다. 새 박스는 같은 이름의 첫 번째 ID를 사용한다(`yolo_io.py:185-187, 217-222`).
+- 기본 Reader는 어노테이션의 실제 경로 옆 사전을 읽는다(`yolo_io.py:268-270`). `classes.txt`를 `strip('\n').split('\n')`로 로드해 `self.classes[int(class_index)]`로 라벨 조회(`yolo_io.py:29,294,307`).
 
 | 저장 조건 | 동작 |
 |---|---|
@@ -125,12 +125,12 @@ dog
 
 루트 `classes.txt`를 새로 만들 때, 하위 폴더에 `notes.png`가 있으면 루트의 무관한 문서 `R/notes.txt`도 검사한다(`S = R` 예시). 공백 이외의 내용이 있거나 읽기 또는 UTF-8 디코딩에 실패하면 고아 어노테이션 오류를 표시하고 저장을 거부한다. 어노테이션과 클래스 사전은 쓰지 않는다.
 
-모든 출력은 먼저 각 대상 폴더의 임시 파일에 준비한다. 교체 순서는 루트 사전 → 인접 사전 → 라벨 TXT다. 나중 교체가 실패해도 이미 반영된 사전의 접두사는 이전에 유효했던 ID를 보존한다. 저장 트리 하나에 YOLO 쓰기 세션 하나를 사용한다. 동시 쓰기나 전원 장애에 대한 파일 간 트랜잭션은 제공하지 않는다. 스캔에서 얻은 경로 목록을 재사용하고 사전은 저장할 때마다 읽는다. `os.replace`로 교체할 `classes.txt`나 어노테이션이 심볼릭 링크라면 링크 자체가 일반 파일로 바뀌며 링크 대상의 내용은 유지된다(`YOLOWriter.save`, `yolo_io.py:190-253`).
+모든 출력은 먼저 각 대상 폴더의 임시 파일에 준비한다. 교체 순서는 루트 사전 → 인접 사전 → 라벨 TXT다. 나중 교체가 실패해도 이미 반영된 사전의 접두사는 이전에 유효했던 ID를 보존한다. 저장 트리 하나에 YOLO 쓰기 세션 하나를 사용한다. 동시 쓰기나 전원 장애에 대한 파일 간 트랜잭션은 제공하지 않는다. 스캔에서 얻은 경로 목록을 재사용하고 사전은 저장할 때마다 읽는다. `os.replace`로 교체할 `classes.txt`나 어노테이션이 심볼릭 링크라면 링크 자체가 일반 파일로 바뀌며 링크 대상의 내용은 유지된다(`YOLOWriter.save`, `yolo_io.py:194-257`).
 
 주의:
 - **difficult는 저장되지 않으며 읽을 때 항상 `False`** (`yolo_io.py:340-341`).
-- (2026-07-08 통일) 저장(`yolo_io.py:231,252`)은 라벨 txt와 `classes.txt` 모두 `DEFAULT_ENCODING`(utf-8)으로 고정됐다 — 비ASCII 클래스명이 플랫폼과 무관하게 라운드트립된다. (이전에는 `classes.txt`와 읽기 경로가 OS 로케일을 따라 한국어 Windows(cp949)에서 mojibake/크래시 위험이 있었다.) 읽기는 둘로 나뉜다: 라벨 txt는 `ENCODE_METHOD`(=`DEFAULT_ENCODING`)으로 읽고(`yolo_io.py:318`), `classes.txt`는 하드코딩된 `utf-8-sig`로 읽어(`yolo_io.py:289`) 첫 클래스명 앞의 Windows/Notepad BOM을 제거한다.
-- `parse_yolo_format`은 공백 분리 5필드를 검증하고 **불량 라인(필드 수·숫자 변환·NaN/inf·클래스 인덱스 범위 오류)은 건너뛰며** `skipped_lines`로 집계한다(`yolo_io.py:317-341`, 포크 견고화 2026-07-07 — 상류는 단일 공백 5필드 강제 언패킹이라 한 줄만 틀려도 크래시). 디코딩 가능한 빈 TXT와 공백뿐인 TXT는 사전이 없거나 읽히지 않아도 박스 0개로 읽는다. 공백 외 내용이 있으면 읽을 수 있는 사전이 필요하다(`yolo_io.py:275-286`, `labelImg.py:2182-2196`). 저장 시에는 사전을 검증하며, 다른 사이드카와 함께 발견된 TXT의 불량 행을 버리는 저장에는 확인이 필요하다.
+- (2026-07-08 통일) 저장(`yolo_io.py:235,256`)은 라벨 txt와 `classes.txt` 모두 `DEFAULT_ENCODING`(utf-8)으로 고정됐다 — 비ASCII 클래스명이 플랫폼과 무관하게 라운드트립된다. (이전에는 `classes.txt`와 읽기 경로가 OS 로케일을 따라 한국어 Windows(cp949)에서 mojibake/크래시 위험이 있었다.) 읽기는 둘로 나뉜다: 라벨 txt는 `ENCODE_METHOD`(=`DEFAULT_ENCODING`)으로 읽고(`yolo_io.py:318`), `classes.txt`는 하드코딩된 `utf-8-sig`로 읽어(`yolo_io.py:293`) 첫 클래스명 앞의 Windows/Notepad BOM을 제거한다.
+- `parse_yolo_format`은 공백 분리 5필드를 검증하고 **불량 라인(필드 수·숫자 변환·NaN/inf·클래스 인덱스 범위 오류)은 건너뛰며** `skipped_lines`로 집계한다(`yolo_io.py:321-345`, 포크 견고화 2026-07-07 — 상류는 단일 공백 5필드 강제 언패킹이라 한 줄만 틀려도 크래시). 디코딩 가능한 빈 TXT와 공백뿐인 TXT는 사전이 없거나 읽히지 않아도 박스 0개로 읽는다. 공백 외 내용이 있으면 읽을 수 있는 사전이 필요하다(`yolo_io.py:279-290`, `labelImg.py:2182-2196`). 저장 시에는 사전을 검증하며, 다른 사이드카와 함께 발견된 TXT의 불량 행을 버리는 저장에는 확인이 필요하다.
 
 ---
 
