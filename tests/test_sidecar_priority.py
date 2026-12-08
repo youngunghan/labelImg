@@ -955,16 +955,22 @@ def test_copy_previous_clears_authority_for_shared_sidecar_or_dataset(dataset, o
     first = window._annotation_provenance
     _select(window, png)
     second = window._annotation_provenance
-    assert (first.image_key, second.image_key) == (_key(jpg), _key(png))
-    assert first.image_key != second.image_key and first.key == second.key == _key(target)
     if format_ == FORMAT_COCO:
+        assert (first.image_key, second.image_key) == (_key(jpg), _key(png))
+        assert first.image_key != second.image_key and first.key == second.key == _key(target)
         assert (first.entry.id, second.entry.id) == (1, 2)
     else:
-        # A stale record with the same sidecar key and version cannot authorize the other image.
-        window._annotation_provenance = first
+        # K7: the JPG cannot load the XML. A stale record for the JPG still cannot authorize a save.
+        assert first is None and (second.image_key, second.key) == (_key(png), _key(target))
+        stale = second._replace(image_key=_key(jpg))
+        window._annotation_provenance = stale
         calls = _confirm(monkeypatch, window)
         assert window.save_file() is False and calls == [(str(target), '')]
-        window._annotation_provenance = second
+        calls.clear()
+        assert window.copy_previous_bounding_boxes() is False and calls == [(str(target), '')]
+        assert target.read_bytes() == original and not window.dirty and _canvas_labels(window) == [copied_label]
+        assert window._annotation_provenance is stale and not window._unreadable_annotations
+        return
     calls = _confirm(monkeypatch, window)
     assert window.copy_previous_bounding_boxes() is False and calls == [(str(target), '')]
     assert target.read_bytes() == original and window.dirty and _canvas_labels(window) == [copied_label]

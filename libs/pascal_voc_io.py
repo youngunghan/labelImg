@@ -134,6 +134,25 @@ class PascalVocReader:
         return self.shapes
 
     @staticmethod
+    def read_provenance(file_path):
+        """Return the recorded path and filename without decoding any boxes."""
+        parser = etree.XMLParser(resolve_entities=False, load_dtd=False, no_network=True)
+        try:
+            root = etree.parse(file_path, parser).getroot()
+            if root.tag != 'annotation':
+                raise ValueError('expected an <annotation> root')
+        except (OSError, etree.LxmlError, ValueError) as error:
+            raise ValueError('Invalid VOC annotation "%s": %s' % (file_path, error)) from error
+        paths = root.findall('path')
+        filenames = root.findall('filename')
+        filename = filenames[0].text if len(filenames) == 1 and not len(filenames[0]) else None
+        if not paths:
+            return True, None, filename
+        if len(paths) != 1 or len(paths[0]):
+            return False, None, filename
+        return bool(paths[0].text), paths[0].text, filename
+
+    @staticmethod
     def _parse_object(obj):
         label = obj.findtext('name')
         if not label or obj.find('bndbox') is None:

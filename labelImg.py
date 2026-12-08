@@ -2,6 +2,7 @@
 # -*- coding: utf-8 -*-
 import argparse
 import codecs
+import json
 import math
 import os.path
 import platform
@@ -18,7 +19,6 @@ from itertools import chain
 # Before any PyQt5 import (here and in libs/*): on Windows this binds the
 # process to a current msvcp140.dll so onnxruntime can load alongside Qt.
 import libs.msvc_runtime  # noqa: F401
-from lxml import etree
 
 try:
     from PyQt5.QtGui import *
@@ -72,7 +72,8 @@ SIDECAR_EXTENSIONS = {
     LabelFileFormat.CREATE_ML: JSON_EXT,
 }
 
-_AnnotationScan = namedtuple('_AnnotationScan', 'image_keys stem_index dictionaries orphans governed_orphans')
+_AnnotationScan = namedtuple('_AnnotationScan',
+                             'image_keys stem_index dictionaries orphans governed_orphans sidecar_stems')
 _AnnotationRead = namedtuple('_AnnotationRead', 'shapes verified skipped_lines found_image coco', defaults=(None,))
 _AnnotationObservation = namedtuple('_AnnotationObservation', 'key version')
 _AnnotationProvenance = namedtuple('_AnnotationProvenance', 'image_key key format kind version entry')
@@ -203,6 +204,9 @@ def _is_annotation_sidecar(path):
     return os.path.normcase(os.path.basename(path)) != 'classes.txt' and os.path.isfile(path)
 
 
+_ClassifySidecars = namedtuple('_ClassifySidecars', 'labels retained confirmations coco_target refusal')
+
+
 class _ClassifyMoves(list):
     """Pairs of destination and original paths, plus an optional copied dictionary."""
 
@@ -322,20 +326,55 @@ def _cleanup_classify_dictionary(moves, restored):
 
 def read_legacy_voc_path(xml_path):
     """Return (valid, path), retaining non-absolute paths for diagnostics."""
-    parser = etree.XMLParser(resolve_entities=False, load_dtd=False, no_network=True)
     try:
-        root = etree.parse(xml_path, parser).getroot()
-    except (OSError, etree.LxmlError, ValueError):
+        valid, path, _ = PascalVocReader.read_provenance(xml_path)
+    except ValueError:
         return False, None
-    if root.tag != 'annotation':
-        return False, None
-    paths = root.findall('path')
-    if not paths:
-        return True, None
-    if len(paths) != 1 or len(paths[0]):
-        return False, None
-    path = paths[0].text
-    return bool(path and os.path.isabs(path)), path
+    return valid and (path is None or os.path.isabs(path)), path
+
+
+def _sharing_images(image_path, sidecar, scanned_images, image_root, save_dir):
+    """Find same-stem images in the directory or resolving to this sidecar."""
+    image = _path_key(image_path)
+    directory, name = os.path.split(image)
+    stem = os.path.splitext(name)[0]
+    extensions = _image_extensions()
+    owners = {image}
+    try:
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                other_stem, ext = os.path.splitext(os.path.normcase(entry.name))
+                if other_stem == stem and ext.lower() in extensions and entry.is_file():
+                    owners.add(_path_key(entry.path))
+    except OSError:
+        pass
+
+    suffix = os.path.splitext(sidecar)[1]
+    target = _annotation_key(sidecar)
+    for other in scanned_images:
+        if other in owners:
+            continue
+        primary, legacy = annotation_stems(other, image_root, save_dir)
+        if any(_annotation_key(slot + suffix) == target for slot in (primary, legacy) if slot is not None):
+            owners.add(other)
+    return owners
+
+
+def _shared_voc_owner(path, image_path, owners):
+    try:
+        _, recorded, filename = PascalVocReader.read_provenance(path)
+    except ValueError as error:
+        return None, error
+    if (recorded and os.path.isabs(recorded) and '\0' not in recorded
+            and (os.name != 'nt' or os.path.splitdrive(recorded)[0])):
+        if _path_key(recorded) == _path_key(image_path) or (os.path.isfile(recorded)
+                and os.path.splitext(recorded)[1].lower() in _image_extensions()):
+            return recorded, None
+    if filename:
+        matches = [owner for owner in owners if os.path.basename(owner) == os.path.normcase(filename)]
+        if len(matches) == 1:
+            return matches[0], None
+    return None, None
 
 
 def resolve_annotation_sidecar(image_path, scanned_images, image_root, save_dir, *,
@@ -344,7 +383,23 @@ def resolve_annotation_sidecar(image_path, scanned_images, image_root, save_dir,
     if image_path is None:
         return
     primary, legacy = annotation_stems(image_path, image_root, save_dir)
-    yield _sidecar_slots(primary, 'primary')
+    stem = os.path.normcase(os.path.basename(primary))
+    scanned_owners = (stem_index.get(stem, ()) if stem_index is not None else
+                      {_path_key(path) for path in scanned_images
+                       if os.path.splitext(os.path.basename(_path_key(path)))[0] == stem})
+    eligible = []
+    for candidate in _sidecar_slots(primary, 'primary'):
+        if candidate.format == LabelFileFormat.PASCAL_VOC and candidate.error is None:
+            owners = _sharing_images(image_path, candidate.path, scanned_owners, image_root, save_dir)
+            if len(owners) > 1:
+                owner, candidate.error = _shared_voc_owner(candidate.path, image_path, owners)
+                if candidate.error is None and (owner is None or _path_key(owner) != _path_key(image_path)):
+                    if report_skip is not None:
+                        reason = 'it belongs to "%s"' % owner if owner else 'its image owner is unknown'
+                        report_skip('Shared label %s not loaded: %s' % (candidate.path, reason))
+                    continue
+        eligible.append(candidate)
+    yield eligible
     if legacy is None:
         return
 
@@ -466,6 +521,7 @@ class MainWindow(QMainWindow, WindowMixin):
         # Stack of classify (good/bad) moves so they can be undone with Ctrl+Z.
         # Each entry is a list of (dest_path, original_path) for the image + its labels.
         self.classify_history = []
+        self._classify_refused_image = None
         # User-configurable classify categories: (shortcut, folder-suffix)
         # pairs, editable via File > Edit Classify Categories. Sanitize the
         # loaded value — a corrupted/hand-edited pickle must not be able to
@@ -1038,12 +1094,14 @@ class MainWindow(QMainWindow, WindowMixin):
         dictionaries = {}
         orphans = {}
         flat_paths = []
+        sidecar_stems = {}
         for path in self.m_img_list or ():
             image_key = _path_key(path)
             image_keys.add(image_key)
             name = os.path.splitext(os.path.basename(ustr(path)))[0]
             stem_index.setdefault(os.path.normcase(name), set()).add(image_key)
-            stem, _ = annotation_stems(path, *roots)
+            sidecar_stems[image_key] = annotation_stems(path, *roots)
+            stem, _ = sidecar_stems[image_key]
             dictionary = os.path.join(os.path.dirname(stem), 'classes.txt')
             key = _path_key(dictionary)
             dictionaries[key] = dictionary
@@ -1055,7 +1113,8 @@ class MainWindow(QMainWindow, WindowMixin):
             root_key = _path_key(os.path.join(save_root, 'classes.txt'))
             governed_orphans[root_key] = dict.fromkeys((*orphans.get(root_key, ()), *flat_paths))
 
-        scan = _AnnotationScan(image_keys, stem_index, tuple(dictionaries.values()), orphans, governed_orphans)
+        scan = _AnnotationScan(image_keys, stem_index, tuple(dictionaries.values()), orphans, governed_orphans,
+                               sidecar_stems)
         self._annotation_scan_cache = self.m_img_list, roots, scan
         return scan
 
@@ -1554,7 +1613,12 @@ class MainWindow(QMainWindow, WindowMixin):
             return self._annotation_save_error(str(error), autosave, bold=False)
         return True
 
-    def _guard_annotation_save(self, path, autosave):
+    def _current_sidecar_sharers(self, path):
+        stem = os.path.splitext(os.path.basename(_path_key(self.file_path)))[0]
+        scanned = self._annotation_scan().stem_index.get(stem, ())
+        return _sharing_images(self.file_path, path, scanned, self.dir_name, self.default_save_dir)
+
+    def _guard_annotation_save(self, path, autosave, *, save_as=False):
         key = _annotation_key(path)
         if key in self._unreadable_annotations:
             paths = self._annotation_refusals.get(key)
@@ -1619,12 +1683,31 @@ class MainWindow(QMainWindow, WindowMixin):
         else:
             authorized = compatible and same_source and source.entry == entry
             changed = False
+        if self.label_file_format in (LabelFileFormat.PASCAL_VOC, LabelFileFormat.YOLO):
+            stems = self._annotation_scan().sidecar_stems.get(_path_key(self.file_path))
+            primary, legacy = stems or annotation_stems(self.file_path, self.dir_name, self.default_save_dir)
+            suffix = SIDECAR_EXTENSIONS[self.label_file_format]
+            is_primary = _annotation_key(primary + suffix) == key
+            if is_primary or (legacy is not None and _annotation_key(legacy + suffix) == key):
+                owners = self._current_sidecar_sharers(path)
+                if len(owners) > 1 and self.label_file_format == LabelFileFormat.YOLO:
+                    reasons.append('Multiple images share this annotation filename.')
+                elif len(owners) > 1 and is_primary:
+                    owner, _ = _shared_voc_owner(path, self.file_path, owners)
+                    if owner and not self.is_same_path(owner, self.file_path):
+                        reason = 'The shared annotation belongs to "%s".' % owner
+                        if not save_as:
+                            self._annotation_save_error('Cannot overwrite "%s". %s' % (path, reason), autosave)
+                            return None
+                        reasons.append(reason)
+                    elif owner is None:
+                        reasons.append('The shared annotation has an unknown image owner.')
         if changed:
             reasons.append('This file changed after it was loaded.')
         skipped = self._competing_yolo_skips.get(key) if self.label_file_format == LabelFileFormat.YOLO else None
         if skipped:
             reasons.append('Saving will discard %d malformed YOLO rows.' % skipped)
-        if authorized and not skipped:
+        if authorized and not reasons:
             return approval
         if autosave:
             self.status('Auto Save paused: rewriting "%s" requires confirmation. Use Save to review.' % path)
@@ -1724,13 +1807,16 @@ class MainWindow(QMainWindow, WindowMixin):
         self._coco_display_path = path
         self._coco_save_notice = ' '.join(notices)
 
-    def save_labels(self, annotation_file_path, *, autosave=False, first_save=False):
+    def save_labels(self, annotation_file_path, *, autosave=False, first_save=False, save_as=False):
         self._coco_save_notice = ''
         annotation_file_path = self.annotation_save_target(annotation_file_path)
         if annotation_file_path is None:
             return self._annotation_save_error('No COCO dataset target — set a save directory '
                                                'or pick one with File > Export COCO...', autosave)
-        approval = self._guard_annotation_save(annotation_file_path, autosave)
+        if save_as:
+            approval = self._guard_annotation_save(annotation_file_path, autosave, save_as=True)
+        else:
+            approval = self._guard_annotation_save(annotation_file_path, autosave)
         if approval is None:
             return False
         coco = self.label_file_format == LabelFileFormat.COCO
@@ -2631,7 +2717,7 @@ class MainWindow(QMainWindow, WindowMixin):
         # path that save_labels has to ignore.
         if self.label_file_format == LabelFileFormat.COCO:
             return self.export_coco_dialog()
-        return self._save_file(self.save_file_dialog())
+        return self._save_file(self.save_file_dialog(), save_as=True)
 
     def save_file_dialog(self, remove_ext=True):
         caption = '%s - Choose File' % __appname__
@@ -2651,9 +2737,9 @@ class MainWindow(QMainWindow, WindowMixin):
                 return full_file_path
         return ''
 
-    def _save_file(self, annotation_file_path, *, autosave=False, first_save=False):
+    def _save_file(self, annotation_file_path, *, autosave=False, first_save=False, save_as=False):
         if not annotation_file_path or not self.save_labels(annotation_file_path, autosave=autosave,
-                                                           first_save=first_save):
+                                                           first_save=first_save, save_as=save_as):
             return False
         self.set_clean()
         return True
@@ -2694,6 +2780,76 @@ class MainWindow(QMainWindow, WindowMixin):
             self.set_clean()
             self.close_file()
 
+    def _classify_sidecars(self, image):
+        primary, legacy = annotation_stems(image, self.dir_name, self.default_save_dir)
+        coco_target = (self.coco_dataset_target()
+                       if self.label_file_format == LabelFileFormat.COCO else None)
+        labels = [(primary + ext, ext) for ext in SIDECAR_EXTENSIONS.values()
+                  if _is_annotation_sidecar(primary + ext)]
+        retained = []
+        if legacy is not None:
+            retained = [legacy + ext for ext in SIDECAR_EXTENSIONS.values()
+                        if _is_annotation_sidecar(legacy + ext)]
+            xml_path = legacy + XML_EXT
+            if not labels and xml_path in retained:
+                valid, path = read_legacy_voc_path(xml_path)
+                if valid and path is not None and self.is_same_path(path, image):
+                    labels.append((xml_path, XML_EXT))
+                    retained.remove(xml_path)
+        labels = [(path, ext) for path, ext in labels
+                  if not (coco_target and self.is_same_path(path, coco_target))]
+
+        # Legacy JSON remains in place, but it can still contain annotations
+        # for this image and for other images that will stay in the source.
+        for path in [path for path, _ in labels] + retained:
+            if path.endswith(JSON_EXT) and not (coco_target and self.is_same_path(path, coco_target)):
+                refusal = self._classify_createml_refusal(path, image)
+                if refusal:
+                    return _ClassifySidecars(labels, retained, {}, coco_target, refusal)
+
+        confirmations = {}
+        for path, ext in labels[:]:
+            if ext not in (XML_EXT, TXT_EXT) or (ext == XML_EXT and path != primary + XML_EXT):
+                continue
+            owners = self._current_sidecar_sharers(path)
+            if len(owners) == 1:
+                continue
+            if ext == TXT_EXT:
+                confirmations[path] = 'Multiple images share this annotation filename.'
+                continue
+            owner, _ = _shared_voc_owner(path, image, owners)
+            if owner is None:
+                confirmations[path] = 'The shared annotation has an unknown image owner.'
+            elif not self.is_same_path(owner, image):
+                labels.remove((path, ext))
+                retained.append(path)
+        return _ClassifySidecars(labels, retained, confirmations, coco_target, None)
+
+    @staticmethod
+    def _classify_createml_refusal(path, image):
+        try:
+            with open(path, encoding=DEFAULT_ENCODING) as file:
+                entries = json.load(file)
+        except (OSError, ValueError, RecursionError):
+            return None
+        if not isinstance(entries, list):
+            return None
+        name = os.path.basename(image)
+        others = sorted({entry['image'] for entry in entries if isinstance(entry, dict)
+                         and isinstance(entry.get('image'), str) and entry['image'] != name})
+        if others:
+            return 'Cannot classify with CreateML annotation "%s". It also contains entries for %s.' % (
+                path, ', '.join('"%s"' % other for other in others))
+        return None
+
+    def _confirm_shared_sidecar_move(self, path, reason):
+        dialog = QMessageBox(QMessageBox.Warning, 'Move shared annotation?',
+                             'Move "%s" with this image?\n%s' % (path, reason),
+                             QMessageBox.Yes | QMessageBox.No, self)
+        dialog.setTextFormat(Qt.PlainText)
+        dialog.setDefaultButton(QMessageBox.No)
+        return dialog.exec_() == QMessageBox.Yes
+
     def classify_current_image(self, target, _value=False):
         """현재 이미지와 그 라벨 파일을 '<현재폴더>_<target>' 형제 폴더로 옮기고
         다음 이미지로 넘어간다. target 은 'good' 또는 'bad'.
@@ -2710,10 +2866,16 @@ class MainWindow(QMainWindow, WindowMixin):
             self.status('Classify needs the current image to belong to the opened directory (use Open Dir).')
             return
 
+        src_image = self.file_path
+        refusal = self._classify_sidecars(src_image).refusal
+        if refusal:
+            self._classify_refused_image = src_image
+            self.error_message('Classify failed', escape(refusal, quote=False))
+            return
+
         # 미저장 변경: 기존 앱과 동일하게 저장/폐기/취소. Cancel이면 중단.
         if not self.may_continue():
             return
-        src_image = self.file_path
         base = os.path.normpath(self.last_open_dir)
         dest_dir = os.path.join(os.path.dirname(base),
                                 os.path.basename(base) + '_' + target)
@@ -2732,35 +2894,34 @@ class MainWindow(QMainWindow, WindowMixin):
         idx = self.m_img_list.index(self.file_path)
         stem, img_ext = os.path.splitext(os.path.basename(src_image))
 
-        primary, legacy = annotation_stems(src_image, self.dir_name, self.default_save_dir)
-        # The dataset JSON stays in place even if its stem matches this image.
-        coco_target = (self.coco_dataset_target()
-                       if self.label_file_format == LabelFileFormat.COCO else None)
-        labels_to_move = []
-        if any(_is_annotation_sidecar(primary + ext) for ext in SIDECAR_EXTENSIONS.values()):
-            for ext in SIDECAR_EXTENSIONS.values():
-                path = primary + ext
-                if _is_annotation_sidecar(path) and not (coco_target and self.is_same_path(path, coco_target)):
-                    labels_to_move.append((path, ext))
-        elif legacy is not None and _is_annotation_sidecar(legacy + XML_EXT):
-            xml_path = legacy + XML_EXT
-            valid, path = read_legacy_voc_path(xml_path)
-            if valid and path is not None and self.is_same_path(path, src_image):
-                labels_to_move.append((xml_path, XML_EXT))
-
-        retained_paths = []
-        if legacy is not None:
-            for ext in SIDECAR_EXTENSIONS.values():
-                path = legacy + ext
-                if (path, ext) not in labels_to_move and _is_annotation_sidecar(path):
-                    retained_paths.append(path)
-
         def report_refusal(message):
             # A successful save clears dirty. A remaining edit was discarded.
             if self.dirty:
                 self.load_file(src_image)
                 message += ' Unsaved edits were discarded as requested.'
             self.error_message('Classify failed', message)
+
+        sidecars = self._classify_sidecars(src_image)
+        labels_to_move, retained_paths, confirmations, coco_target, refusal = sidecars
+        if refusal:
+            self._classify_refused_image = src_image
+            report_refusal(escape(refusal, quote=False))
+            return
+        for path, reason in confirmations.items():
+            if not self._confirm_shared_sidecar_move(path, reason):
+                if self.dirty:
+                    self.load_file(src_image)
+                self.status('Classify canceled. Shared annotation left at %s.' % path)
+                return
+        if confirmations:
+            checked = self._classify_sidecars(src_image)
+            if checked.refusal:
+                self._classify_refused_image = src_image
+                report_refusal(escape(checked.refusal, quote=False))
+                return
+            if checked != sidecars:
+                report_refusal('The image’s sidecars changed during confirmation. Review them and try again.')
+                return
 
         dictionary_copy, dictionary_warning = None, ''
         yolo_path = next((path for path, ext in labels_to_move if ext == TXT_EXT), None)
@@ -2864,6 +3025,7 @@ class MainWindow(QMainWindow, WindowMixin):
                 return
 
         self.classify_history.append(moves)
+        self._classify_refused_image = None
         if coco_target:
             # 데이터셋 레벨 포맷이라 옮길 사이드카가 없다. 데이터셋 json에는 이제 존재하지
             # 않는 경로를 가리키는 images[]/annotations[] 항목이 남는다 — 침묵보다 공지.
@@ -2893,6 +3055,9 @@ class MainWindow(QMainWindow, WindowMixin):
 
     def undo_classify(self, _value=False):
         """가장 최근 good/bad 분류 이동을 취소하고 파일들을 원위치로 되돌린다."""
+        if self.file_path and self.file_path == self._classify_refused_image:
+            self.status('No classification to undo for this image.')
+            return
         if not self.classify_history:
             self.status('Nothing to undo.')
             return
