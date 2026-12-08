@@ -1,10 +1,13 @@
 import json
+import ntpath
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from PyQt5.QtWidgets import QFileDialog, QMessageBox
 
+import labelImg as labelimg
 from libs.constants import FORMAT_CREATEML, FORMAT_YOLO
 from test_save_integrity import (
     OLD_ANNOTATION, _canvas_labels, _edit, _legacy_file, _make_images, _select, _voc_file,
@@ -57,6 +60,184 @@ def _create_ml_entries(path, *images):
         entries.extend(json.loads(path.read_bytes()))
     path.write_text(json.dumps(entries), encoding='utf-8')
     return entries
+
+
+def _simulate_case_alias(monkeypatch, original, alias):
+    if alias.exists():
+        assert original.samefile(alias)
+        return
+    # Expose both spellings without letting realpath collapse them on POSIX.
+    alias.write_bytes(original.read_bytes())
+    pair = {original, alias}
+    samefile = os.path.samefile
+
+    def case_alias(left, right):
+        if {Path(left), Path(right)} == pair and original.exists() and alias.exists():
+            return True
+        return samefile(left, right)
+
+    monkeypatch.setattr(os.path, 'samefile', case_alias)
+
+
+@pytest.mark.parametrize('peer_location', ['same-directory', 'scanned-legacy'])
+def test_voc_case_alias_refuses_foreign_save(dataset, open_session, dialogs, monkeypatch, peer_location):
+    root, output = dataset
+    if peer_location == 'same-directory':
+        owner, other = _make_images(root, 'B.jpg', 'b.png')
+        session = open_session(save_dir=output)
+    else:
+        owner, other = _make_images(root, 'train/B.jpg', 'b.png')
+        session = open_session(root, output)
+    window = session.window
+    answers = dialogs(window)
+    _select(window, owner)
+    _edit(session, [], 'first save')
+    assert window.save_file() is True and not answers.overwrites
+    published = output / ('B.xml' if peer_location == 'same-directory' else 'train/B.xml')
+    original = output / 'B.xml'
+    if published != original:
+        # The scanned trainer's flat legacy slot can be the root image's primary slot.
+        published.replace(original)
+    alias = output / 'b.xml'
+    _simulate_case_alias(monkeypatch, original, alias)
+    before = _snapshot(root, output)
+
+    _select(window, other)
+    assert _canvas_labels(window) == [] and owner.name in window.statusBar().currentMessage()
+    _edit(session, [], 'refused edit')
+    assert window.save_file() is False
+    assert session.errors and owner.name in session.errors[-1][1] and not answers.overwrites
+    assert window.dirty and _snapshot(root, output) == before
+    monkeypatch.setattr(window, 'save_file_dialog', lambda **kwargs: str(alias.with_suffix('')))
+    assert window.save_file_as() is False
+    assert len(answers.overwrites) == 1 and owner.name in answers.overwrites[0][1]
+    assert _snapshot(root, output) == before
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='Requires a case-sensitive POSIX directory')
+def test_voc_case_variants_stay_independent_on_case_sensitive_volume(dataset, open_session, dialogs):
+    root, output = dataset
+    images = _make_images(root, 'B.jpg', 'b.png')
+    sidecars = [output / image.with_suffix('.xml').name for image in images]
+    _voc_file(sidecars[0], images[0].with_suffix('.jpeg'), 'uppercase')
+    if sidecars[1].exists():
+        pytest.skip('The temporary directory is case-insensitive')
+    _voc_file(sidecars[1], images[1].with_suffix('.jpeg'), 'lowercase')
+    session = open_session(root, output)
+    window = session.window
+    answers = dialogs(window)
+    for image, label in zip(images, ('uppercase', 'lowercase')):
+        _select(window, image)
+        assert _canvas_labels(window) == [label]
+    untouched = sidecars[0].read_bytes()
+    _edit(session, [], 'lowercase edit')
+    assert window.save_file() is True and not answers.overwrites
+    assert sidecars[0].read_bytes() == untouched and b'<name>lowercase edit</name>' in sidecars[1].read_bytes()
+
+
+def test_shared_voc_path_alias_is_owned(dataset, open_session, dialogs):
+    root, output = dataset
+    image, other = _make_images(root, 'a.jpg', 'a.png')
+    alias = root.with_name('alias')
+    try:
+        alias.symlink_to(root, target_is_directory=True)
+    except OSError as error:
+        pytest.skip('Cannot make directory symlinks: %s' % error)
+    sidecar = output / 'a.xml'
+    _voc_file(sidecar, image, 'owned through alias', str(alias / image.name))
+    before = _snapshot(root, output)
+    session = open_session(root, output)
+    window = session.window
+    answers = dialogs(window)
+
+    _select(window, other)
+    assert _canvas_labels(window) == [] and _snapshot(root, output) == before
+    _select(window, image)
+    assert _canvas_labels(window) == ['owned through alias']
+    _edit(session, [], 'updated through alias')
+    assert window.save_file() is True and not answers.overwrites and not session.errors
+    assert b'<name>updated through alias</name>' in sidecar.read_bytes()
+    assert _snapshot(root) == {image: before[image], other: before[other]}
+
+
+def test_directory_named_like_image_is_not_a_sharer(dataset, open_session, dialogs):
+    root, output = dataset
+    [image] = _make_images(root, 'a.jpg')
+    (root / 'a.png').mkdir()
+    sidecar = output / 'a.xml'
+    _voc_file(sidecar, image.with_suffix('.jpeg'), 'unshared')
+    session = open_session(root, output)
+    window = session.window
+    answers = dialogs(window)
+    assert _canvas_labels(window) == ['unshared']
+    _edit(session, [], 'updated')
+    assert window.save_file() is True and not answers.overwrites
+    assert b'<name>updated</name>' in sidecar.read_bytes()
+
+
+def test_existing_nonimage_path_falls_back_to_voc_filename(dataset, open_session, dialogs):
+    root, output = dataset
+    image, _ = _make_images(root, 'a.jpg', 'a.png')
+    nonimage = root / 'notes.txt'
+    nonimage.write_bytes(b'notes')
+    _voc_file(output / 'a.xml', image, 'owned by filename', str(nonimage))
+    before = _snapshot(root, output)
+    session = open_session(root, output)
+    dialogs(session.window)
+    assert _canvas_labels(session.window) == ['owned by filename']
+    assert _snapshot(root, output) == before
+
+
+def test_uppercase_image_extension_shares_sidecar(dataset, open_session, dialogs):
+    root, output = dataset
+    image, other = _make_images(root, 'a.png', 'a.JPG')
+    sidecar = output / 'a.xml'
+    _voc_file(sidecar, other, 'other owns it', str(other))
+    before = _snapshot(root, output)
+    session = open_session(save_dir=output)
+    window = session.window
+    dialogs(window)
+    _select(window, image)
+    assert _canvas_labels(window) == []
+    _edit(session, [], 'refused edit')
+    assert window.save_file() is False and session.errors and window.dirty
+    assert _snapshot(root, output) == before
+
+
+def test_windows_voc_filename_matches_case_insensitively(dataset, open_session, dialogs, monkeypatch):
+    root, output = dataset
+    _, image = _make_images(root, 'a.jpg', 'a.png')
+    _voc_file(output / 'a.xml', image.with_name('A.PNG'), 'owned by filename')
+    if os.name != 'nt':
+        normcase = os.path.normcase
+        monkeypatch.setattr(os.path, 'normcase',
+                            lambda path: ntpath.normcase(path) if path == 'A.PNG' else normcase(path))
+    before = _snapshot(root, output)
+    session = open_session(root, output)
+    dialogs(session.window)
+    _select(session.window, image)
+    assert _canvas_labels(session.window) == ['owned by filename']
+    assert _snapshot(root, output) == before
+
+
+def test_windows_drive_relative_to_current_drive_falls_back_to_voc_filename(
+        dataset, open_session, dialogs, monkeypatch):
+    root, output = dataset
+    image, other = _make_images(root, 'a.jpg', 'a.png')
+    recorded = r'\photos\a.png'
+    _voc_file(output / 'a.xml', image, 'owned by filename', recorded)
+    if os.name != 'nt':
+        monkeypatch.setattr(labelimg, 'os', SimpleNamespace(**{**vars(os), 'name': 'nt'}))
+    # Model a rooted path that an older Windows isabs considers absolute and
+    # that happens to exist on the current drive.
+    isabs, isfile = os.path.isabs, os.path.isfile
+    monkeypatch.setattr(os.path, 'isabs', lambda path: path == recorded or isabs(path))
+    monkeypatch.setattr(os.path, 'isfile', lambda path: isfile(other if path == recorded else path))
+    before = _snapshot(root, output)
+    session = open_session(root, output)
+    dialogs(session.window)
+    assert _canvas_labels(session.window) == ['owned by filename']
+    assert _snapshot(root, output) == before
 
 
 @pytest.mark.parametrize('owner_index', [0, 1], ids=['jpg-owns', 'png-owns'])
@@ -151,7 +332,8 @@ def test_shared_voc_scan_resolves_same_target_and_requires_unique_filename(datas
     for image in (train, val):
         _select(window, image)
         assert _canvas_labels(window) == []
-        assert 'unknown' in window.statusBar().currentMessage()
+        other = val if image == train else train
+        assert 'unknown' in window.statusBar().currentMessage() and str(other) in window.statusBar().currentMessage()
     _edit(session, [], 'proposed')
     assert window.save_file() is False
     assert [path.name for path, _ in answers.overwrites] == [sidecar.name]
@@ -163,6 +345,41 @@ def test_shared_voc_scan_resolves_same_target_and_requires_unique_filename(datas
     assert _canvas_labels(window) == ['owned by train']
     _select(window, val)
     assert _canvas_labels(window) == [] and sidecar.read_bytes() == current
+
+
+def test_root_primary_shares_legacy_slot_and_requires_unique_filename(dataset, open_session, dialogs):
+    root, output = dataset
+    image, other = _make_images(root, 'a.png', 'train/a.png')
+    sidecar = output / 'a.xml'
+    _voc_file(sidecar, image, 'ambiguous')
+    before = _snapshot(root, output)
+    session = open_session(root, output)
+    window = session.window
+    answers = dialogs(window)
+    _select(window, image)
+    assert _canvas_labels(window) == []
+    assert str(other) in window.statusBar().currentMessage()
+    _edit(session, [], 'unconfirmed')
+    assert window.save_file() is False and len(answers.overwrites) == 1
+    assert _snapshot(root, output) == before
+
+
+def test_save_as_legacy_flat_voc_keeps_strict_path_rule(dataset, open_session, dialogs, monkeypatch):
+    root, output = dataset
+    other, image = _make_images(root, 'a.jpg', 'train/a.png')
+    sidecar = output / 'a.xml'
+    _voc_file(sidecar, other, 'flat', str(root / 'missing' / other.name))
+    before = _snapshot(root, output)
+    session = open_session(root, output)
+    window = session.window
+    answers = dialogs(window)
+    _select(window, image)
+    assert _canvas_labels(window) == [] and 'another image path' in window.statusBar().currentMessage()
+    monkeypatch.setattr(window, 'save_file_dialog', lambda **kwargs: str(sidecar.with_suffix('')))
+    _edit(session, [], 'save as')
+    assert window.save_file_as() is False
+    assert answers.overwrites == [(sidecar, '')]
+    assert window.dirty and _snapshot(root, output) == before
 
 
 @pytest.mark.parametrize('operation', ['save', 'move'])
@@ -186,6 +403,7 @@ def test_unknown_voc_requires_confirmation_even_after_explicit_open(
         _edit(session, [], 'confirmed')
         assert window.save_file() is False
         assert answers.overwrites and answers.overwrites[0][0] == sidecar and 'unknown' in answers.overwrites[0][1]
+        assert other.name in answers.overwrites[0][1]
         assert _snapshot(root, output) == before and window.dirty
         answers.overwrite = True
         assert window.save_file() is True
@@ -202,6 +420,7 @@ def test_unknown_voc_requires_confirmation_even_after_explicit_open(
         _classify(window, 'b')
         assert shown and shown[0][0] == 'Move shared annotation?'
         assert str(sidecar) in shown[0][1] and 'unknown' in shown[0][1] and shown[0][2].replace('&', '') == 'No'
+        assert other.name in shown[0][1]
         assert _snapshot(root, output) == before and not dest.exists() and not window.classify_history
         answers.move = True
         _classify(window, 'b')
@@ -256,7 +475,7 @@ def test_save_as_foreign_voc_asks_after_explicit_open(dataset, open_session, dia
 def test_shared_yolo_overwrite_prompts_without_a_directory_scan(
         tmp_path, open_session, dialogs, monkeypatch, qt_app, entry):
     root = tmp_path / 'photos'
-    image, _ = _make_images(root, 'a.jpg', 'a.png')
+    image, other = _make_images(root, 'a.jpg', 'a.png')
     sidecar, dictionary = root / 'a.txt', root / 'classes.txt'
     sidecar.write_bytes(OLD_ANNOTATION)
     dictionary.write_bytes(b'car\n')
@@ -277,6 +496,7 @@ def test_shared_yolo_overwrite_prompts_without_a_directory_scan(
     assert not answers.overwrites and _snapshot(root) == before
     assert window.save_file() is False
     assert answers.overwrites and answers.overwrites[0][0] == sidecar and 'Multiple images' in answers.overwrites[0][1]
+    assert other.name in answers.overwrites[0][1]
     assert _snapshot(root) == before and window.dirty
 
     answers.overwrite = True
@@ -297,7 +517,8 @@ def test_classify_rechecks_shared_yolo_created_by_yes_save(dataset, open_session
 
     _classify(window, 'g')
     dest = root.with_name(root.name + '_good')
-    assert answers.edits == [str(image)] and answers.moves == [(sidecar, 'Multiple images share this annotation filename.')]
+    assert answers.edits == [str(image)] and [path for path, _ in answers.moves] == [sidecar]
+    assert 'Multiple images share this annotation filename.' in answers.moves[0][1] and other.name in answers.moves[0][1]
     assert _snapshot(root) == before and not dest.exists() and not window.classify_history
     assert sidecar.read_bytes() == OLD_ANNOTATION and dictionary.read_bytes() == b'car\n'
     saved = _snapshot(output)
@@ -405,6 +626,133 @@ def test_classify_rechecks_sidecars_changed_during_move_confirmation(dataset, op
     assert not root.with_name(root.name + '_good').exists() and not window.classify_history
     assert session.errors and ('changed during confirmation' in session.errors[-1][1]
                                if changed == 'foreign-voc' else other.name in session.errors[-1][1])
+    assert other.name in session.errors[-1][1]
+
+
+@pytest.mark.parametrize('content', [
+    pytest.param(b'{not json', id='syntax'),
+    pytest.param(b'[{"annotations": []}]', id='missing-image'),
+    pytest.param(b'{}', id='not-a-list'),
+    pytest.param(b'[{"image": "a.jpg", "annotations": [null]}]', id='invalid-annotation'),
+    pytest.param(b'[{"image": "", "annotations": []}]', id='empty-image'),
+])
+def test_unreadable_shared_createml_confirms_before_move(dataset, open_session, dialogs, monkeypatch, content):
+    root, output = dataset
+    image, other = _make_images(root, 'a.jpg', 'a.png')
+    sidecar = output / 'a.json'
+    sidecar.write_bytes(content)
+    before = _snapshot(root, output)
+    session = open_session(root, output, format_=FORMAT_CREATEML)
+    window = session.window
+    dialogs(window, patch_move=False)
+    shown = []
+
+    def move_dialog(dialog):
+        shown.append((dialog.windowTitle(), dialog.text(), dialog.defaultButton().text()))
+        return QMessageBox.No if len(shown) == 1 else QMessageBox.Yes
+
+    monkeypatch.setattr(QMessageBox, 'exec_', move_dialog)
+    destination = root.with_name(root.name + '_good')
+    _classify(window, 'g')
+    assert len(shown) == 1
+    [(title, message, default)] = shown
+    assert title == 'Move shared annotation?' and default.replace('&', '') == 'No'
+    assert str(sidecar) in message and other.name in message and 'unknown image owner' in message
+    assert _snapshot(root, output) == before and not destination.exists() and not window.classify_history
+
+    _classify(window, 'g')
+    assert len(shown) == 2
+    assert _snapshot(root, output) == {other: before[other]}
+    assert _snapshot(destination) == {destination / image.name: before[image], destination / sidecar.name: content}
+
+
+def test_unreadable_unshared_createml_moves_without_confirmation(dataset, open_session, dialogs):
+    root, output = dataset
+    [image] = _make_images(root, 'a.jpg')
+    sidecar = output / 'a.json'
+    sidecar.write_bytes(b'{not json')
+    before = _snapshot(root, output)
+    session = open_session(root, output, format_=FORMAT_CREATEML)
+    answers = dialogs(session.window)
+    _classify(session.window, 'g')
+    destination = root.with_name(root.name + '_good')
+    assert not answers.moves and not _snapshot(root, output)
+    assert _snapshot(destination) == {destination / image.name: before[image], destination / sidecar.name: before[sidecar]}
+
+
+def test_unreadable_createml_still_vetoes_move_with_known_other_entry(dataset, open_session, dialogs):
+    root, output = dataset
+    image, other = _make_images(root, 'a.jpg', 'a.png')
+    sidecar = output / 'a.json'
+    sidecar.write_text(json.dumps([{'image': other.name, 'annotations': [None]}]), encoding='utf-8')
+    before = _snapshot(root, output)
+    session = open_session(root, output, format_=FORMAT_CREATEML)
+    window = session.window
+    answers = dialogs(window)
+    _edit(session, [], 'keep edit')
+    _classify(window, 'g')
+    assert session.errors and str(sidecar) in session.errors[-1][1] and other.name in session.errors[-1][1]
+    assert window.file_path == str(image) and window.dirty and _canvas_labels(window) == ['keep edit']
+    assert not answers.edits and not answers.moves and not window.classify_history
+    assert _snapshot(root, output) == before and not root.with_name(root.name + '_good').exists()
+
+
+@pytest.mark.parametrize('refusal', ['declined', 'changed', 'move-failed'])
+def test_refused_classify_blocks_undo_until_another_image_loads(
+        dataset, open_session, dialogs, monkeypatch, refusal):
+    root, output = dataset
+    image, other, previous = _make_images(root, 'a.jpg', 'a.png', 'z.png')
+    sidecar = output / 'a.xml'
+    if refusal == 'move-failed':
+        _voc_file(sidecar, image, 'owned', str(image))
+    else:
+        _voc_file(sidecar, image.with_suffix('.jpeg'), 'unknown')
+    session = open_session(root, output)
+    window = session.window
+    answers = dialogs(window)
+    _select(window, previous)
+    _classify(window, 'g')
+    [prior_move] = window.classify_history
+    good, bad = (root.with_name(root.name + suffix) for suffix in ('_good', '_bad'))
+    _select(window, image)
+    if refusal != 'move-failed':
+        _edit(session, [], 'discarded edit')
+    before = _snapshot(root, output, good)
+    if refusal == 'changed':
+        def confirm_and_transfer(path, reason):
+            answers.moves.append((Path(path), reason))
+            _voc_file(sidecar, other, 'now owned', str(other))
+            before[sidecar] = sidecar.read_bytes()
+            return True
+
+        monkeypatch.setattr(window, '_confirm_shared_sidecar_move', confirm_and_transfer)
+    elif refusal == 'move-failed':
+        move = labelimg.shutil.move
+
+        def fail_image_move(source, destination):
+            if source == str(image):
+                raise OSError('simulated move failure')
+            return move(source, destination)
+
+        monkeypatch.setattr(labelimg.shutil, 'move', fail_image_move)
+    _classify(window, 'b')
+    if refusal == 'move-failed':
+        assert not answers.edits and not answers.moves and 'Move failed' in window.statusBar().currentMessage()
+        assert _canvas_labels(window) == ['owned']
+    else:
+        assert answers.edits == [str(image)] and [path for path, _ in answers.moves] == [sidecar]
+        assert _canvas_labels(window) == []
+    assert window.file_path == str(image) and not window.dirty
+    assert window.classify_history == [prior_move] and not bad.exists()
+    assert _snapshot(root, output, good) == before
+
+    window.actions.undoSort.trigger()
+    assert window.classify_history == [prior_move] and _snapshot(root, output, good) == before
+    _select(window, other)
+    _select(window, image)
+    window.actions.undoSort.trigger()
+    restored = before.pop(good / previous.name)
+    assert not window.classify_history and _snapshot(root, output, good) == {**before, previous: restored}
 
 
 def test_createml_save_preserves_other_image_entry(dataset, open_session, dialogs):

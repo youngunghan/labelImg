@@ -8,7 +8,7 @@
 
 ## Verify(검증) 플래그
 
-`Space`를 누르면 현재 이미지의 **verified 상태가 토글**된다. 기존 저장이 없는 경우 먼저 라벨을 저장하고, 첫 저장에 실패하거나 취소하면 검증 상태를 바꾸지 않는다. 상태 변경 후 저장을 취소하거나 저장에 실패하면 캔버스와 라벨의 검증 플래그 및 미저장 변경 상태를 토글 직전으로 복원한다(`verify_image`, `labelImg.py:2567-2590`). verified일 때 캔버스 배경이 **연녹색**이다(`Canvas.paintEvent`, `canvas.py:546-553`). 지원하는 포맷은 [포맷 레퍼런스](../reference/formats.md)에 정리돼 있다.
+`Space`를 누르면 현재 이미지의 **verified 상태가 토글**된다. 기존 저장이 없는 경우 먼저 라벨을 저장하고, 첫 저장에 실패하거나 취소하면 검증 상태를 바꾸지 않는다. 상태 변경 후 저장을 취소하거나 저장에 실패하면 캔버스와 라벨의 검증 플래그 및 미저장 변경 상태를 토글 직전으로 복원한다(`verify_image`, `labelImg.py:2598-2621`). verified일 때 캔버스 배경이 **연녹색**이다(`Canvas.paintEvent`, `canvas.py:546-553`). 지원하는 포맷은 [포맷 레퍼런스](../reference/formats.md)에 정리돼 있다.
 
 용도: 자동 생성된 데이터셋을 사람이 빠르게 검수할 때, 박스를 새로 그리는 대신 "이 이미지는 확인했다"고 플래그만 찍고 넘어가는 워크플로다.
 
@@ -29,7 +29,7 @@
 
 ## Single Class Mode 와 "use default label" — 서로 다른 두 기능
 
-매번 라벨 입력창을 띄우지 않고 새 박스에 라벨을 자동 부여하는 길은 **두 가지**이며, 코드상 별개의 상태로 동작한다(`new_shape`, `labelImg.py:1930-1967`):
+매번 라벨 입력창을 띄우지 않고 새 박스에 라벨을 자동 부여하는 길은 **두 가지**이며, 코드상 별개의 상태로 동작한다(`new_shape`, `labelImg.py:1958-1995`):
 
 - **Single Class Mode** (`View → Single Class Mode`, 단축키 `Ctrl+Shift+C`, `SETTING_SINGLE_CLASS`로 영속화): 켜면 새 박스가 **직전에 입력/사용한 라벨**(`self.lastLabel`)을 재사용한다(`labelImg.py:1866-1871`). 한 종류만 연속으로 찍을 때 편하다. — 콤보박스 값이 아니라 "마지막 라벨"이라는 점에 주의. (단축키는 업스트림의 `Ctrl+Shift+S`가 Save As와 충돌해 이 포크에서 `Ctrl+Shift+C`로 분리됨.)
 - **Use default label**(라벨 도크의 "use default label" 체크박스 + `DefaultLabelComboBox`): 체크하면 새 박스가 **콤보박스에서 고른 기본 라벨**(`self.default_label`)로 붙는다(`labelImg.py:1861-1873`).
@@ -44,7 +44,7 @@
 
 ## 정사각형 그리기(draw squares)
 
-`Edit → Draw Squares`(`Ctrl+Shift+R`, 체크형) 또는 그리는 중 `Ctrl`을 누르고 있으면 박스가 정사각형으로 제약된다(`SETTING_DRAW_SQUARE`). 구현은 그리기 분기(`canvas.py:148-155`)와 `Canvas.bounded_move_vertex`(`canvas.py:409-417`); `Ctrl` hold 토글은 `MainWindow.keyPressEvent`/`keyReleaseEvent`(`labelImg.py:1028-1030`).
+`Edit → Draw Squares`(`Ctrl+Shift+R`, 체크형) 또는 그리는 중 `Ctrl`을 누르고 있으면 박스가 정사각형으로 제약된다(`SETTING_DRAW_SQUARE`). 구현은 그리기 분기(`canvas.py:148-155`)와 `Canvas.bounded_move_vertex`(`canvas.py:409-417`); `Ctrl` hold 토글은 `MainWindow.keyPressEvent`/`keyReleaseEvent`(`labelImg.py:1051-1053`).
 
 ## 라벨 표시(display labels)
 

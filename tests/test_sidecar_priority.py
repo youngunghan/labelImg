@@ -936,7 +936,7 @@ def test_copy_previous_fallback_saves_only_when_lookup_has_no_source(dataset, op
         assert not window.dirty
 
 
-@pytest.mark.parametrize('format_', [FORMAT_PASCALVOC, FORMAT_COCO])
+@pytest.mark.parametrize('format_', [FORMAT_PASCALVOC, FORMAT_COCO, 'voc-jpg-owns'])
 def test_copy_previous_clears_authority_for_shared_sidecar_or_dataset(dataset, open_session, monkeypatch, format_):
     root, output = dataset
     jpg, png = _make_images(root, 'frame.jpg', 'frame.png')
@@ -945,6 +945,11 @@ def test_copy_previous_clears_authority_for_shared_sidecar_or_dataset(dataset, o
         original = _coco(target, [(1, dataset_relative_name(jpg, target)), (2, dataset_relative_name(png, target))],
                          boxes=True)
         copied_label = 'box'
+    elif format_ == 'voc-jpg-owns':
+        target = output / 'frame.xml'
+        original = VOC.replace(b'<filename>frame.png</filename>', b'<filename>frame.jpg</filename>')
+        target.write_bytes(original)
+        copied_label = 'existing'
     else:
         target = output / 'frame.xml'
         target.write_bytes(VOC)
@@ -959,6 +964,18 @@ def test_copy_previous_clears_authority_for_shared_sidecar_or_dataset(dataset, o
         assert (first.image_key, second.image_key) == (_key(jpg), _key(png))
         assert first.image_key != second.image_key and first.key == second.key == _key(target)
         assert (first.entry.id, second.entry.id) == (1, 2)
+    elif format_ == 'voc-jpg-owns':
+        assert (first.image_key, first.key) == (_key(jpg), _key(target)) and second is None
+        _open_picker(monkeypatch, target)
+        assert window.open_annotation_dialog() is True
+        assert window._annotation_provenance.kind == 'FOREIGN'
+        window.load_labels([])
+        calls = _confirm(monkeypatch, window)
+        assert window.copy_previous_bounding_boxes() is False and not calls
+        assert session.errors and jpg.name in session.errors[-1][1]
+        assert target.read_bytes() == original and window.dirty and _canvas_labels(window) == [copied_label]
+        assert window._annotation_provenance is None and not window._unreadable_annotations
+        return
     else:
         # K7: the JPG cannot load the XML. A stale record for the JPG still cannot authorize a save.
         assert first is None and (second.image_key, second.key) == (_key(png), _key(target))
