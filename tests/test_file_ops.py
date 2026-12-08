@@ -660,7 +660,7 @@ def test_classify_dictionary_copy_and_moves_roll_back_as_a_group(yolo_move, monk
 
 
 @pytest.fixture
-def classified_shared_label(tmp_path, open_session):
+def classified_shared_label(tmp_path, open_session, monkeypatch):
     root, labels = tmp_path / 'photos', tmp_path / 'labels'
     labels.mkdir()
     other, image = _make_images(root, 'a.jpg', 'a.png')
@@ -670,7 +670,17 @@ def classified_shared_label(tmp_path, open_session):
     session = open_session(root, labels)
     _select(session.window, image, FORMAT_YOLO)
     image_bytes = image.read_bytes()
-    session.window.classify_current_image('good')
+    confirmations = []
+
+    def confirm(path, _reason):
+        confirmations.append(Path(path))
+        return True
+
+    with monkeypatch.context() as patch:
+        patch.setattr(session.window, '_confirm_shared_sidecar_move', confirm)
+        session.window.classify_current_image('good')
+
+    assert confirmations == [original]
     dest = tmp_path / 'photos_good'
     assert _files(dest) == {image.name: image_bytes, 'a.txt': OLD_ANNOTATION, 'classes.txt': b'car\n'}
     assert not original.exists() and not image.exists() and not session.errors
