@@ -53,7 +53,7 @@ from libs.toolBar import ToolBar
 from libs.pascal_voc_io import PascalVocReader
 from libs.pascal_voc_io import XML_EXT
 from libs.yolo_io import YoloReader, YoloParseError, parse_yolo_classes, parse_yolo_row
-from libs.yolo_io import ENCODE_METHOD as YOLO_ENCODING
+from libs.yolo_io import ANNOTATION_READ_ENCODING
 from libs.yolo_io import TXT_EXT
 from libs.create_ml_io import CreateMLReader, load_create_ml_annotations
 from libs.create_ml_io import JSON_EXT
@@ -241,7 +241,7 @@ def _possible_yolo_orphan(directory):
         if not os.path.isfile(path):
             return path
         try:
-            with open(path, encoding=YOLO_ENCODING) as annotation:
+            with open(path, encoding=ANNOTATION_READ_ENCODING) as annotation:
                 if any(line.strip() for line in annotation):
                     return path
         except (OSError, UnicodeError):
@@ -264,7 +264,7 @@ def _classify_yolo_dictionary(label_path, dest_dir, image):
 
     try:
         indices = set()
-        with open(label_path, encoding=YOLO_ENCODING) as annotation:
+        with open(label_path, encoding=ANNOTATION_READ_ENCODING) as annotation:
             first_row = next((line for line in annotation if line.strip()), None)
             if first_row is None:
                 return None, ''
@@ -2006,23 +2006,23 @@ class MainWindow(QMainWindow, WindowMixin):
 
         position MUST be in global coordinates.
         """
-        if not self.use_default_label_checkbox.isChecked():
+        use_default = self.use_default_label_checkbox.isChecked()
+        text = getattr(self, 'default_label', None) if use_default else None
+        if not text:
             if len(self.label_hist) > 0:
                 self.label_dialog = LabelDialog(
                     parent=self, list_item=self.label_hist)
 
             # Sync single class mode from PR#106
-            if self.single_class_mode.isChecked() and self.lastLabel:
+            if not use_default and self.single_class_mode.isChecked() and self.lastLabel:
                 text = self.lastLabel
             else:
                 text = self.label_dialog.pop_up(text=self.prev_label_text)
                 self.lastLabel = text
-        else:
-            text = self.default_label
 
         # Add Chris
         self.diffc_button.setChecked(False)
-        if text is not None:
+        if text:
             self.prev_label_text = text
             generate_color = generate_color_by_text(text)
             shape = self.canvas.set_last_label(text, generate_color, generate_color)
@@ -2513,6 +2513,8 @@ class MainWindow(QMainWindow, WindowMixin):
                                                          | QFileDialog.DontResolveSymlinks))
 
         if not dir_path:
+            return False
+        if reload_annotations and not self.may_continue():
             return False
         self.default_save_dir = dir_path
         self._annotation_scan_cache = None
@@ -3380,13 +3382,8 @@ class MainWindow(QMainWindow, WindowMixin):
 
     def load_predefined_classes(self, predef_classes_file):
         if os.path.exists(predef_classes_file) is True:
-            with codecs.open(predef_classes_file, 'r', 'utf8') as f:
-                for line in f:
-                    line = line.strip()
-                    if self.label_hist is None:
-                        self.label_hist = [line]
-                    else:
-                        self.label_hist.append(line)
+            with open(predef_classes_file, encoding='utf-8-sig') as classes_file:
+                self.label_hist.extend(label for label in map(str.strip, classes_file) if label)
 
     def get_persistent_classes_file(self, bundled_default):
         # Return a writable, persistent predefined_classes.txt path.
@@ -3470,7 +3467,7 @@ class MainWindow(QMainWindow, WindowMixin):
                 # Empty annotations can be read without a dictionary. The
                 # writer still validates the dictionary when publishing.
                 try:
-                    with open(path, 'r', encoding=YOLO_ENCODING) as file:
+                    with open(path, 'r', encoding=ANNOTATION_READ_ENCODING) as file:
                         blank = not any(line.strip() for line in file)
                 except (UnicodeError, OSError):
                     blank = False

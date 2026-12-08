@@ -7,10 +7,12 @@ import tempfile
 from collections.abc import Mapping
 from itertools import chain
 
+from libs.atomic_io import replace_with_retry
 from libs.constants import DEFAULT_ENCODING
 
 TXT_EXT = '.txt'
 ENCODE_METHOD = DEFAULT_ENCODING
+ANNOTATION_READ_ENCODING = 'utf-8-sig'
 SAVE_REFUSAL_HINT = (' To keep working, choose No to discard changes at the save prompt, '
                      'turn off Auto Save, or switch annotation format.')
 
@@ -97,7 +99,7 @@ def _check_orphan_annotations(target_file, annotation_paths, missing_dictionarie
             if not stat.S_ISREG(mode):
                 continue
             try:
-                with open(path, 'r', encoding=ENCODE_METHOD) as annotation:
+                with open(path, 'r', encoding=ANNOTATION_READ_ENCODING) as annotation:
                     if not any(line.strip() for line in annotation):
                         continue
             except (OSError, UnicodeDecodeError):
@@ -117,6 +119,8 @@ def _publish_outputs(outputs):
                                              delete=False) as temporary:
                 staged[destination] = temporary.name
                 temporary.write(data)
+                temporary.flush()
+                os.fsync(temporary.fileno())
         if os.name != 'nt':
             umask = os.umask(0)
             os.umask(umask)
@@ -130,7 +134,7 @@ def _publish_outputs(outputs):
                     os.chmod(staged[destination], mode)
                 except OSError:
                     pass
-            os.replace(staged[destination], destination)
+            replace_with_retry(staged[destination], destination)
             del staged[destination]
     except BaseException as error:
         failure = error
@@ -274,7 +278,7 @@ class YoloReader:
 
         if not os.path.isfile(self.class_list_path):
             try:
-                with open(self.file_path, 'r', encoding=ENCODE_METHOD) as bnd_box_file:
+                with open(self.file_path, 'r', encoding=ANNOTATION_READ_ENCODING) as bnd_box_file:
                     if not any(line.strip() for line in bnd_box_file):
                         self.classes = []
                         return
@@ -306,7 +310,7 @@ class YoloReader:
         return label, *bounds
 
     def parse_yolo_format(self):
-        with open(self.file_path, 'r', encoding=ENCODE_METHOD) as bnd_box_file:
+        with open(self.file_path, 'r', encoding=ANNOTATION_READ_ENCODING) as bnd_box_file:
             for line in bnd_box_file:
                 parts = line.split()
                 if not parts:

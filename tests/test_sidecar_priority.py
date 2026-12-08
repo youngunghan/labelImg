@@ -10,6 +10,8 @@ import labelImg as labelimg
 from libs.coco_io import COCOReader, COCOWriter, dataset_relative_name, load_coco_dataset
 from libs.constants import FORMAT_COCO, FORMAT_CREATEML, FORMAT_PASCALVOC, FORMAT_YOLO
 from libs.labelFile import LabelFile, LabelFileFormat
+from libs.pascal_voc_io import PascalVocReader
+from libs.yolo_io import YoloReader
 from test_format_integrity import BROKEN, VOC
 from test_save_integrity import (
     OLD_ANNOTATION, _canvas_labels, _edit, _legacy_file, _make_images, _select, _voc_file,
@@ -810,7 +812,11 @@ def test_save_directory_reload_updates_provenance_only_for_canvas_replacement(
     window.canvas.verified = True
     before = _annotation_state(window)
     _dir_picker(monkeypatch, new)
+    prompted_in = []
+    monkeypatch.setattr(window, 'discard_changes_dialog',
+                        lambda: prompted_in.append(window.default_save_dir) or QMessageBox.No)
     assert window.change_save_dir_dialog() is True
+    assert prompted_in == [str(output)]
     after = _annotation_state(window)
     if replacement == 'missing':
         assert after == before
@@ -828,6 +834,133 @@ def test_save_directory_reload_updates_provenance_only_for_canvas_replacement(
         window.set_format(FORMAT_COCO)
         _no_prompt(window, monkeypatch)
         assert window.save_file() is False and bad.read_bytes() == b'{"images":null}'
+
+
+@pytest.mark.parametrize('answer', [QMessageBox.Yes, QMessageBox.No, QMessageBox.Cancel],
+                         ids=['yes', 'no', 'cancel'])
+def test_change_save_dir_action_resolves_edits_before_switch(dataset, open_session, monkeypatch, answer):
+    root, old = dataset
+    [frame] = _make_images(root, 'frame.png')
+    new = old.with_name('new-labels')
+    old_target = _sidecars(old, frame, {'.xml': 1})['.xml']
+    new_target = _sidecars(new, frame, {'.xml': 1})['.xml']
+    old_bytes, new_bytes = old_target.read_bytes(), new_target.read_bytes()
+    session = open_session(root, old)
+    window = session.window
+    _edit(session, [], 'pending')
+    window._annotation_scan()
+    cache = window._annotation_scan_cache
+    calls = []
+
+    def pick(*args):
+        calls.append(('picker', window.default_save_dir, window._annotation_scan_cache is cache))
+        return str(new)
+
+    def prompt():
+        calls.append(('prompt', window.default_save_dir, window._annotation_scan_cache is cache))
+        return answer
+
+    monkeypatch.setattr(QFileDialog, 'getExistingDirectory', pick)
+    monkeypatch.setattr(window, 'discard_changes_dialog', prompt)
+    overwrites = _confirm(monkeypatch, window)
+    action = next(action for action in window.menus.file.actions()
+                  if action.text() == window.string_bundle.get_string('changeSaveDir'))
+    action.trigger()
+
+    assert calls == [('picker', str(old), True), ('prompt', str(old), True)]
+    assert not overwrites and not session.errors and new_target.read_bytes() == new_bytes
+    if answer == QMessageBox.Cancel:
+        assert window.default_save_dir == str(old) and window._annotation_scan_cache is cache
+        assert window.dirty and _canvas_labels(window) == ['pending']
+    else:
+        assert window.default_save_dir == str(new) and _canvas_labels(window) == ['.xml']
+    if answer == QMessageBox.Yes:
+        assert not window.dirty and old_target.read_bytes() != old_bytes
+        assert [shape[0] for shape in PascalVocReader(str(old_target)).get_shapes()] == ['pending']
+    else:
+        assert old_target.read_bytes() == old_bytes
+
+
+def test_autosave_directory_picker_keeps_edits_without_prompt(dataset, open_session, monkeypatch):
+    root, output = dataset
+    frame, _ = _make_images(root, 'a.png', 'b.png')
+    target = _sidecars(output, frame, {'.xml': 1}, stem='a')['.xml']
+    original = target.read_bytes()
+    session = open_session(root, output)
+    window = session.window
+    window.default_save_dir = None
+    window.auto_saving.setChecked(True)
+    _edit(session, [], 'pending')
+    calls = []
+    monkeypatch.setattr(QFileDialog, 'getExistingDirectory',
+                        lambda *args: calls.append('picker') or str(output))
+    monkeypatch.setattr(window, 'discard_changes_dialog',
+                        lambda: calls.append('prompt') or QMessageBox.Cancel)
+
+    window.open_next_image()
+
+    assert calls == ['picker'] and not session.errors
+    assert window.default_save_dir == str(output) and window.file_path == str(frame)
+    assert window.dirty and _canvas_labels(window) == ['pending'] and target.read_bytes() == original
+
+
+def test_window_loads_first_yolo_row_with_bom(dataset, open_session):
+    root, output = dataset
+    [frame] = _make_images(root, 'a.png')
+    (output / 'classes.txt').write_bytes(b'car\nbus\n')
+    rows = b'\xef\xbb\xbf' + OLD_ANNOTATION + b'1 0.5 0.5 0.5 0.5\r\n'
+    target = output / 'a.txt'
+    target.write_bytes(rows)
+    session = open_session(root, output)
+    window = session.window
+
+    reader = YoloReader(str(target), window.image)
+
+    assert reader.skipped_lines == 0 and [shape[0] for shape in reader.get_shapes()] == ['car', 'bus']
+    assert window.file_path == str(frame) and _canvas_labels(window) == ['car', 'bus']
+    assert not session.errors and target.read_bytes() == rows
+
+
+def test_reader_accepts_bom_only_yolo_without_dictionary(tmp_path):
+    target = tmp_path / 'a.txt'
+    target.write_bytes(b'\xef\xbb\xbf')
+    reader = YoloReader(str(target), QImage(16, 16, QImage.Format_RGB32))
+    assert reader.classes == [] and reader.get_shapes() == [] and reader.skipped_lines == 0
+
+
+def test_window_accepts_bom_only_yolo_with_unreadable_dictionary(dataset, open_session):
+    root, output = dataset
+    _make_images(root, 'a.png')
+    (output / 'classes.txt').write_bytes(b'\xff')
+    target = output / 'a.txt'
+    target.write_bytes(b'\xef\xbb\xbf')
+
+    session = open_session(root, output, format_=FORMAT_YOLO)
+
+    assert not session.errors and session.window._annotation_provenance.key == _key(target)
+    assert _canvas_labels(session.window) == []
+
+
+def test_classify_yolo_with_bom_checks_indices_and_ignores_blank_destination_label(dataset, open_session):
+    root, output = dataset
+    [frame] = _make_images(root, 'a.png')
+    source = output / 'a.txt'
+    rows = b'\xef\xbb\xbf' + OLD_ANNOTATION
+    source.write_bytes(rows)
+    (output / 'classes.txt').write_bytes(b'car\n')
+    destination = root.with_name(root.name + '_good')
+    destination.mkdir()
+    blank = destination / 'blank.txt'
+    blank.write_bytes(b'\xef\xbb\xbf \r\n')
+    session = open_session(root, output, format_=FORMAT_YOLO)
+
+    session.window.classify_current_image('good')
+
+    assert not session.errors and not frame.exists() and not source.exists()
+    assert (destination / 'classes.txt').is_file()
+    assert (destination / 'classes.txt').read_bytes() == b'car\n'
+    assert (destination / frame.name).is_file() and (destination / source.name).read_bytes() == rows
+    assert blank.read_bytes() == b'\xef\xbb\xbf \r\n'
 
 
 def test_failed_unrelated_open_keeps_edits_and_source(dataset, open_session, monkeypatch):

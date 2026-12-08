@@ -13,6 +13,18 @@ from uuid import uuid4
 _WINDOWS = os.name == 'nt'
 
 
+def replace_with_retry(source, target):
+    """Replace target, retrying transient Windows permission errors."""
+    for attempt in range(6):
+        try:
+            os.replace(source, target)
+            return
+        except PermissionError:
+            if not _WINDOWS or attempt == 5:
+                raise
+            time.sleep(0.1)
+
+
 def atomic_write_bytes(target, data):
     """Write and sync a sibling temporary file before replacing target."""
     target = os.fspath(target)
@@ -45,14 +57,7 @@ def atomic_write_bytes(target, data):
                     pass
             os.fsync(temp.fileno())
 
-        for attempt in range(6):
-            try:
-                os.replace(temp_path, target)
-                return
-            except PermissionError:
-                if not _WINDOWS or attempt == 5:
-                    raise
-                time.sleep(0.1)
+        replace_with_retry(temp_path, target)
     except BaseException:
         try:
             os.unlink(temp_path)

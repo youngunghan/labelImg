@@ -693,8 +693,7 @@ class Canvas(QWidget):
         return True in map(self.out_of_pixmap, points)
 
     def set_last_label(self, text, line_color=None, fill_color=None):
-        assert text
-        if self.shapes[-1].coco_crowd:
+        if not text or self.shapes[-1].coco_crowd:
             return None
         self.shapes[-1].label = text
         if line_color:

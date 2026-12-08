@@ -3,7 +3,7 @@ import os
 import re
 
 import pytest
-from PyQt5.QtWidgets import QFileDialog
+from PyQt5.QtWidgets import QFileDialog, QMessageBox
 
 from labelImg import __appname__
 from libs import atomic_io
@@ -507,6 +507,8 @@ def test_current_annotation_reload_paths_record_failures(open_session, folders, 
     target.write_bytes(original)
 
     monkeypatch.setattr(QFileDialog, 'getExistingDirectory', lambda *args: str(other))
+    prompts = []
+    monkeypatch.setattr(window, 'discard_changes_dialog', lambda: prompts.append(True) or QMessageBox.No)
     assert window.change_save_dir_dialog()
 
     _assert_load_error(session, target)

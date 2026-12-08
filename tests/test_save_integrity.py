@@ -14,10 +14,11 @@ from PyQt5.QtWidgets import QApplication
 
 import labelImg as labelimg
 from labelImg import get_main_app
+from libs import atomic_io, yolo_io
 from libs.constants import FORMAT_YOLO
 from libs.labelFile import LabelFile
 from libs.shape import Shape
-from libs.yolo_io import SAVE_REFUSAL_HINT, YoloParseError, YoloReader
+from libs.yolo_io import SAVE_REFUSAL_HINT, YOLOWriter, YoloParseError, YoloReader
 
 
 ROW = b'0.500000 0.500000 0.500000 0.500000\n'
@@ -167,8 +168,9 @@ def test_yolo_second_replace_failure_keeps_old_annotation_readable(yolo_session,
 
     _assert_save_error(s, 'injected replace failure')
     assert len(staged) == 2 and staged[0] != staged[1]
+    attempts = 6 if atomic_io._WINDOWS else 1
     assert calls == [('stage', s.target.parent), ('stage', s.target.parent),
-                     ('replace', s.dictionary), ('replace', s.target), ('unlink', staged[1])]
+                     ('replace', s.dictionary)] + [('replace', s.target)] * attempts + [('unlink', staged[1])]
     assert s.dictionary.read_bytes() == b'old\nnew\n'
     assert s.target.read_bytes() == OLD_ANNOTATION
     assert _read_labels(s, s.target) == ['old']
@@ -187,8 +189,9 @@ def test_yolo_first_replace_failure_preserves_both_files(yolo_session, record_pu
 
     _assert_save_error(s, 'injected replace failure')
     assert len(staged) == 2 and staged[0] != staged[1]
-    assert calls == [('stage', s.target.parent), ('stage', s.target.parent), ('replace', s.dictionary),
-                     ('unlink', staged[0]), ('unlink', staged[1])]
+    attempts = 6 if atomic_io._WINDOWS else 1
+    assert calls == ([('stage', s.target.parent), ('stage', s.target.parent)]
+                     + [('replace', s.dictionary)] * attempts + [('unlink', staged[0]), ('unlink', staged[1])])
     assert s.dictionary.read_bytes() == b'old\n'
     assert s.target.read_bytes() == OLD_ANNOTATION
 
@@ -496,7 +499,8 @@ def test_yolo_root_extension_is_safe_when_child_replace_fails(dataset, open_sess
         fault.setattr(os, 'replace', replace)
         result = s.window.save_file()
 
-    assert calls == [output / 'classes.txt', child.parent / 'classes.txt']
+    attempts = 6 if atomic_io._WINDOWS else 1
+    assert calls == [output / 'classes.txt'] + [child.parent / 'classes.txt'] * attempts
     assert result is False and s.window.dirty
     [(title, message)] = s.errors
     assert title == 'Error saving label data' and 'injected child dictionary failure' in message
@@ -508,6 +512,100 @@ def test_yolo_root_extension_is_safe_when_child_replace_fails(dataset, open_sess
 
     assert s.window.save_file() is True
     _assert_saved_yolo(s, child, ['bus', 'car', 'bike'], [2], ['bike'])
+
+
+@pytest.mark.parametrize('fail_second_sync', [False, True], ids=['publish', 'second-sync-error'])
+def test_yolo_writer_syncs_all_complete_stages_before_publishing(tmp_path, monkeypatch, fail_second_sync):
+    target, dictionary = tmp_path / 'a.txt', tmp_path / 'classes.txt'
+    target.write_bytes(OLD_ANNOTATION)
+    dictionary.write_bytes(b'car\n')
+    writer = YOLOWriter('photos', 'a.png', (16, 16, 3))
+    writer.add_bnd_box(4, 4, 12, 12, 'bus', False)
+    by_fd, synced = {}, []
+    real_stage = tempfile.NamedTemporaryFile
+
+    def stage(*args, **kwargs):
+        handle = real_stage(*args, **kwargs)
+        by_fd[handle.fileno()] = Path(handle.name)
+        return handle
+
+    def sync(fd):
+        path = by_fd[fd]
+        synced.append((path.read_bytes(), dictionary.read_bytes(), target.read_bytes()))
+        if fail_second_sync and len(synced) == 2:
+            raise OSError('second sync failed')
+        os.fsync(fd)
+
+    monkeypatch.setattr(yolo_io, 'tempfile', SimpleNamespace(NamedTemporaryFile=stage))
+    monkeypatch.setattr(yolo_io, 'os', SimpleNamespace(**dict(vars(os), fsync=sync)))
+
+    error = None
+    try:
+        writer.save(target_file=target)
+    except OSError as failure:
+        error = failure
+
+    assert synced == [(b'car\nbus\n', b'car\n', OLD_ANNOTATION),
+                      (b'1 ' + ROW, b'car\n', OLD_ANNOTATION)]
+    if fail_second_sync:
+        assert isinstance(error, OSError) and str(error) == 'second sync failed'
+        assert dictionary.read_bytes() == b'car\n' and target.read_bytes() == OLD_ANNOTATION
+    else:
+        assert error is None
+        assert dictionary.read_bytes() == b'car\nbus\n' and target.read_bytes() == b'1 ' + ROW
+    assert set(tmp_path.iterdir()) == {target, dictionary}
+
+
+def test_yolo_retry_replaces_external_target_and_cleans_stage(yolo_session, monkeypatch):
+    s = yolo_session
+    s.dictionary.write_bytes(b'car\nbus\n')
+    s.target.write_bytes(OLD_ANNOTATION)
+    _edit(s, ['car', 'bus'], 'bus')
+    confirms = []
+    monkeypatch.setattr(s.window, '_confirm_overwrite', lambda *args: confirms.append(args) or True)
+    real_replace = os.replace
+    attempts, sleeps = [], []
+    external = s.target.with_suffix('.external')
+    external_bytes = b'0 0.25 0.25 0.25 0.25\n'
+
+    def replace(source, target):
+        if Path(target) == s.target:
+            attempts.append((Path(source), s.target.read_bytes()))
+            if len(attempts) == 1:
+                raise PermissionError('target busy')
+        real_replace(source, target)
+
+    def sleep(delay):
+        sleeps.append(delay)
+        external.write_bytes(external_bytes)
+        real_replace(external, s.target)
+
+    monkeypatch.setattr(atomic_io, '_WINDOWS', True)
+    monkeypatch.setattr(atomic_io, 'time', SimpleNamespace(sleep=sleep))
+    monkeypatch.setattr(os, 'replace', replace)
+
+    saved = s.window.save_file()
+
+    assert saved is True and not s.window.dirty and not s.errors
+    assert len(confirms) == 1 and confirms[0][0] == str(s.target)
+    assert len(attempts) == 2 and sleeps == [0.1]
+    (stage, before), (retry_stage, between) = attempts
+    assert stage == retry_stage and stage.parent == s.target.parent and stage.suffix == '.tmp'
+    assert (before, between) == (OLD_ANNOTATION, external_bytes)
+    assert s.target.read_bytes() == b'1 ' + ROW and s.dictionary.read_bytes() == b'car\nbus\n'
+    assert set(s.target.parent.iterdir()) == {s.target, s.dictionary}
+
+
+def test_yolo_writer_seeds_dictionary_over_bom_only_target(yolo_session):
+    s = yolo_session
+    s.target.write_bytes(b'\xef\xbb\xbf \r\n')
+    _edit(s, ['car'], 'car')
+    confirms = []
+    s.window._confirm_overwrite = lambda *args: confirms.append(args) or True
+
+    assert s.window.save_file() is True and not s.errors
+    assert len(confirms) == 1 and confirms[0][0] == str(s.target)
+    assert s.target.read_bytes() == OLD_ANNOTATION and s.dictionary.read_bytes() == b'car\n'
 
 
 @pytest.mark.parametrize('orphan_kind', ['target', 'mapped-sibling', 'old-flat', 'root-document', 'adjacent'])
