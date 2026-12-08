@@ -317,11 +317,11 @@ def test_shared_voc_absolute_path_overrides_identical_train_val_filename(dataset
 
 def test_shared_voc_scan_resolves_same_target_and_requires_unique_filename(dataset, open_session, dialogs):
     root, output = dataset
-    train, val = _make_images(root, 'train/a.png', 'val/a.png')
-    sidecar = output / 'train/a.xml'
+    train, val = _make_images(root, 'Train/a.png', 'Val/a.png')
+    sidecar = output / 'Train/a.xml'
     _voc_file(sidecar, train, 'ambiguous')
     try:
-        (output / 'val').symlink_to(sidecar.parent, target_is_directory=True)
+        (output / 'Val').symlink_to(sidecar.parent, target_is_directory=True)
     except OSError as error:
         pytest.skip('Cannot make directory symlinks: %s' % error)
     original = sidecar.read_bytes()
@@ -349,7 +349,7 @@ def test_shared_voc_scan_resolves_same_target_and_requires_unique_filename(datas
 
 def test_root_primary_shares_legacy_slot_and_requires_unique_filename(dataset, open_session, dialogs):
     root, output = dataset
-    image, other = _make_images(root, 'a.png', 'train/a.png')
+    image, other = _make_images(root, 'a.png', 'Train/a.png')
     sidecar = output / 'a.xml'
     _voc_file(sidecar, image, 'ambiguous')
     before = _snapshot(root, output)
@@ -362,6 +362,33 @@ def test_root_primary_shares_legacy_slot_and_requires_unique_filename(dataset, o
     _edit(session, [], 'unconfirmed')
     assert window.save_file() is False and len(answers.overwrites) == 1
     assert _snapshot(root, output) == before
+
+
+@pytest.mark.parametrize('source', ['directory', 'scan', 'both'])
+def test_shared_voc_notices_keep_path_spelling_with_lowercase_keys(
+        dataset, open_session, monkeypatch, source):
+    root, output = dataset
+    root = root.with_name('Photos')
+    image, other = _make_images(root, 'a.jpg', 'Val/a.png' if source == 'scan' else 'a.png')
+    sidecar = output / 'a.xml'
+    _voc_file(sidecar, image.with_suffix('.jpeg'), 'ambiguous')
+    if os.name != 'nt':
+        path_key = labelimg._path_key
+        monkeypatch.setattr(labelimg, '_path_key', lambda path: path_key(path).lower())
+    window = open_session(root if source != 'directory' else None, output).window
+    if source == 'both':
+        # The directory entry and the scan list can spell the same path differently.
+        window.m_img_list = [str(image), str(other).lower()]
+
+    _select(window, image)
+    assert _canvas_labels(window) == []
+    assert window.statusBar().currentMessage().endswith(
+        'its image owner is unknown. Other images sharing it: "%s".' % other)
+
+    _voc_file(sidecar, other, 'owned by filename')
+    _select(window, image)
+    assert _canvas_labels(window) == []
+    assert 'it belongs to "%s"' % other in window.statusBar().currentMessage()
 
 
 def test_save_as_legacy_flat_voc_keeps_strict_path_rule(dataset, open_session, dialogs, monkeypatch):
@@ -386,6 +413,7 @@ def test_save_as_legacy_flat_voc_keeps_strict_path_rule(dataset, open_session, d
 def test_unknown_voc_requires_confirmation_even_after_explicit_open(
         dataset, open_session, dialogs, monkeypatch, operation):
     root, output = dataset
+    root = root.with_name('Photos')
     image, other = _make_images(root, 'a.jpg', 'a.png')
     sidecar = output / 'a.xml'
     _voc_file(sidecar, image.with_suffix('.jpeg'), 'unknown')
@@ -403,7 +431,7 @@ def test_unknown_voc_requires_confirmation_even_after_explicit_open(
         _edit(session, [], 'confirmed')
         assert window.save_file() is False
         assert answers.overwrites and answers.overwrites[0][0] == sidecar and 'unknown' in answers.overwrites[0][1]
-        assert other.name in answers.overwrites[0][1]
+        assert '"%s"' % other in answers.overwrites[0][1]
         assert _snapshot(root, output) == before and window.dirty
         answers.overwrite = True
         assert window.save_file() is True
@@ -420,7 +448,7 @@ def test_unknown_voc_requires_confirmation_even_after_explicit_open(
         _classify(window, 'b')
         assert shown and shown[0][0] == 'Move shared annotation?'
         assert str(sidecar) in shown[0][1] and 'unknown' in shown[0][1] and shown[0][2].replace('&', '') == 'No'
-        assert other.name in shown[0][1]
+        assert '"%s"' % other in shown[0][1]
         assert _snapshot(root, output) == before and not dest.exists() and not window.classify_history
         answers.move = True
         _classify(window, 'b')
@@ -474,7 +502,7 @@ def test_save_as_foreign_voc_asks_after_explicit_open(dataset, open_session, dia
 @pytest.mark.parametrize('entry', ['open-file', 'cli'])
 def test_shared_yolo_overwrite_prompts_without_a_directory_scan(
         tmp_path, open_session, dialogs, monkeypatch, qt_app, entry):
-    root = tmp_path / 'photos'
+    root = tmp_path / 'Photos'
     image, other = _make_images(root, 'a.jpg', 'a.png')
     sidecar, dictionary = root / 'a.txt', root / 'classes.txt'
     sidecar.write_bytes(OLD_ANNOTATION)
@@ -496,7 +524,7 @@ def test_shared_yolo_overwrite_prompts_without_a_directory_scan(
     assert not answers.overwrites and _snapshot(root) == before
     assert window.save_file() is False
     assert answers.overwrites and answers.overwrites[0][0] == sidecar and 'Multiple images' in answers.overwrites[0][1]
-    assert other.name in answers.overwrites[0][1]
+    assert '"%s"' % other in answers.overwrites[0][1]
     assert _snapshot(root) == before and window.dirty
 
     answers.overwrite = True
@@ -598,6 +626,7 @@ def test_classify_rechecks_createml_after_yes_save(dataset, open_session, dialog
 @pytest.mark.parametrize('changed', ['foreign-voc', 'mixed-createml'])
 def test_classify_rechecks_sidecars_changed_during_move_confirmation(dataset, open_session, dialogs, monkeypatch, changed):
     root, output = dataset
+    root = root.with_name('Photos')
     image, other = _make_images(root, 'a.jpg', 'a.png')
     yolo = output / 'a.txt'
     yolo.write_bytes(OLD_ANNOTATION)
@@ -624,8 +653,10 @@ def test_classify_rechecks_sidecars_changed_during_move_confirmation(dataset, op
     assert [path for path, _ in answers.moves] == [yolo]
     assert _snapshot(root, output) == snapshots[0]
     assert not root.with_name(root.name + '_good').exists() and not window.classify_history
-    assert session.errors and ('changed during confirmation' in session.errors[-1][1]
-                               if changed == 'foreign-voc' else other.name in session.errors[-1][1])
+    assert session.errors
+    if changed == 'foreign-voc':
+        assert 'changed during confirmation' in session.errors[-1][1]
+        assert '"%s"' % other in session.errors[-1][1]
     assert other.name in session.errors[-1][1]
 
 
