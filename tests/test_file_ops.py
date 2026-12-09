@@ -1,9 +1,11 @@
 import os
 import shutil
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from PyQt5.QtGui import QColor
 from PyQt5.QtWidgets import QFileDialog, QListWidgetItem, QMessageBox
 
 from libs.constants import FORMAT_YOLO
@@ -352,6 +354,59 @@ def test_double_click_failed_load_keeps_attempted_index_and_selection(folder, mo
     assert window.file_path is None and window.dirty and window.cur_img_idx == index
     assert window.file_list_widget.currentRow() == index and _selected_rows(window) == [index]
     assert not window.canvas.isEnabled() and session.errors[0][0] == 'Error opening file'
+
+
+def test_delete_box_clears_selection_and_disables_shape_actions(folder, record_file_op_dialogs):
+    session, _, _, _ = folder
+    dialogs = record_file_op_dialogs()
+    window = session.window
+    _edit(session, [], 'box')
+    [shape] = window.canvas.shapes
+    window.label_list.setCurrentRow(0)
+    changes = []
+    window.canvas.selectionChanged.connect(changes.append)
+    actions = (window.actions.delete, window.actions.copy, window.actions.edit,
+               window.actions.shapeLineColor, window.actions.shapeFillColor)
+    assert all(action.isEnabled() for action in actions)
+
+    window.actions.delete.trigger()
+
+    assert changes == [False] and window.canvas.selected_shape is None and not shape.selected
+    assert not any(action.isEnabled() for action in actions)
+    assert not window.canvas.shapes and not window.label_list.count() and window.dirty
+    assert not dialogs
+
+
+@pytest.mark.parametrize('action_name', ['shapeLineColor', 'shapeFillColor'])
+@pytest.mark.parametrize('selection', ['absent', 'deleted-in-dialog'])
+def test_shape_color_action_guards_missing_selection(folder, monkeypatch, record_file_op_dialogs,
+                                                     action_name, selection):
+    session, _, _, _ = folder
+    dialogs = record_file_op_dialogs()
+    window = session.window
+    action = getattr(window.actions, action_name)
+    calls, exceptions = [], []
+    monkeypatch.setattr(sys, 'excepthook', lambda _, error, __: exceptions.append(error))
+    if selection == 'absent':
+        action.setEnabled(True)  # Simulate delivery of a stale shape action.
+    else:
+        _edit(session, [], 'box')
+        window.label_list.setCurrentRow(0)
+    window.set_clean()
+
+    def choose(*args, **kwargs):
+        calls.append('color')
+        if selection == 'deleted-in-dialog':
+            window.actions.delete.trigger()
+            window.set_clean()
+        return QColor('red')
+
+    monkeypatch.setattr(window.color_dialog, 'getColor', choose)
+    action.trigger()
+
+    assert calls == ([] if selection == 'absent' else ['color'])
+    assert not exceptions and not dialogs and not session.errors
+    assert window.canvas.selected_shape is None and not window.dirty
 
 
 @pytest.fixture

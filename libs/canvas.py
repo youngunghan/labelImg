@@ -481,9 +481,8 @@ class Canvas(QWidget):
         if self.editable_selection():
             shape = self.selected_shape
             self.un_highlight(shape)
-            self.shapes.remove(self.selected_shape)
-            self.selected_shape = None
-            self.update()
+            self.shapes.remove(shape)
+            self.de_select_shape()
             return shape
 
     def copy_selected_shape(self):

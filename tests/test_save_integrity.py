@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 from lxml import etree
-from PyQt5.QtCore import QPointF
+from PyQt5.QtCore import QEvent, QObject, QPointF
 from PyQt5.QtGui import QImage
 from PyQt5.QtWidgets import QApplication
 
@@ -925,6 +925,78 @@ def test_close_no_persists_settings_without_saving_labels(close_case, monkeypatc
     assert events == ['prompt'] and not s.window.isVisible()
     assert target.read_bytes() == original and not s.errors
     assert settings_calls == [True] and Path(s.window.settings.path).is_file()
+
+
+@pytest.mark.parametrize('decision', ['discard', 'cancel', 'save-fails', 'close-veto'])
+def test_reset_all_waits_for_accepted_close(close_case, monkeypatch, decision):
+    session, target, settings_calls = close_case
+    window = session.window
+    settings_path = Path(window.settings.path)
+    window.settings['reset-test'] = 'persisted value'
+    assert window.settings.save()
+    settings_calls.clear()
+    original_settings, original_annotation = settings_path.read_bytes(), target.read_bytes()
+    original_state = _document_state(window)
+    events, attempts, exceptions = [], [], []
+    answer = {'discard': QMessageBox.No, 'cancel': QMessageBox.Cancel,
+              'save-fails': QMessageBox.Yes, 'close-veto': QMessageBox.No}[decision]
+    _answer_prompt(monkeypatch, events, answer)
+    _fail_voc_writer(monkeypatch, attempts)
+    monkeypatch.setattr(sys, 'excepthook', lambda _, error, __: exceptions.append(error))
+    for name in ('critical', 'question', 'information', 'exec_'):
+        monkeypatch.setattr(QMessageBox, name, lambda *args: events.append('unexpected dialog') or QMessageBox.Cancel)
+    check_changes = window.may_continue
+    reset = window.settings.reset
+
+    def may_continue():
+        events.append('may_continue')
+        return check_changes()
+
+    def reset_settings():
+        events.append(('reset', window.isVisible(), settings_path.is_file()))
+        return reset()
+
+    def restart(*args):
+        events.append(('restart', args, settings_path.exists()))
+        return True, 1234
+
+    monkeypatch.setattr(window, 'may_continue', may_continue)
+    monkeypatch.setattr(window.settings, 'reset', reset_settings)
+    monkeypatch.setattr(labelimg.QProcess, 'startDetached', restart)
+
+    class VetoClose(QObject):
+        def eventFilter(self, receiver, event):
+            if event.type() == QEvent.Close:
+                event.ignore()
+                return True
+            return False
+
+    veto = VetoClose()
+    if decision == 'close-veto':
+        window.installEventFilter(veto)
+
+    window.actions.resetAll.trigger()
+
+    assert not exceptions and not settings_calls
+    assert events[:2] == ['may_continue', 'prompt']
+    assert target.read_bytes() == original_annotation
+    if decision == 'discard':
+        assert events[2:] == [('reset', False, True),
+                              ('restart', (sys.executable, [os.path.abspath(labelimg.__file__)]), False)]
+        assert not window.isVisible() and not settings_path.exists() and window.settings.data == {}
+    else:
+        assert events[2:] == [] and window.isVisible() and settings_path.read_bytes() == original_settings
+        assert _document_state(window) == original_state
+        assert window.settings['reset-test'] == 'persisted value'
+    if decision == 'save-fails':
+        assert attempts == [target] and session.errors == [
+            ('Error saving label data', '<b>injected VOC writer failure</b>')]
+    else:
+        assert not attempts and not session.errors
+    if decision == 'close-veto':
+        window.removeEventFilter(veto)
+        window.set_clean()
+        assert window.close() is True and settings_calls == [True]
 
 
 @pytest.mark.parametrize('direction', ['prev', 'next'])

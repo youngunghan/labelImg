@@ -595,6 +595,7 @@ class MainWindow(QMainWindow, WindowMixin):
 
         # Whether we need to save or not.
         self.dirty = False
+        self._settings_reset_in_progress = False
 
         self._no_selection_slot = False
         self._beginner = True
@@ -1001,7 +1002,7 @@ class MainWindow(QMainWindow, WindowMixin):
 
         # Application state.
         self.image = QImage()
-        self.file_path = ustr(default_filename)
+        self.file_path = None
         self.last_open_dir = None
         self.recent_files = []
         self.max_recent = 7
@@ -1060,8 +1061,8 @@ class MainWindow(QMainWindow, WindowMixin):
         # Since loading the file may take some time, make sure it runs in the background.
         # 디렉터리 인자는 아래 open_dir_dialog(silent=True)가 임포트하므로 여기서는
         # 단일 파일 경로만 큐에 올린다(같은 폴더 중복 임포트 방지).
-        if self.file_path and not os.path.isdir(self.file_path):
-            self.queue_event(partial(self.load_file, self.file_path or ""))
+        if default_filename and not os.path.isdir(default_filename):
+            self.queue_event(partial(self.load_file, default_filename))
 
         # Callbacks:
         self.zoom_widget.valueChanged.connect(self.paint_canvas)
@@ -1080,8 +1081,8 @@ class MainWindow(QMainWindow, WindowMixin):
         self.statusBar().addPermanentWidget(self.assist.create_status_widget())
 
         # Open Dir if default file
-        if self.file_path and os.path.isdir(self.file_path):
-            self.open_dir_dialog(dir_path=self.file_path, silent=True)
+        if default_filename and os.path.isdir(default_filename):
+            self.open_dir_dialog(dir_path=default_filename, silent=True)
 
     def keyReleaseEvent(self, event):
         if event.key() == Qt.Key_Control:
@@ -1300,6 +1301,7 @@ class MainWindow(QMainWindow, WindowMixin):
         self.shapes_to_items.clear()
         self.label_list.clear()
         self.file_path = None
+        self.image = QImage()
         self.image_data = None
         self.label_file = None
         self.canvas.reset_state()
@@ -1454,8 +1456,6 @@ class MainWindow(QMainWindow, WindowMixin):
             restore_selection()
             return
 
-        self.cur_img_idx = row
-        widget.setCurrentRow(row)
         self.load_file(filename)
         if notice:
             self.status('%s %s' % (self.statusBar().currentMessage(), notice))
@@ -2141,96 +2141,74 @@ class MainWindow(QMainWindow, WindowMixin):
 
     def load_file(self, file_path=None):
         """Load the specified file, or the last opened file if None."""
-        self.reset_state()
-        self.canvas.setEnabled(False)
         if file_path is None:
             file_path = self.settings.get(SETTING_FILENAME)
-        # Make sure that filePath is a regular python string, rather than QString
-        file_path = ustr(file_path)
+        file_path = os.path.abspath(ustr(file_path)) if file_path else None
+        if file_path and os.path.splitext(file_path)[1].lower() in SIDECAR_EXTENSIONS.values():
+            self.error_message('Error opening file',
+                               'Choose an image file. Use Open Annotation or Import COCO for labels.')
+            return False
 
-        # Fix bug: An  index error after select a directory when open a new file.
-        unicode_file_path = ustr(file_path)
-        unicode_file_path = os.path.abspath(unicode_file_path)
-        # Tzutalin 20160906 : Add file list and dock to move faster
-        # Highlight the file item
-        if unicode_file_path and self.file_list_widget.count() > 0:
-            if unicode_file_path in self.m_img_list:
-                index = self.m_img_list.index(unicode_file_path)
-                file_widget_item = self.file_list_widget.item(index)
-                file_widget_item.setSelected(True)
-            else:
+        self.reset_state()
+        self.canvas.setEnabled(False)
+        if file_path and self.m_img_list:
+            try:
+                index = self.m_img_list.index(file_path)
+            except ValueError:
                 self.file_list_widget.clear()
-                self.m_img_list.clear()
-                self._annotation_scan_cache = None
-
-        if unicode_file_path and os.path.exists(unicode_file_path):
-            if LabelFile.is_label_file(unicode_file_path):
-                try:
-                    self.label_file = LabelFile(unicode_file_path)
-                except LabelFileError as e:
-                    self.error_message(u'Error opening file',
-                                       (u"<p><b>%s</b></p>"
-                                        u"<p>Make sure <i>%s</i> is a valid label file.")
-                                       % (e, unicode_file_path))
-                    self.status("Error reading %s" % unicode_file_path)
-                    
-                    return False
-                self.image_data = self.label_file.image_data
-                self.line_color = QColor(*self.label_file.lineColor)
-                self.fill_color = QColor(*self.label_file.fillColor)
-                self.canvas.verified = self.label_file.verified
+                self.set_image_list_position(0, images=[])
             else:
-                # Load image:
-                # read data first and store for saving into label file.
-                self.image_data = read(unicode_file_path, None)
-                self.label_file = None
-                self.canvas.verified = False
+                # Remember the attempted row even when decoding fails.
+                self.set_image_list_position(index)
+                if self.file_list_widget.count():
+                    self.file_list_widget.setCurrentRow(index)
 
-            if isinstance(self.image_data, QImage):
-                image = self.image_data
-            else:
-                image = QImage.fromData(self.image_data)
-            if image.isNull():
+        image = read(file_path) if file_path and os.path.exists(file_path) else None
+        if image is None or image.isNull():
+            self.actions.save.setEnabled(False)
+            for action in self.actions.onShapesPresent:
+                action.setEnabled(False)
+            self.toggle_actions(False)
+            if file_path:
                 self.error_message(u'Error opening file',
-                                   u"<p>Make sure <i>%s</i> is a valid image file." % unicode_file_path)
-                self.status("Error reading %s" % unicode_file_path)
-                return False
-            self.status("Loaded %s" % os.path.basename(unicode_file_path))
-            self.image = image
-            if unicode_file_path != self._classify_refused_image:
-                self._classify_refused_image = None
-            self.file_path = unicode_file_path
-            self.canvas.load_pixmap(QPixmap.fromImage(image))
-            if self.label_file:
-                self.load_labels(self.label_file.shapes)
-            self.set_clean()
-            self.canvas.setEnabled(True)
-            self.adjust_scale(initial=True)
-            self.paint_canvas()
-            self.add_recent_file(self.file_path)
-            self.toggle_actions(True)
-            self.show_bounding_box_from_annotation_file(self.file_path)
-            image_key = _annotation_key(self.file_path)
-            self._coco_reload_required = {key: failed_image for key, failed_image in self._coco_reload_required.items()
-                                          if failed_image != image_key}
+                                   u"<p>Make sure <i>%s</i> is a valid image file." % escape(file_path))
+                self.status("Error reading %s" % file_path)
+            return False
 
-            counter = self.counter_str()
-            self.setWindowTitle(__appname__ + ' ' + file_path + ' ' + counter)
+        self.status("Loaded %s" % os.path.basename(file_path))
+        self.image = self.image_data = image
+        if file_path != self._classify_refused_image:
+            self._classify_refused_image = None
+        self.file_path = file_path
+        self.canvas.verified = False
+        self.canvas.load_pixmap(QPixmap.fromImage(image))
+        self.set_clean()
+        self.canvas.setEnabled(True)
+        self.adjust_scale(initial=True)
+        self.paint_canvas()
+        self.add_recent_file(self.file_path)
+        self.toggle_actions(True)
+        self.show_bounding_box_from_annotation_file(self.file_path)
+        image_key = _annotation_key(self.file_path)
+        self._coco_reload_required = {key: failed_image for key, failed_image in self._coco_reload_required.items()
+                                      if failed_image != image_key}
 
-            # Default : select last item if there is at least one item
-            if self.label_list.count():
-                self.label_list.setCurrentItem(self.label_list.item(self.label_list.count() - 1))
-                self.label_list.item(self.label_list.count() - 1).setSelected(True)
+        counter = self.counter_str()
+        self.setWindowTitle(__appname__ + ' ' + file_path + ' ' + counter)
 
-            self.canvas.setFocus(True)
-            return True
-        return False
+        # Default: select the last item if there is at least one item.
+        if self.label_list.count():
+            self.label_list.setCurrentItem(self.label_list.item(self.label_list.count() - 1))
+            self.label_list.item(self.label_list.count() - 1).setSelected(True)
+
+        self.canvas.setFocus(True)
+        return True
 
     def counter_str(self):
         """
         Converts image counter to string representation.
         """
-        return '[{} / {}]'.format(self.cur_img_idx + 1, self.img_count)
+        return '[{} / {}]'.format(self.cur_img_idx + 1, self.img_count or 1)
 
     def _sidecar_groups(self, file_path, report_skip=None):
         scan = self._annotation_scan()
@@ -2401,7 +2379,8 @@ class MainWindow(QMainWindow, WindowMixin):
         super(MainWindow, self).resizeEvent(event)
 
     def paint_canvas(self):
-        assert not self.image.isNull(), "cannot paint null image"
+        if self.image.isNull():
+            return
         self.canvas.scale = 0.01 * self.zoom_widget.value()
         self.canvas.overlay_color = self.light_widget.color()
         self.canvas.label_font_size = int(0.02 * max(self.image.width(), self.image.height()))
@@ -2414,6 +2393,8 @@ class MainWindow(QMainWindow, WindowMixin):
 
     def scale_fit_window(self):
         """Figure out the size of the pixmap in order to fit the main widget."""
+        if self.canvas.pixmap is None:
+            return 1.0
         e = 2.0  # So that no scrollbars are generated.
         w1 = self.centralWidget().width() - e
         h1 = self.centralWidget().height() - e
@@ -2425,11 +2406,16 @@ class MainWindow(QMainWindow, WindowMixin):
         return w1 / w2 if a2 >= a1 else h1 / h2
 
     def scale_fit_width(self):
+        if self.canvas.pixmap is None:
+            return 1.0
         # The epsilon does not seem to work too well here.
         w = self.centralWidget().width() - 2.0
         return w / self.canvas.pixmap.width()
 
     def closeEvent(self, event):
+        if self._settings_reset_in_progress:
+            event.accept()
+            return
         if not self.may_continue():
             event.ignore()
             return
@@ -2708,6 +2694,8 @@ class MainWindow(QMainWindow, WindowMixin):
         return True
 
     def open_prev_image(self, _value=False):
+        if not self.m_img_list:
+            return
         # Proceeding prev image without dialog if having any label
         notice = ''
         if self.auto_saving.isChecked():
@@ -2723,21 +2711,16 @@ class MainWindow(QMainWindow, WindowMixin):
         if not self.may_continue():
             return
 
-        if self.img_count <= 0:
-            return
-
-        if self.file_path is None:
-            return
-
         if self.cur_img_idx - 1 >= 0:
-            self.cur_img_idx -= 1
-            filename = self.m_img_list[self.cur_img_idx]
+            filename = self.m_img_list[self.cur_img_idx - 1]
             if filename:
                 self.load_file(filename)
                 if notice:
                     self.status('%s %s' % (self.statusBar().currentMessage(), notice))
 
     def open_next_image(self, _value=False):
+        if not self.m_img_list:
+            return
         # Proceeding next image without dialog if having any label
         notice = ''
         if self.auto_saving.isChecked():
@@ -2753,38 +2736,20 @@ class MainWindow(QMainWindow, WindowMixin):
         if not self.may_continue():
             return
 
-        if self.img_count <= 0:
-            return
-        
-        if not self.m_img_list:
-            return
-
-        filename = None
-        if self.file_path is None:
-            filename = self.m_img_list[0]
-            self.cur_img_idx = 0
-        else:
-            if self.cur_img_idx + 1 < self.img_count:
-                self.cur_img_idx += 1
-                filename = self.m_img_list[self.cur_img_idx]
-
-        if filename:
-            self.load_file(filename)
-            if notice:
-                self.status('%s %s' % (self.statusBar().currentMessage(), notice))
+        if self.cur_img_idx + 1 < self.img_count:
+            filename = self.m_img_list[self.cur_img_idx + 1]
+            if filename:
+                self.load_file(filename)
+                if notice:
+                    self.status('%s %s' % (self.statusBar().currentMessage(), notice))
 
     def open_file(self, _value=False):
         if not self.may_continue():
             return
         path = os.path.dirname(ustr(self.file_path)) if self.file_path else '.'
-        formats = ['*.%s' % fmt.data().decode("ascii").lower() for fmt in QImageReader.supportedImageFormats()]
-        filters = "Image & Label files (%s)" % ' '.join(formats + ['*%s' % LabelFile.suffix])
-        filename,_ = QFileDialog.getOpenFileName(self, '%s - Choose Image or Label file' % __appname__, path, filters)
+        filters = 'Image files (%s)' % ' '.join('*' + ext for ext in _image_extensions())
+        filename, _ = QFileDialog.getOpenFileName(self, '%s - Choose Image file' % __appname__, path, filters)
         if filename:
-            if isinstance(filename, (tuple, list)):
-                filename = filename[0]
-            self.cur_img_idx = 0
-            self.img_count = 1
             self.load_file(filename)
 
     def save_file(self, _value=False, *, autosave=False):
@@ -3346,10 +3311,15 @@ class MainWindow(QMainWindow, WindowMixin):
         self.actions.onLoadActive = base + tuple(self.classify_actions)
 
     def reset_all(self):
+        if not self.may_continue():
+            return
+        self._settings_reset_in_progress = True
+        if not self.close():
+            self._settings_reset_in_progress = False
+            return
         self.settings.reset()
-        self.close()
-        process = QProcess()
-        process.startDetached(os.path.abspath(__file__))
+        args = [] if getattr(sys, 'frozen', False) else [os.path.abspath(__file__)]
+        QProcess.startDetached(sys.executable, args)
 
     def may_continue(self):
         if not self.dirty or self.file_path is None:
@@ -3392,18 +3362,24 @@ class MainWindow(QMainWindow, WindowMixin):
                 action.setEnabled(False)
 
     def choose_shape_line_color(self):
+        shape = self.canvas.selected_shape
+        if shape is None:
+            return
         color = self.color_dialog.getColor(self.line_color, u'Choose Line Color',
                                            default=DEFAULT_LINE_COLOR)
-        if color:
-            self.canvas.selected_shape.line_color = color
+        if color and self.canvas.selected_shape is shape:
+            shape.line_color = color
             self.canvas.update()
             self.set_dirty()
 
     def choose_shape_fill_color(self):
+        shape = self.canvas.selected_shape
+        if shape is None:
+            return
         color = self.color_dialog.getColor(self.fill_color, u'Choose Fill Color',
                                            default=DEFAULT_FILL_COLOR)
-        if color:
-            self.canvas.selected_shape.fill_color = color
+        if color and self.canvas.selected_shape is shape:
+            shape.fill_color = color
             self.canvas.update()
             self.set_dirty()
 
