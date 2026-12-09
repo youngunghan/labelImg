@@ -1,3 +1,4 @@
+import ntpath
 import os
 import stat
 import sys
@@ -79,7 +80,7 @@ def _make_file(path, data):
 
 
 def _assert_classes(window, path, classes):
-    assert window.predefined_classes_file == str(path)
+    assert Path(window.predefined_classes_file) == path
     assert window.label_hist == classes
     combo = window.default_label_combo_box.cb
     assert [combo.itemText(index) for index in range(combo.count())] == classes
@@ -233,6 +234,22 @@ def test_pip_already_migrated_uses_profile(class_files, tmp_path, monkeypatch, p
     assert paths.user.read_bytes() == b'second edit\n'
     assert paths.bundled.read_bytes() == b'bundled\n'
     assert class_files.messages == []
+
+
+@pytest.mark.parametrize(('os_name', 'override', 'subdirs'), [
+    ('Linux', 'XDG_CONFIG_HOME', ('.config',)),
+    ('Windows', 'APPDATA', ('AppData', 'Roaming')),
+], ids=['config', 'appdata'])
+def test_profile_fallback_uses_native_separators(tmp_path, monkeypatch, os_name, override, subdirs):
+    home = ntpath.normpath(str(tmp_path))
+    monkeypatch.setenv('USERPROFILE', home)
+    monkeypatch.delenv(override)
+    # Exercise Windows path semantics even on POSIX, without touching global os.path.
+    monkeypatch.setattr(labelImg, 'os', SimpleNamespace(environ=os.environ, path=ntpath))
+
+    path = labelImg.MainWindow._profile_classes_file(SimpleNamespace(os_name=os_name))
+
+    assert path == ntpath.join(home, *subdirs, 'labelImg', 'predefined_classes.txt')
 
 
 def _record_publish(monkeypatch, target):

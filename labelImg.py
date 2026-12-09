@@ -3450,9 +3450,9 @@ class MainWindow(QMainWindow, WindowMixin):
 
     def _profile_classes_file(self):
         if self.os_name == 'Windows':
-            directory = os.environ.get('APPDATA') or os.path.expanduser('~/AppData/Roaming')
+            directory = os.environ.get('APPDATA') or os.path.join(os.path.expanduser('~'), 'AppData', 'Roaming')
         else:
-            directory = os.environ.get('XDG_CONFIG_HOME') or os.path.expanduser('~/.config')
+            directory = os.environ.get('XDG_CONFIG_HOME') or os.path.join(os.path.expanduser('~'), '.config')
         return os.path.join(directory, __appname__, 'predefined_classes.txt')
 
     def get_persistent_classes_file(self, bundled_default):
@@ -3510,7 +3510,7 @@ class MainWindow(QMainWindow, WindowMixin):
             write_bits = stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH
             if not mode & write_bits or not os.access(target, os.W_OK):
                 raise PermissionError('Class file is read-only: "%s"' % target)
-        if target == self._user_classes_file:
+        if self._user_classes_file is not None and _path_key(target) == _path_key(self._user_classes_file):
             os.makedirs(os.path.dirname(target), exist_ok=True)
         atomic_write_bytes(target, data)
 
@@ -3532,7 +3532,7 @@ class MainWindow(QMainWindow, WindowMixin):
             try:
                 self._publish_classes(target, data)
             except OSError as error:
-                if (user_file is None or target == user_file
+                if (user_file is None or _path_key(target) == _path_key(user_file)
                         or not (isinstance(error, PermissionError) or error.errno == errno.EROFS)):
                     raise
                 self._publish_classes(user_file, data)
@@ -3542,7 +3542,7 @@ class MainWindow(QMainWindow, WindowMixin):
             return
         self.predefined_classes_file = target
         self.reload_predefined_classes(classes)
-        if target != original_target:
+        if _path_key(target) != _path_key(original_target):
             QMessageBox.warning(self, 'Using per-user classes',
                                 'Could not edit the original file. Saved classes to "%s".' % target)
 
