@@ -163,7 +163,7 @@ settings.save()
    `libs/assist/controller.py:699-716`,`681-716`). 슬라이더는 탐색용이라 실시간으로 켜고 끌 수 있다.
 5. **`Ctrl+Return`** (`Accept All Suggestions`) — 화면의 모든 제안을 한 번에 **진짜 박스로 승격**한다.
    승격된 박스는 점선/반투명이 풀리고 일반 색으로 바뀌며, 라벨이 클래스 목록에 없었다면 자동으로
-   추가된다(`accept_all`, `libs/assist/controller.py:953-972`).
+   추가된다(`accept_all`, `libs/assist/controller.py:986-1002`).
 6. **`Ctrl+Backspace`** (`Reject All Suggestions`) — 화면의 모든 제안을 한 번에 버린다(`reject_all`,
    `libs/assist/controller.py:974-985`).
 7. 물론 제안 하나하나를 캔버스에서 골라 `Delete`로 개별적으로 지울 수도 있다 — 지운 제안은 임계값을
@@ -188,7 +188,7 @@ shapes = [format_shape(shape) for shape in self.canvas.shapes if not shape.provi
 
 - 예측은 UI 스레드를 막지 않는 별도 워커에서 돈다(`InferenceService`, 단일 워커 QThreadPool). 추론 중에
   다른 이미지로 넘어가면, 이미 떠난 이미지에 대한 느린 결과가 나중에 도착해도 **현재 이미지와 경로가
-  다르면 조용히 버려진다**(`AssistController._is_current`, `libs/assist/controller.py:836-845`) — 새
+  다르면 조용히 버려진다**(`AssistController._is_current`, `libs/assist/controller.py:853-862`) — 새
   이미지에 엉뚱한 박스가 얹히는 사고를 막는다.
 - `Ctrl+D`(Duplicate)로 제안을 복제하면 복제본도 `provisional`을 물려받아 그대로 점선/반투명으로
   남는다(`Shape.copy`, `libs/shape.py:220`,`234-236`) — 저장하려면 마찬가지로 받아들여야 한다.
