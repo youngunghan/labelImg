@@ -7,7 +7,7 @@ from unittest import mock
 dir_name = os.path.abspath(os.path.dirname(__file__))
 sys.path.insert(0, os.path.join(dir_name, '..'))
 
-from PyQt5.QtWidgets import QApplication
+from PyQt5.QtWidgets import QApplication, QFileDialog
 
 # QApplication is a process-wide singleton; create it once at import so every
 # test module (and get_main_app, which reuses an existing instance) shares it.
@@ -815,6 +815,129 @@ class TestRankAndTotalExcludeAbsentImages(ActiveLearningTestCase):
         self.assertEqual(4, len(ranks))
         self.assertIn(self.path('a.png'), ranks)
         self.assertAlmostEqual(1.0, self.win.assist._uncertainty[self.path('a.png')])
+
+
+class TestRankNavigation(ActiveLearningTestCase):
+    def test_open_outside_during_scoring_then_reopen_scored_image(self):
+        assist = self.win.assist
+        self.assertTrue(self.score_folder_sync())
+        self.assertTrue(assist.sort_by_uncertainty())
+        self.assertEqual([self.path(name) for name in ('a.png', 'b.png', 'd.png', 'c.png')],
+                         self.win.m_img_list)
+        original_scores = dict(assist._uncertainty)
+        self.assertEqual(4, len(assist._ranks()))
+
+        executor, jobs = _deferred_executor()
+        self.win.inference_service.set_executor(executor)
+        self.assertTrue(assist.score_folder())
+        self.assertEqual(1, len(jobs))
+        outside = os.path.join(self.tmp.name, 'outside.png')
+        image = QImage(20, 20, QImage.Format_RGB32)
+        image.fill(0xffffffff)
+        self.assertTrue(image.save(outside))
+        with mock.patch.object(QFileDialog, 'getOpenFileName',
+                               side_effect=[(outside, ''), (self.path('b.png'), '')]) as dialog:
+            self.win.open_file()
+            self.assertEqual(outside, self.win.file_path)
+            self.assertEqual([], self.win.m_img_list)
+            self.assertEqual({}, assist._ranks())
+            try:
+                self.win.open_file()
+            except Exception:
+                # Keep closeEvent's Qt slot from repeating a broken load's
+                # rank lookup during tearDown.
+                self.win.file_path = None
+                raise
+            self.assertEqual(2, dialog.call_count)
+
+        self.assertEqual(self.path('b.png'), self.win.file_path)
+        self.assertEqual('Uncertainty 0.50 (unranked)', assist._score_label.text())
+        self.assertEqual(self.win.file_path, assist._list_item_text(self.win.file_path, {}, 0))
+        for _ in original_scores:
+            jobs.pop(0)()
+        self.assertFalse(jobs)
+        self.assertFalse(assist._batch_active)
+        self.assertEqual(original_scores, assist._uncertainty)
+        self.assertEqual({}, assist._ranks())
+        self.assertEqual([], self.errors)
+
+    def test_reorder_uses_last_attempted_path_after_failed_load(self):
+        self.assertTrue(self.score_folder_sync())
+        path = self.path('c.png')
+        with open(path, 'wb') as image:
+            image.write(b'unreadable image')
+        self.assertFalse(self.win.load_file(path))
+        self.assertIsNone(self.win.file_path)
+        self.assertEqual(2, self.win.cur_img_idx)
+
+        self.assertTrue(self.win.assist.sort_by_uncertainty())
+
+        self.assertEqual(3, self.win.cur_img_idx)
+        self.assertEqual(path, self.win.m_img_list[self.win.cur_img_idx])
+        self.win.open_prev_image()
+        self.assertEqual(self.path('d.png'), self.win.file_path)
+        self.assertEqual(['Error opening file'], [title for title, _ in self.errors])
+
+    def test_same_folder_rescan_routes_reapplied_sort_through_navigation_helper(self):
+        self.assertTrue(self.score_folder_sync())
+        self.assertTrue(self.win.assist.sort_by_uncertainty())
+        initial_order = list(self.win.m_img_list)
+        update = self.win.set_image_list_position
+
+        with mock.patch.object(self.win, 'set_image_list_position', wraps=update) as position:
+            self.win.import_dir_images(self.dir, reset_active_learning=False)
+
+        changes = [call.kwargs['images'] for call in position.call_args_list if 'images' in call.kwargs]
+        self.assertEqual([sorted(initial_order), initial_order], changes)
+        self.assertEqual(initial_order, self.win.m_img_list)
+
+
+class TestBatchFailureReporting(ActiveLearningTestCase):
+    def test_all_failed_disables_sort_even_with_failure_scores(self):
+        assist = self.win.assist
+        expected = dict.fromkeys(self.win.m_img_list, 1.0)
+        with mock.patch.object(self.backend, 'predict', side_effect=RuntimeError('failed model')):
+            self.assertTrue(self.score_folder_sync())
+
+        self.assertEqual(expected, assist._uncertainty)
+        self.assertEqual(4, assist._batch_scored)
+        self.assertEqual(4, assist._batch_failed)
+        self.assertIn('4 failed', self.win.statusBar().currentMessage())
+        self.assertFalse(assist.action_sort.isEnabled())
+        self.assertFalse(assist.sort_by_uncertainty())
+        self.assertTrue(self.score_folder_sync())
+        self.assertEqual(0, assist._batch_failed)
+        self.assertTrue(assist.action_sort.isEnabled())
+        with mock.patch.object(self.backend, 'predict', side_effect=RuntimeError('failed again')):
+            self.assertTrue(self.score_folder_sync())
+        self.assertFalse(assist.action_sort.isEnabled())
+        self.win.import_dir_images(self.dir)
+        self.assertEqual(set(), assist._failed_scores)
+        self.assertFalse(assist.action_sort.isEnabled())
+
+    def test_unreadable_image_counts_as_failure_and_empty_detection_as_success(self):
+        assist = self.win.assist
+        unreadable = self.path('b.png')
+        with open(unreadable, 'wb') as image:
+            image.write(b'unreadable image')
+        results = [[], RuntimeError('failed c'), RuntimeError('failed d')]
+        with mock.patch.object(self.backend, 'predict', side_effect=results):
+            self.assertTrue(self.score_folder_sync())
+            for _ in self.FILES:
+                QApplication.processEvents()
+                if not assist._batch_active:
+                    break
+
+        self.assertFalse(assist._batch_active)
+        self.assertEqual(3, assist._batch_failed)
+        self.assertIn('Scored 1 image(s) for uncertainty (3 failed)', self.win.statusBar().currentMessage())
+        self.assertEqual(1.0, assist._uncertainty[unreadable])
+        self.assertEqual(1.0, assist._uncertainty[self.path('a.png')])
+        self.assertTrue(assist.action_sort.isEnabled())
+        self.assertTrue(assist.sort_by_uncertainty())
+        assist.set_backend(self.backend)
+        self.assertEqual(set(), assist._failed_scores)
+        self.assertEqual([], self.errors)
 
 
 if __name__ == '__main__':

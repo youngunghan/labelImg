@@ -26,12 +26,12 @@ import os
 from contextlib import contextmanager
 
 try:
-    from PyQt5.QtCore import QObject, Qt, QTimer
+    from PyQt5.QtCore import QObject, Qt, QTimer, pyqtSlot
     from PyQt5.QtGui import QColor, QImageReader
     from PyQt5.QtWidgets import (QHBoxLayout, QLabel, QListWidgetItem, QSlider,
                                  QWidget, QWidgetAction)
 except ImportError:  # pragma: no cover - the app's PyQt4 fallback path
-    from PyQt4.QtCore import QObject, Qt, QTimer
+    from PyQt4.QtCore import QObject, Qt, QTimer, pyqtSlot
     from PyQt4.QtGui import (QColor, QHBoxLayout, QImageReader, QLabel,
                              QListWidgetItem, QSlider, QWidget, QWidgetAction)
 
@@ -179,6 +179,7 @@ class AssistController(QObject):
         super(AssistController, self).__init__(parent if parent is not None else app)
         self.app = app
         self.service = service
+        self._shutting_down = False
 
         settings = app.settings
         raw_backend_name = settings.get(SETTING_MODEL_BACKEND, DEFAULT_BACKEND)
@@ -232,7 +233,10 @@ class AssistController(QObject):
         # (see import_dir_images' reset_active_learning parameter) -- that
         # refresh must not throw away the triage order mid-session.
         self._uncertainty = {}
-        self._ranks_cache = None  # invalidated whenever _uncertainty changes
+        # Failure scores stay in _uncertainty for ranking. Sort availability
+        # considers only scored paths that have a successful result.
+        self._failed_scores = set()
+        self._ranks_cache = None  # invalidated on score or image-list changes
         # Filesystem-order snapshot taken at the same moment _uncertainty is
         # cleared, so "Restore Original Order" has something to restore even
         # after several sorts.
@@ -256,6 +260,7 @@ class AssistController(QObject):
         self._batch_index = 0
         self._batch_total = 0
         self._batch_scored = 0
+        self._batch_failed = 0
         self._batch_current_path = None
         # Bumped every time a batch run's IDENTITY changes -- a fresh run
         # starting (score_folder), or the current run ending/invalidating
@@ -302,6 +307,18 @@ class AssistController(QObject):
         self.service.predictionFailed.connect(self.on_prediction_failed)
         self.service.set_backend(self._build_backend())
 
+    def shutdown(self):
+        """Stop window-side inference after the close has been accepted."""
+        if self._shutting_down:
+            return
+        self._shutting_down = True
+        self.cancel_batch_scoring()
+        self.reset_document()
+        self._pending_requests.clear()
+        self.service.predictionReady.disconnect(self.on_prediction_ready)
+        self.service.predictionFailed.disconnect(self.on_prediction_failed)
+        self.service.shutdown()
+
     # -- backend -----------------------------------------------------------
 
     def _build_backend(self):
@@ -330,6 +347,7 @@ class AssistController(QObject):
             self.cancel_batch_scoring()
         self.service.set_backend(backend)
         self._uncertainty.clear()
+        self._failed_scores.clear()
         self._invalidate_ranks()
         self.refresh_file_list()
         if self._sort_active:
@@ -367,43 +385,21 @@ class AssistController(QObject):
         success.
 
         Raises ``ModelSettingsError`` -- and leaves every setting/attribute
-        untouched -- on any validation or construction failure; never lets
+        untouched -- on validation, construction or save failure; never lets
         any other exception escape, and never itself calls
         ``self.app.error_message`` (the dialog decides how to surface the
         message, so this stays callable from a test with no QMessageBox in
         the loop).
         """
-        settings = self.app.settings
+        data = self.app.settings.data.copy()
         backend_name = (backend_name or '').strip() or None
 
         if backend_name is None:
+            # Keep the last model path for re-enabling the backend later.
+            data.pop(SETTING_MODEL_BACKEND, None)
+            if not self._save_model_settings(data):
+                return
             self.backend_name = None
-            # self.model_path is DELIBERATELY left alone -- only the BACKEND
-            # is turned off. Retaining it is what lets re-enabling be a
-            # single action (just flip the backend back to e.g. 'yolo_onnx')
-            # instead of forcing the user to re-browse for the same .onnx
-            # file every time they toggle AI off and back on. It is inert
-            # (harmless) while no backend is configured: is_available() and
-            # every AI action are gated on the backend, not on this path --
-            # see the SAFETY invariant traced in AssistController.__init__
-            # and _build_backend above.
-            #
-            # Mirrors closeEvent's own "only persist a REAL choice" guard
-            # (labelImg.py) -- dropping the key rather than writing a falsy
-            # one keeps a fresh pickle and an explicitly-disabled one
-            # indistinguishable, which is what AssistController.__init__
-            # already assumes when it defaults an absent key to
-            # DEFAULT_BACKEND (None).
-            settings.data.pop(SETTING_MODEL_BACKEND, None)
-            # SETTING_MODEL_PATH is intentionally LEFT IN THE PICKLE here --
-            # the persisted counterpart of self.model_path above, kept for
-            # the exact same reason (remembering it across a disable so
-            # re-enabling does not require re-browsing). It is functionally
-            # inert while SETTING_MODEL_BACKEND is absent (nothing builds a
-            # backend from a path alone -- see AssistController.__init__ /
-            # _build_backend), so leaving it behind cannot silently re-enable
-            # AI on the next launch.
-            settings.save()
             self.set_backend(None, model_status='AI model disabled.')
             return
 
@@ -444,13 +440,24 @@ class AssistController(QObject):
                 'YOLOv5/v8 ONNX export, or otherwise unsupported. Check the '
                 'log for details.')
 
+        data[SETTING_MODEL_BACKEND] = backend_name
+        data[SETTING_MODEL_PATH] = model_path
+        if not self._save_model_settings(data):
+            return
         self.backend_name = backend_name
         self.model_path = model_path
-        settings[SETTING_MODEL_BACKEND] = backend_name
-        settings[SETTING_MODEL_PATH] = model_path
-        settings.save()
         self.set_backend(backend, model_status='AI model applied: %s (%s)' % (
             backend_name, model_path))
+
+    def _save_model_settings(self, data):
+        settings = self.app.settings
+        try:
+            saved = settings.save(data=data)
+        except Exception as error:
+            raise ModelSettingsError('Could not save model settings: %s' % error) from error
+        if saved:
+            settings.data = data
+        return saved
 
     def open_model_settings_dialog(self, _value=False):
         """AI menu > Model Settings... . The ONLY place that ever calls
@@ -649,7 +656,7 @@ class AssistController(QObject):
         if self.action_score_folder is not None:
             self.action_score_folder.setEnabled((available and has_folder) or batch_running)
         if self.action_sort is not None:
-            self.action_sort.setEnabled(available and bool(self._uncertainty) and not batch_running)
+            self.action_sort.setEnabled(available and self._has_successful_scores() and not batch_running)
         if self.action_restore_order is not None:
             self.action_restore_order.setEnabled(
                 available and self._original_order is not None and not batch_running)
@@ -716,6 +723,8 @@ class AssistController(QObject):
     # -- inference ---------------------------------------------------------
 
     def auto_label_image(self, _value=False):
+        if self._shutting_down:
+            return False
         if not self.is_available():
             self.app.status(self._unavailable_hint())
             return False
@@ -774,6 +783,8 @@ class AssistController(QObject):
         its flow. The result handlers compare it with the current generation
         to drop outstanding results from a superseded run or request.
         """
+        if self._shutting_down:
+            return False
         self._pending_requests.append((kind, generation, self._document_token))
         return self.service.predict_async(path, image)
 
@@ -783,8 +794,11 @@ class AssistController(QObject):
             return self._pending_requests.pop(0)
         return ('interactive', self._interactive_generation, self._document_token)
 
+    @pyqtSlot(str, object)
     def on_prediction_ready(self, image_path, detections):
         """UI thread (queued signal): safe to build Shapes and touch the canvas."""
+        if self._shutting_down:
+            return
         kind, generation, token = self._pop_request_kind()
         if kind == 'batch':
             if self._batch_active and generation == self._batch_generation:
@@ -814,7 +828,10 @@ class AssistController(QObject):
                             % (len(self._shapes), self._threshold_text(), len(detections)))
         self.refresh_actions()
 
+    @pyqtSlot(str, str)
     def on_prediction_failed(self, image_path, reason):
+        if self._shutting_down:
+            return
         kind, generation, token = self._pop_request_kind()
         if kind == 'batch':
             if self._batch_active and generation == self._batch_generation:
@@ -822,7 +839,7 @@ class AssistController(QObject):
                             '("could not be scored" is exactly the case a human most '
                             'needs to look at -- same reasoning as least_confidence\'s '
                             'no-detection case).', image_path, reason)
-                self._advance_batch(image_path, 1.0)
+                self._advance_batch(image_path, 1.0, failed=True)
             else:
                 logger.info('Dropping late failed batch result for %r (batch '
                             'already finished/was cancelled, or superseded by '
@@ -1083,6 +1100,8 @@ class AssistController(QObject):
         every single step, so a folder of hundreds of images never blocks the
         UI thread inside a loop.
         """
+        if self._shutting_down:
+            return False
         if self._batch_active:
             return self.cancel_batch_scoring()
         if not self.is_available():
@@ -1105,6 +1124,7 @@ class AssistController(QObject):
         self._batch_index = 0
         self._batch_total = len(images)
         self._batch_scored = 0
+        self._batch_failed = 0
         self._batch_current_path = None
         self._batch_active = True
         # A fresh run is a fresh identity: bump BEFORE the first dispatch, so
@@ -1182,7 +1202,7 @@ class AssistController(QObject):
             # QTimer.singleShot(0, ...), which posts it as a fresh event-loop
             # iteration instead of a nested call, breaking the chain while
             # still processing images strictly in order on the UI thread.
-            self._advance_batch(path, 1.0, synchronous=False)
+            self._advance_batch(path, 1.0, synchronous=False, failed=True)
             return
 
         # predict_async may resolve SYNCHRONOUSLY -- the tests' executor runs
@@ -1193,7 +1213,7 @@ class AssistController(QObject):
         # a synchronous resolution cannot double-advance the queue.
         self._dispatch_request('batch', path, image, self._batch_generation)
 
-    def _advance_batch(self, path, score, synchronous=True):
+    def _advance_batch(self, path, score, synchronous=True, *, failed=False):
         """Record one image's score and step to the next.
 
         ``synchronous=False`` (used only by _batch_step's load-failure
@@ -1208,6 +1228,11 @@ class AssistController(QObject):
         pointless extra round trip per image.
         """
         self._uncertainty[path] = score
+        if failed:
+            self._batch_failed += 1
+            self._failed_scores.add(path)
+        else:
+            self._failed_scores.discard(path)
         self._invalidate_ranks()
         self._batch_scored += 1
         self._batch_index += 1
@@ -1231,8 +1256,8 @@ class AssistController(QObject):
         # this keeps the invariant explicit rather than relying on that) is
         # recognised as stale rather than matching a future run by accident.
         self._batch_generation += 1
-        self.app.status('Scored %d image(s) for uncertainty -- Sort by Uncertainty '
-                        'is ready.' % scored)
+        self.app.status('Scored %d image(s) for uncertainty (%d failed).'
+                        % (scored - self._batch_failed, self._batch_failed))
         self.refresh_file_list()
         self.refresh_actions()
 
@@ -1280,7 +1305,7 @@ class AssistController(QObject):
             self.app.status('Wait for uncertainty scoring to finish (or cancel it) '
                             'before sorting.')
             return False
-        if not self._uncertainty:
+        if not self._has_successful_scores():
             self.app.status('Score the folder first (AI > Score Folder for '
                             'Active Learning).')
             return False
@@ -1292,6 +1317,10 @@ class AssistController(QObject):
                         '(%d unscored at the end).'
                         % (len(self.app.m_img_list), unscored))
         return True
+
+    def _has_successful_scores(self):
+        return any(path in self._uncertainty and path not in self._failed_scores
+                   for path in self.app.m_img_list)
 
     def _sort_key(self, path):
         """DESCENDING uncertainty (most uncertain / highest score first);
@@ -1329,73 +1358,34 @@ class AssistController(QObject):
         return True
 
     def reapply_sort_if_active(self):
-        """Called by MainWindow.import_dir_images right after a SAME-directory
-        refresh (``reset_active_learning=False``) has just replaced
-        m_img_list with a fresh natural-order scan (scan_all_images always
-        runs; only the score/order RESET is conditional -- see that method).
-
-        That rescan is unavoidable -- classify_current_image/delete_image/
-        undo_classify call it because a file genuinely left or returned to
-        the folder -- but if the user had sorted by uncertainty, letting it
-        stand as plain filesystem order would silently flip the queue back
-        after the very first g/b press, which defeats the entire feature:
-        the point is to keep triaging a SORTED queue with g/b, not to sort it
-        once and lose the order on the first move. Re-running the same key
-        sort_by_uncertainty uses restores exactly that order for whatever
-        images remain (a newly-appeared file, if any, is unscored and sorts
-        to the end, same as any other unscored image).
-
-        A no-op when no sort is active (the common case): plain filesystem
-        order from the scan is left standing, which is what
-        on_directory_scanned's reset already expects for a fresh folder.
-
-        Invalidates the rank cache UNCONDITIONALLY, before the no-op check
-        above: scan_all_images has just replaced m_img_list's MEMBERSHIP
-        (an image may have left via classify/delete, or returned via undo),
-        and _ranks()/refresh_file_list's scored-count now compute over the
-        INTERSECTION of _uncertainty and m_img_list -- so a stale cache
-        built from the old membership would keep showing a rank/total that
-        includes an image no longer in the folder, or omits one that just
-        came back, even though _uncertainty itself did not change (which is
-        the only thing _invalidate_ranks is normally called for).
-        """
-        self._invalidate_ranks()
-        if not self._sort_active:
-            return
-        self.app.m_img_list.sort(key=self._sort_key)
+        """Preserve uncertainty order after a same-directory rescan."""
+        update_position = getattr(self.app, 'set_image_list_position', None)
+        if update_position is None:
+            self._invalidate_ranks()
+        if self._sort_active:
+            images = sorted(self.app.m_img_list, key=self._sort_key)
+            if update_position is None:
+                self.app.m_img_list = images
+            else:
+                update_position(self.app.cur_img_idx, images=images)
 
     def _reorder(self, sort_key):
-        """Reorder ``self.app.m_img_list`` IN PLACE by ``sort_key``, then
-        repair every piece of state that indexes into it by POSITION.
-
-        cur_img_idx is the one that matters: it is stored as a position, but
-        what it must keep meaning is "the image currently on screen" -- an
-        IDENTITY, which moves to a different position by definition whenever
-        the order changes. Re-deriving it by looking the open file's path
-        back up in the new order (rather than leaving the old integer
-        sitting there, now pointing at whatever image happens to occupy that
-        slot next) is what stops a reorder from silently swapping the canvas
-        to a different image than the one the user is looking at. Every
-        caller of this method (sort_by_uncertainty, restore_original_order)
-        goes through it for exactly this reason -- there is no other path
-        that reorders m_img_list.
-
-        file_list_widget is rebuilt from the new order immediately after, so
-        widget row i keeps mirroring m_img_list[i] -- the invariant
-        file_item_double_clicked, load_file's selection highlight, and
-        classify/save/navigation's index lookups all rely on.
-        """
+        """Keep the open or last attempted image at the navigation index."""
+        index = self.app.cur_img_idx
+        images = self.app.m_img_list
         current_path = self.app.file_path
-        self.app.m_img_list.sort(key=sort_key)
+        if current_path is None and 0 <= index < len(images):
+            current_path = images[index]
+
+        # Reordering changes positions while leaving rank membership intact.
+        images.sort(key=sort_key)
+        if current_path in images:
+            index = images.index(current_path)
         update_position = getattr(self.app, 'set_image_list_position', None)
-        if current_path and current_path in self.app.m_img_list:
-            index = self.app.m_img_list.index(current_path)
-            if update_position is None:
-                self.app.cur_img_idx = index
-            else:
-                update_position(index)
-        elif update_position is not None:
-            update_position(self.app.cur_img_idx)
+        if update_position is None:
+            self.app.cur_img_idx = index
+        else:
+            update_position(index)
         self.refresh_file_list()
         self.refresh_actions()
 
@@ -1421,6 +1411,7 @@ class AssistController(QObject):
         """
         self.cancel_batch_scoring()
         self._uncertainty = {}
+        self._failed_scores.clear()
         self._invalidate_ranks()
         self._original_order = list(self.app.m_img_list)
         self._sort_active = False
@@ -1498,10 +1489,10 @@ class AssistController(QObject):
         suffix so the priority order is legible without opening every image.
         """
         score = self._uncertainty.get(image_path)
-        if score is None:
+        rank = ranks.get(image_path)
+        if score is None or rank is None:
             return image_path
-        return '%s   [#%d/%d, uncertainty %.2f]' % (
-            image_path, ranks[image_path], total_scored, score)
+        return '%s   [#%d/%d, uncertainty %.2f]' % (image_path, rank, total_scored, score)
 
     def _heat_color(self, image_path):
         """Pale green (confident / low uncertainty) -> pale red (uncertain /
@@ -1538,10 +1529,7 @@ class AssistController(QObject):
         One sort for the whole file-list refresh / status-label update
         (cached until invalidated). Invalidated both when _uncertainty
         itself changes (_invalidate_ranks, e.g. a new score recorded) AND
-        whenever m_img_list's MEMBERSHIP may have changed without
-        _uncertainty changing (reapply_sort_if_active invalidates
-        unconditionally for exactly this reason) -- either one can change
-        which entries belong in this intersection.
+        when the navigation helper replaces m_img_list.
         """
         if self._ranks_cache is None:
             present = set(self.app.m_img_list)
@@ -1572,8 +1560,8 @@ class AssistController(QObject):
             return
         ranks = self._ranks()
         rank = ranks.get(path)
-        total = len(ranks)
-        self._score_label.setText('Uncertainty %.2f (rank %d/%d)' % (score, rank, total))
+        label = 'unranked' if rank is None else 'rank %d/%d' % (rank, len(ranks))
+        self._score_label.setText('Uncertainty %.2f (%s)' % (score, label))
         self._score_label.setToolTip(
             'Active-learning uncertainty score for the open image -- '
             'higher means the model is less sure, i.e. more worth reviewing.')

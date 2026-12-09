@@ -34,6 +34,7 @@ onto the wrong image would be silently written to that image's annotation file).
 from __future__ import annotations
 
 import logging
+from collections import deque
 
 try:
     from PyQt5.QtCore import QObject, QRunnable, QThreadPool, QTimer, pyqtSignal
@@ -51,6 +52,10 @@ __all__ = [
 ]
 
 logger = logging.getLogger(__name__)
+
+# Shutdown detaches the service from the window. Keep the Qt emitter and its
+# pool alive even if the window and controller are destroyed before jobs finish.
+_shutdown_services = set()
 
 
 class RawImage(object):
@@ -153,6 +158,9 @@ class ThreadPoolExecutor(object):
     def wait_for_done(self, msecs=30000):
         return self._pool.waitForDone(msecs)
 
+    def cancel_pending(self):
+        self._pool.clear()
+
 
 class SynchronousExecutor(object):
     """Runs the job inline, on the calling thread.
@@ -200,6 +208,11 @@ class InferenceService(QObject):
         super(InferenceService, self).__init__(parent)
         self._backend = backend
         self._executor = executor if executor is not None else ThreadPoolExecutor(self)
+        self._shutting_down = False
+        self._deferred_failures = deque()
+        self._failure_timer = QTimer(self)
+        self._failure_timer.setSingleShot(True)
+        self._failure_timer.timeout.connect(self._deliver_deferred_failure)
         # Per-image encoder output, keyed by image path. Interactive segmenters
         # (SAM-like) split into an expensive per-image encode and a cheap
         # per-click decode; the slot exists now so the click path has somewhere
@@ -243,6 +256,21 @@ class InferenceService(QObject):
 
     # -- inference ---------------------------------------------------------
 
+    def shutdown(self):
+        """Stop dispatch and result delivery, without waiting on workers."""
+        if self._shutting_down:
+            return
+        self._shutting_down = True
+        # Also block a worker that had already passed its last flag check.
+        self.blockSignals(True)
+        self._failure_timer.stop()
+        self._deferred_failures.clear()
+        cancel_pending = getattr(self._executor, 'cancel_pending', None)
+        if cancel_pending is not None:
+            cancel_pending()
+        self.setParent(None)
+        _shutdown_services.add(self)
+
     def predict_async(self, image_path, image):
         """Queue a detection run for ``image``, tagged with ``image_path``.
 
@@ -250,6 +278,8 @@ class InferenceService(QObject):
         made from the UI thread, and whatever it is handed is what the worker
         thread will read.  Returns False when there is nothing to run.
         """
+        if self._shutting_down:
+            return False
         if self._backend is None:
             self._emit_failed_deferred(image_path, 'No model backend is loaded.')
             return False
@@ -260,50 +290,35 @@ class InferenceService(QObject):
         backend = self._backend
 
         def job():
-            # Worker thread from here on: no Qt objects, no self.* mutation.
-            # Both emits cross back to the UI thread as queued signals because
-            # this QObject lives there.
-            try:
-                detections = backend.predict(image)
-            except Exception as exc:  # noqa: BLE001 - a bad model must not kill the app
-                logger.warning('Inference failed for %s: %s', image_path, exc)
-                self.predictionFailed.emit(image_path or '', '%s' % exc)
+            if self._shutting_down:
                 return
-            self.predictionReady.emit(image_path or '', list(detections))
+            try:
+                detections = list(backend.predict(image))
+            except Exception as exc:  # noqa: BLE001 - a bad model must not kill the app
+                if self._shutting_down:
+                    return
+                logger.warning('Inference failed for %s: %s', image_path, exc)
+                if not self._shutting_down:
+                    self.predictionFailed.emit(image_path or '', '%s' % exc)
+                return
+            if not self._shutting_down:
+                self.predictionReady.emit(image_path or '', detections)
 
         self._executor.submit(job)
         return True
 
     def _emit_failed_deferred(self, image_path, reason):
-        """Emit ``predictionFailed`` on a FRESH event-loop iteration instead
-        of in-process, for the two early-return checks in ``predict_async``
-        above.
+        # An inline failure would recursively dispatch the next batch image.
+        self._deferred_failures.append((image_path or '', reason))
+        if not self._failure_timer.isActive():
+            self._failure_timer.start(0)
 
-        Both of those checks run entirely on the calling thread -- there is
-        no worker/thread-pool hop -- so a direct ``self.predictionFailed.emit(...)``
-        there is a same-thread ``AutoConnection``, which Qt delivers as an
-        ordinary **synchronous** call into every connected slot, not a queued
-        one. Every OTHER path to this signal (the ``job()`` closure above,
-        run by the executor) genuinely crosses a thread boundary, so its
-        emit is queued for real; callers are entitled to assume every result
-        arrives in a fresh stack frame (see AssistController._advance_batch's
-        ``synchronous`` parameter and the module docstring's "results come
-        back through signals ... queued" claim). A synchronous emit from
-        here breaks that assumption invisibly: AssistController's batch
-        driver (_batch_step -> _dispatch_request -> predict_async ->
-        on_prediction_failed -> _advance_batch -> _batch_step) tail-calls the
-        next step INLINE on the strength of that same-frame guarantee, so a
-        run of consecutive backend-less/imageless dispatches (e.g. the
-        backend disappearing mid-batch-scan) would recurse in ONE unbroken
-        call stack until Python's recursion limit raises RecursionError --
-        the identical class already fixed for ``_batch_step``'s own
-        unreadable-file branch via ``QTimer.singleShot(0, ...)``. Deferring
-        the emit HERE restores the "queued" guarantee at its source for
-        every caller (batch or interactive), rather than special-casing the
-        batch driver against a signal that is not really queued.
-        """
-        QTimer.singleShot(
-            0, lambda: self.predictionFailed.emit(image_path or '', reason))
+    def _deliver_deferred_failure(self):
+        if self._shutting_down or not self._deferred_failures:
+            return
+        self.predictionFailed.emit(*self._deferred_failures.popleft())
+        if self._deferred_failures:
+            self._failure_timer.start(0)
 
     def wait_for_done(self, msecs=30000):
         """Block until queued work drains (shutdown / tests). No-op for the

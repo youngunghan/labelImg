@@ -2419,15 +2419,17 @@ class MainWindow(QMainWindow, WindowMixin):
         return w / self.canvas.pixmap.width()
 
     def closeEvent(self, event):
-        if self._settings_reset_in_progress:
-            self.assist.invalidate_document()
+        if self._settings_reset_in_progress or self.assist._shutting_down:
+            self.assist.shutdown()
             event.accept()
             return
         if not self.may_continue():
             event.ignore()
             return
-        self.assist.invalidate_document()
+        self.assist.shutdown()
         settings = self.settings
+        previous_settings = settings.data
+        settings.data = previous_settings.copy()
         # If it loads images from dir, don't load it at the beginning
         if self.dir_name is None:
             settings[SETTING_FILENAME] = self.file_path if self.file_path else ''
@@ -2480,7 +2482,12 @@ class MainWindow(QMainWindow, WindowMixin):
             settings.data.pop(SETTING_MODEL_BACKEND, None)
         settings[SETTING_MODEL_PATH] = self.assist.model_path
         settings[SETTING_CONF_THRESHOLD] = self.assist.threshold
-        settings.save()
+        try:
+            settings.save()
+        except Exception as error:
+            settings.data = previous_settings
+            self.error_message('Error saving settings', escape(str(error)))
+        event.accept()
 
     def load_recent(self, filename):
         if self.may_continue():
@@ -2606,6 +2613,7 @@ class MainWindow(QMainWindow, WindowMixin):
             self.m_img_list = images
             self.img_count = len(images)
             self._annotation_scan_cache = None
+            self.assist._invalidate_ranks()
         self.cur_img_idx = index
 
     def import_dir_images(self, dir_path, reset_active_learning=True, *, already_confirmed=False,
@@ -3298,9 +3306,16 @@ class MainWindow(QMainWindow, WindowMixin):
             targets.append((key, name))
         if not targets:
             return
+        data = self.settings.data.copy()
+        data[SETTING_CLASSIFY_TARGETS] = targets
+        try:
+            if not self.settings.save(data=data):
+                return
+        except Exception as error:
+            self.error_message('Error saving settings', escape(str(error)))
+            return
+        self.settings.data = data
         self.classify_targets = targets
-        self.settings[SETTING_CLASSIFY_TARGETS] = targets
-        self.settings.save()
         self.rebuild_classify_actions()
 
     def rebuild_classify_actions(self):
@@ -3835,8 +3850,17 @@ def main():
     if self_test_report:
         from libs.self_test import run_self_test
         return run_self_test(self_test_report, get_main_app, bundled_class_file_path())
-    app, _win = get_main_app(sys.argv)
-    return app.exec_()
+    app, win = get_main_app(sys.argv)
+    service = getattr(win, 'inference_service', None)
+    exit_code = app.exec_()
+    if service is None:
+        return exit_code
+    service.shutdown()
+    if not service.wait_for_done(5000):
+        # Workers may still hold model or logging locks. Skip Python teardown
+        # and Qt's unbounded QThreadPool destructor on this path.
+        os._exit(0)
+    return exit_code
 
 if __name__ == '__main__':
     sys.exit(main())

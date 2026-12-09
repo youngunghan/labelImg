@@ -1,6 +1,8 @@
 import os
 import pickle
 
+from libs.atomic_io import atomic_write_bytes
+
 
 class Settings(object):
     def __init__(self):
@@ -20,12 +22,13 @@ class Settings(object):
             return self.data[key]
         return default
 
-    def save(self):
-        if self.path:
-            with open(self.path, 'wb') as f:
-                pickle.dump(self.data, f, pickle.HIGHEST_PROTOCOL)
-                return True
-        return False
+    def save(self, *, data=None):
+        """Persist current settings or a caller's staged settings."""
+        if not self.path:
+            return False
+        values = self.data if data is None else data
+        atomic_write_bytes(self.path, pickle.dumps(values, pickle.HIGHEST_PROTOCOL))
+        return True
 
     def load(self):
         try:

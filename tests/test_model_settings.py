@@ -25,7 +25,10 @@ import pickle
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
+
+import pytest
 
 dir_name = os.path.abspath(os.path.dirname(__file__))
 if dir_name not in sys.path:
@@ -51,6 +54,7 @@ from libs.inference.backend import ModelBackend
 from libs.inference.service import SynchronousExecutor
 from libs.inference.stub import StubBackend
 from test_active_learning import _deferred_executor
+from test_settings_atomic import fail_replace
 from test_yolo_onnx import build_onnx_model, v8_tensor
 
 IMAGE_SIZE = 64
@@ -796,6 +800,48 @@ class TestBackendLessBatchDoesNotRecurse(ModelSettingsTestCase):
         # HARD SAFETY: never a modal, regardless of how many consecutive
         # images failed to score.
         self.assertEqual([], self.errors)
+
+
+class TestModelSettingsSaveFailure(ModelSettingsTestCase):
+    def _check_failed_save(self, backend_name, model_path):
+        assist = self.win.assist
+        current = StubBackend()
+        assist.backend_name = 'yolo_onnx'
+        assist.model_path = 'retained.onnx'
+        assist.set_backend(current)
+        settings = self.win.settings
+        settings[SETTING_MODEL_BACKEND] = assist.backend_name
+        settings[SETTING_MODEL_PATH] = assist.model_path
+        self.assertTrue(settings.save())
+        target = Path(settings.path)
+        original_bytes = target.read_bytes()
+        data = settings.data
+
+        with pytest.MonkeyPatch.context() as patch:
+            attempts = fail_replace(patch, target)
+            with self.assertRaisesRegex(ModelSettingsError, 'injected settings replace failure'):
+                assist.apply_model_settings(backend_name, model_path)
+
+        self.assertEqual(1, len(attempts))
+        self.assertEqual(original_bytes, target.read_bytes())
+        self.assertIs(settings.data, data)
+        self.assertEqual({SETTING_MODEL_BACKEND: 'yolo_onnx',
+                          SETTING_MODEL_PATH: 'retained.onnx'}, data)
+        self.assertEqual('yolo_onnx', assist.backend_name)
+        self.assertEqual('retained.onnx', assist.model_path)
+        self.assertIs(current, self.win.inference_service.backend())
+        self.assertTrue(assist.action_auto.isEnabled())
+        self.assertEqual([], self.errors)
+
+    def test_disabling_model_rolls_back_on_settings_failure(self):
+        self._check_failed_save(None, None)
+
+    def test_applying_model_rolls_back_on_settings_failure(self):
+        model_file = Path(self.tmp.name) / 'candidate.onnx'
+        model_file.touch()
+        with mock.patch('libs.assist.controller._importable', return_value=True), \
+                mock.patch('libs.assist.controller.build_backend', return_value=StubBackend()):
+            self._check_failed_save('yolo_onnx', str(model_file))
 
 
 if __name__ == '__main__':
