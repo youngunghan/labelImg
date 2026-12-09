@@ -177,7 +177,7 @@ letterbox(패딩·스케일) 역변환은 **백엔드 안에서** 끝난다 — 
 
 예측은 `provisional=True` + `confidence`가 붙은 `Shape`(`libs/shape.py:57`)가 되어 캔버스에 올라간다. 세 가지가 걸려 있다.
 
-**1. 캔버스에만 올리면 안 된다.** `AssistController`는 각 provisional 도형을 **반드시 `add_label`(`labelImg.py:1518`)로도 등록**한다(`libs/assist/controller.py:946-950`). 선택 처리 경로가 `shapes_to_items`(`labelImg.py:538-539`에서 채워짐)를 조회하고, `remove_label`(`labelImg.py:1512-1528`)은 `self.shapes_to_items[shape]`를 **가드 없이 인덱싱**한다(`labelImg.py:1444-1452`) — 캔버스에만 있는 도형을 선택/삭제하면 `KeyError`다.
+**1. 캔버스에만 올리면 안 된다.** `AssistController`는 각 provisional 도형을 **반드시 `add_label`(`labelImg.py:1503`)로도 등록**한다(`libs/assist/controller.py:946-950`). 선택 처리 경로가 `shapes_to_items`(`labelImg.py:538-539`에서 채워짐)를 조회하고, `remove_label`(`labelImg.py:1512-1528`)은 `self.shapes_to_items[shape]`를 **가드 없이 인덱싱**한다(`labelImg.py:1444-1452`) — 캔버스에만 있는 도형을 선택/삭제하면 `KeyError`다.
 
 반대 방향의 배선도 필요했다: `remove_label`은 **자기가 지운 모든 도형을 컨트롤러에 되돌려 보고**한다(`labelImg.py:1453-1458` → `discard_shape` `libs/assist/controller.py:897-914`). 사용자가 제안 박스 하나를 평범한 "Delete RectBox"로 지웠을 때 컨트롤러가 그 사실을 모르면, 죽은 `Shape` 참조를 들고 있다가 다음 임계값 변경에서 그것을 두 번째로 지우려 든다(`list.remove(x)` → `ValueError`).
 
