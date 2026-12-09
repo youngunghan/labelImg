@@ -4,8 +4,9 @@ import sys
 from xml.etree import ElementTree
 
 import pytest
+from PyQt5 import sip
 from PyQt5.QtCore import QEvent, QPoint, QPointF, Qt
-from PyQt5.QtGui import QImage, QKeySequence, QMouseEvent, QWheelEvent
+from PyQt5.QtGui import QFocusEvent, QImage, QKeySequence, QMouseEvent, QWheelEvent
 from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QApplication, QColorDialog, QDialog, QFileDialog, QInputDialog, QMessageBox, QToolButton
 
@@ -246,6 +247,53 @@ def test_canvas_focus_loss_restores_draw_mode(ui):
         assert not canvas.draw_square
     finally:
         QTest.keyRelease(window.file_list_widget, Qt.Key_Control)
+
+
+@pytest.fixture(scope='session')
+def restore_events_app():
+    # Keep the application alive for later Qt tests in the same pytest run.
+    return QApplication.instance() or QApplication([])
+
+
+@pytest.mark.parametrize('event_type', [QEvent.ActivationChange, QEvent.FocusOut], ids=['activation', 'focus-out'])
+@pytest.mark.parametrize(('attribute', 'deleted'), [
+    pytest.param('canvas', False, id='missing-canvas'),
+    pytest.param('draw_squares_option', False, id='missing-option'),
+    pytest.param('canvas', True, id='deleted-canvas'),
+    pytest.param('draw_squares_option', True, id='deleted-option'),
+])
+def test_draw_mode_restore_skips_unavailable_widgets(restore_events_app, tmp_path, monkeypatch, event_type,
+                                                     attribute, deleted):
+    exceptions = []
+    monkeypatch.setattr(sys, 'excepthook', lambda _, error, __: exceptions.append(error))
+    monkeypatch.setattr(labelImg, 'ColorDialog', QColorDialog)
+    window = labelImg.MainWindow(default_prefdef_class_file=str(tmp_path / 'classes.txt'))
+    canvas = window.canvas
+    canvas.set_drawing_shape_to_square(True)
+    try:
+        with monkeypatch.context() as patch:
+            if deleted:
+                # Keep the original canvas alive so Qt can deliver its focus event.
+                child = type(getattr(window, attribute))(window)
+                if attribute == 'canvas':
+                    child.set_drawing_shape_to_square(True)
+                sip.delete(child)
+                patch.setattr(window, attribute, child)
+            else:
+                patch.delattr(window, attribute)
+
+            if event_type == QEvent.ActivationChange:
+                patch.setattr(window, 'isActiveWindow', lambda: False)
+                restore_events_app.sendEvent(window, QEvent(event_type))
+            else:
+                restore_events_app.sendEvent(canvas, QFocusEvent(event_type))
+
+        assert canvas.draw_square
+        if deleted and attribute == 'canvas':
+            assert child.draw_square
+    finally:
+        sip.delete(window)
+    assert exceptions == []
 
 
 def test_verify_accessible_in_advanced_mode(ui):

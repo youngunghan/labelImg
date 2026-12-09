@@ -6,7 +6,7 @@
 
 CreateML 포맷은 Apple CreateML 객체 검출 학습용이다. JSON 최상위가 **이미지 객체들의 리스트**라는 점이 특징이다.
 
-> **기본 저장 단위**는 이미지당 JSON 한 개다. `R/train/img001.jpg`를 `Ctrl+S`로 저장하면 `S/train/img001.json`이 생긴다(`save_file`, `labelImg.py:2772-2788`). 같은 출력 파일을 명시적으로 재사용하면 `CreateMLWriter`가 여러 이미지 항목을 누적할 수 있다.
+> **기본 저장 단위**는 이미지당 JSON 한 개다. `R/train/img001.jpg`를 `Ctrl+S`로 저장하면 `S/train/img001.json`이 생긴다(`save_file`, `labelImg.py:2773-2789`). 같은 출력 파일을 명시적으로 재사용하면 `CreateMLWriter`가 여러 이미지 항목을 누적할 수 있다.
 
 ## 절차
 

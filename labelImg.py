@@ -21,16 +21,17 @@ from itertools import chain
 import libs.msvc_runtime  # noqa: F401
 
 try:
+    from PyQt5 import sip
     from PyQt5.QtGui import *
     from PyQt5.QtCore import *
     from PyQt5.QtWidgets import *
 except ImportError:
+    import sip
     # needed for py3+qt4
     # Ref:
     # http://pyqt.sourceforge.net/Docs/PyQt4/incompatible_apis.html
     # http://stackoverflow.com/questions/21217399/pyqt4-qtcore-qvariant-object-instead-of-a-string
     if sys.version_info.major >= 3:
-        import sip
         sip.setapi('QVariant', 2)
     from PyQt4.QtGui import *
     from PyQt4.QtCore import *
@@ -3808,7 +3809,12 @@ class MainWindow(QMainWindow, WindowMixin):
             shape.paint_label = self.display_label_option.isChecked()
 
     def toggle_draw_square(self):
-        self.canvas.set_drawing_shape_to_square(self.draw_squares_option.isChecked())
+        # Activation and canvas focus can change during construction or teardown.
+        canvas = getattr(self, 'canvas', None)
+        option = getattr(self, 'draw_squares_option', None)
+        if canvas is None or option is None or sip.isdeleted(canvas) or sip.isdeleted(option):
+            return
+        canvas.set_drawing_shape_to_square(option.isChecked())
 
 def inverted(color):
     return QColor(*[255 - v for v in color.getRgb()])
