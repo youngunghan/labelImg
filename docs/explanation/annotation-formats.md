@@ -70,7 +70,7 @@ CreateML과 COCO는 `.json` 확장자를 공유한다. 사이드카와 Open Anno
 
 ## 포맷 전환
 
-현재 포맷은 `MainWindow.label_file_format`(`LabelFileFormat` enum, `libs/labelFile.py:19-24` — `PASCAL_VOC`/`YOLO`/`CREATE_ML`/`COCO`)으로 추적된다. 툴바의 포맷 버튼(`change_format`, `labelImg.py:1120`)을 누르면 **`PASCAL_VOC → YOLO → CREATE_ML → COCO → PASCAL_VOC` 순으로 4단계 순환**하고(`labelImg.py:1041-1052` — COCO는 세 번째가 아니라 네 번째로 추가됐다), `set_format`(`labelImg.py:1095`)이 버튼의 텍스트/아이콘과 함께 클래스 변수 `LabelFile.suffix`(`.xml`/`.txt`/`.json`)를 바꾼다. COCO도 `.json`을 쓰므로 `LabelFile.suffix`만으로는 COCO와 CreateML을 구분할 수 없다 — `is_label_file`(`libs/labelFile.py:188-191`)이 확장자만 보는 것은 여전하고, 실제 구분은 위 `.json` 내용 스니핑이 담당한다. 마지막 사용 포맷은 `SETTING_LABEL_FILE_FORMAT` 키로 영속화된다.
+현재 포맷은 `MainWindow.label_file_format`(`LabelFileFormat` enum, `libs/labelFile.py:19-24` — `PASCAL_VOC`/`YOLO`/`CREATE_ML`/`COCO`)으로 추적된다. 툴바의 포맷 버튼(`change_format`, `labelImg.py:1121`)을 누르면 **`PASCAL_VOC → YOLO → CREATE_ML → COCO → PASCAL_VOC` 순으로 4단계 순환**하고(`labelImg.py:1041-1052` — COCO는 세 번째가 아니라 네 번째로 추가됐다), `set_format`(`labelImg.py:1096`)이 버튼의 텍스트/아이콘과 함께 클래스 변수 `LabelFile.suffix`(`.xml`/`.txt`/`.json`)를 바꾼다. COCO도 `.json`을 쓰므로 `LabelFile.suffix`만으로는 COCO와 CreateML을 구분할 수 없다 — `is_label_file`(`libs/labelFile.py:188-191`)이 확장자만 보는 것은 여전하고, 실제 구분은 위 `.json` 내용 스니핑이 담당한다. 마지막 사용 포맷은 `SETTING_LABEL_FILE_FORMAT` 키로 영속화된다.
 
 ## Reader/Writer 대칭과 공통 인터페이스
 

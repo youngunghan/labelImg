@@ -49,17 +49,17 @@ g/good·b/bad는 **기본값**일 뿐이다. **File > Edit Classify Categories**
 
 ## 사전 정의 클래스 앱에서 편집 (`Ctrl+Shift+E`)
 
-`File → Edit Default Classes`(`Ctrl+Shift+E`, `edit_default_classes`, `labelImg.py:3420`)는 여러 줄 입력창을 띄워 클래스 목록을 받고 **`predefined_classes.txt`를 영구적으로 덮어쓴다**. 저장 후 라벨 히스토리·`w` 라벨 입력창·use-default-label 콤보박스를 즉시 갱신한다. 파일을 직접 편집하지 않고 앱 안에서 클래스를 관리할 수 있다. (메뉴 위치는 File, `labelImg.py:884-887`.)
+`File → Edit Default Classes`(`Ctrl+Shift+E`, `edit_default_classes`, `labelImg.py:3431`)는 여러 줄 입력창을 띄워 클래스 목록을 받고 **`predefined_classes.txt`를 영구적으로 덮어쓴다**. 저장 후 라벨 히스토리·`w` 라벨 입력창·use-default-label 콤보박스를 즉시 갱신한다. 파일을 직접 편집하지 않고 앱 안에서 클래스를 관리할 수 있다. (메뉴 위치는 File, `labelImg.py:884-887`.)
 
 > **frozen(exe)에서의 클래스 파일**: 빌드된 실행파일에서는 항상 **실행파일 옆의 쓰기 가능한 `predefined_classes.txt`** 를 우선 사용한다(`get_persistent_classes_file`, `labelImg.py:3400-3418`). 이 영속 파일이 한 번 생기면 **CLI 두 번째 인자 `[PRE-DEFINED CLASS FILE]` 는 이후 무시**되고(최초 1회 시드로만 쓰임), 클래스 변경은 Edit Default Classes 또는 그 파일 직접 편집으로 한다. 소스(비 frozen)로 실행할 때는 CLI 인자가 그대로 적용된다.
 
 ## 고급 모드 (`Ctrl+Shift+A`)
 
-`View → Advanced Mode`(`toggle_advanced_mode`, `labelImg.py:1233`, 체크형)는 초보/고급 UI를 전환한다. 고급 모드는 **Create RectBox / Edit 모드를 분리된 액션으로 노출**하고 도크 패널을 더 자유롭게 다룰 수 있게 한다. [explanation/canvas-interaction-model.md](../explanation/canvas-interaction-model.md)에서 말하는 CREATE/EDIT 모드가 UI에 드러나는 통로다.
+`View → Advanced Mode`(`toggle_advanced_mode`, `labelImg.py:1234`, 체크형)는 초보/고급 UI를 전환한다. 고급 모드는 **Create RectBox / Edit 모드를 분리된 액션으로 노출**하고 도크 패널을 더 자유롭게 다룰 수 있게 한다. [explanation/canvas-interaction-model.md](../explanation/canvas-interaction-model.md)에서 말하는 CREATE/EDIT 모드가 UI에 드러나는 통로다.
 
 ## 밝기 조절 (LightWidget, `Ctrl+Shift++` / `-` / `=`)
 
-툴바의 **밝기 스핀박스(0~100%)** 와 `Ctrl+Shift++`(밝게)/`Ctrl+Shift+-`(어둡게)/`Ctrl+Shift+=`(리셋), `Ctrl+Shift+휠`로 어두운 이미지를 밝게 보며 검수할 수 있다. **비파괴적**이다 — 화면 오버레이(`canvas.overlay_color`)만 바꾸고 저장 픽셀은 건드리지 않는다(`LightWidget.color()` → `paint_canvas`, `labelImg.py:2381`). 기본값 50%는 "변화 없음". 밝기 스핀박스는 기본(초보) 모드 툴바에만 표시된다 — 고급 모드에서는 툴바에서 사라지므로 단축키나 View 메뉴로 조절한다(`labelImg.py:790-792, 909-917, 1161-1167`).
+툴바의 **밝기 스핀박스(0~100%)** 와 `Ctrl+Shift++`(밝게)/`Ctrl+Shift+-`(어둡게)/`Ctrl+Shift+=`(리셋), `Ctrl+Shift+휠`로 어두운 이미지를 밝게 보며 검수할 수 있다. **비파괴적**이다 — 화면 오버레이(`canvas.overlay_color`)만 바꾸고 저장 픽셀은 건드리지 않는다(`LightWidget.color()` → `paint_canvas`, `labelImg.py:2387`). 기본값 50%는 "변화 없음". 밝기 스핀박스는 기본(초보) 모드 툴바에만 표시된다 — 고급 모드에서는 툴바에서 사라지므로 단축키나 View 메뉴로 조절한다(`labelImg.py:790-792, 909-917, 1161-1167`).
 
 ## 박스 색 변경 (`Ctrl+L`)
 
