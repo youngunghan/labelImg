@@ -282,8 +282,19 @@ def test_corpus_relative_names_with_shared_basename(corpus, monkeypatch):
 
 @pytest.mark.parametrize('route', ['save-dir', 'autosave', 'import-absent', 'export-empty', 'format-toggle', 'verify'])
 def test_unbound_destination_omits_displayed_crowd(corpus, monkeypatch, route):
-    c = corpus()
+    changes_save_dir = route not in ('import-absent', 'export-empty')
+
+    def keep_boxes_in_bounds(data):
+        # Store the same visible bounds without snapping the two boxes on load.
+        for annotation in data['annotations']:
+            if annotation['id'] in (10, 101):
+                annotation['bbox'] = [0, 1.25, 8.25, 6.75]
+
+    # D-SB1 discards dirty annotations when Change Save Dir is answered No.
+    c = corpus(change=keep_boxes_in_bounds) if changes_save_dir else corpus()
     w = c.window
+    if changes_save_dir:
+        assert not w.dirty
     original = c.target.read_bytes()
     target = c.output.parent / 'other-labels' / 'annotations.json'
     target.parent.mkdir()
@@ -299,14 +310,15 @@ def test_unbound_destination_omits_displayed_crowd(corpus, monkeypatch, route):
         _write(target, {'images': [], 'annotations': [], 'categories': []})
         _open_picker(monkeypatch, target)
         assert w.import_coco_dialog()
-    elif route != 'export-empty':
+    elif changes_save_dir:
+        assert not w.dirty and not w.canvas.visible[crowd]
         _dir_picker(monkeypatch, target.parent)
         prompted_in = []
         with monkeypatch.context() as prompt_patch:
             prompt_patch.setattr(w, 'discard_changes_dialog',
                                  lambda: prompted_in.append(w.default_save_dir) or QMessageBox.No)
             assert w.change_save_dir_dialog()
-        assert prompted_in == [str(c.output)]
+        assert prompted_in == []
     assert w._coco_context is backup and w.shapes_to_items[crowd] is item
     if route == 'export-empty':
         w.label_hist = ['person']

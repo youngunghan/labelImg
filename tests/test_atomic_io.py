@@ -1,3 +1,4 @@
+import errno
 import os
 import stat
 from pathlib import Path
@@ -138,3 +139,25 @@ def test_windows_replace_retries_permission_error(tmp_path, monkeypatch, failure
     assert len(attempts) == 6
     assert sleeps == [0.1] * 5
     assert list(tmp_path.iterdir()) == [target]
+
+
+def test_windows_replace_does_not_retry_other_os_errors(tmp_path, monkeypatch):
+    source = tmp_path / 'staged.xml'
+    target = tmp_path / 'labels.xml'
+    failure = OSError(errno.EINVAL, 'invalid replace')
+    attempts, sleeps = [], []
+
+    def invalid_replace(source, target):
+        attempts.append((source, target))
+        raise failure
+
+    monkeypatch.setattr(atomic_io, '_WINDOWS', True)
+    monkeypatch.setattr(atomic_io.os, 'replace', invalid_replace)
+    monkeypatch.setattr(atomic_io.time, 'sleep', sleeps.append)
+
+    with pytest.raises(OSError) as error:
+        atomic_io.replace_with_retry(source, target)
+
+    assert error.value is failure
+    assert attempts == [(source, target)]
+    assert not sleeps

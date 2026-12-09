@@ -572,6 +572,7 @@ class MainWindow(QMainWindow, WindowMixin):
         self.dir_name = None
         self._annotation_scan_cache = None
         self.label_hist = []
+        self._new_labels_since_clean = set()
         self.last_open_dir = None
         self.cur_img_idx = 0
         self.img_count = len(self.m_img_list)
@@ -1270,6 +1271,7 @@ class MainWindow(QMainWindow, WindowMixin):
 
     def set_clean(self):
         self.dirty = False
+        self._new_labels_since_clean.clear()
         self.actions.save.setEnabled(False)
         self.actions.create.setEnabled(True)
 
@@ -2036,6 +2038,7 @@ class MainWindow(QMainWindow, WindowMixin):
 
             if text not in self.label_hist:
                 self.label_hist.append(text)
+                self._new_labels_since_clean.add(text)
         else:
             # self.canvas.undoLastLine()
             self.canvas.reset_all_lines()
@@ -2520,7 +2523,15 @@ class MainWindow(QMainWindow, WindowMixin):
         self._annotation_scan_cache = None
         skipped = False
         if reload_annotations and self.file_path is not None:
-            skipped = self.show_bounding_box_from_annotation_file(self.file_path, reload=True)
+            if self.dirty:
+                # With an image open, may_continue leaves edits pending only after No.
+                self.label_hist = [label for label in self.label_hist
+                                   if label not in self._new_labels_since_clean]
+                self.load_file(self.file_path)
+                self.set_clean()
+                skipped = True
+            else:
+                skipped = self.show_bounding_box_from_annotation_file(self.file_path, reload=True)
         if not skipped:
             self.statusBar().showMessage('%s . Annotation will be saved to %s' %
                                          ('Change saved folder', self.default_save_dir))
@@ -3426,6 +3437,7 @@ class MainWindow(QMainWindow, WindowMixin):
 
     def reload_predefined_classes(self, classes):
         self.label_hist = list(classes)
+        self._new_labels_since_clean.clear()
         if self.label_hist:
             self.default_label = self.label_hist[0]
         # refresh the new-box label dialog (W key)

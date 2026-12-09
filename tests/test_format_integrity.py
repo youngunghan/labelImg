@@ -510,6 +510,7 @@ def test_current_annotation_reload_paths_record_failures(open_session, folders, 
     prompts = []
     monkeypatch.setattr(window, 'discard_changes_dialog', lambda: prompts.append(True) or QMessageBox.No)
     assert window.change_save_dir_dialog()
+    assert prompts == [True]
 
     _assert_load_error(session, target)
     _assert_refused(session, target, original, lambda: window._save_file(str(target)))

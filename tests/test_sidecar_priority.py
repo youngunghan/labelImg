@@ -3,14 +3,17 @@ import os
 from pathlib import Path
 
 import pytest
+from PyQt5.QtCore import QPointF
 from PyQt5.QtGui import QImage
 from PyQt5.QtWidgets import QDialog, QFileDialog, QLabel, QListWidget, QMessageBox
 
 import labelImg as labelimg
 from libs.coco_io import COCOReader, COCOWriter, dataset_relative_name, load_coco_dataset
 from libs.constants import FORMAT_COCO, FORMAT_CREATEML, FORMAT_PASCALVOC, FORMAT_YOLO
+from libs.labelDialog import LabelDialog
 from libs.labelFile import LabelFile, LabelFileFormat
 from libs.pascal_voc_io import PascalVocReader
+from libs.shape import Shape
 from libs.yolo_io import YoloReader
 from test_format_integrity import BROKEN, VOC
 from test_save_integrity import (
@@ -819,7 +822,8 @@ def test_save_directory_reload_updates_provenance_only_for_canvas_replacement(
     assert prompted_in == [str(output)]
     after = _annotation_state(window)
     if replacement == 'missing':
-        assert after == before
+        assert not window.dirty and not _canvas_labels(window)
+        assert not window.canvas.verified and window._annotation_provenance is None
     elif replacement == 'valid':
         assert _canvas_labels(window) == ['.txt']
         assert window._annotation_provenance.key == _key(paths['.txt'])
@@ -828,12 +832,17 @@ def test_save_directory_reload_updates_provenance_only_for_canvas_replacement(
         assert not _canvas_labels(window) and window._annotation_provenance is None
         assert not window.canvas.verified and _key(bad) in window._unreadable_annotations
     else:
-        assert after[:6] == before[:6]
+        # D-SB1 discards the pending canvas even when the new default is unreadable.
+        assert not window.dirty and not _canvas_labels(window)
+        assert not window.canvas.verified and window._annotation_provenance is None
+        assert after[3:5] == before[3:5]
         assert window._unreadable_annotations == {_key(bad)}
         assert str(bad) in window.statusBar().currentMessage()
         window.set_format(FORMAT_COCO)
         _no_prompt(window, monkeypatch)
+        _edit(session, [], 'new edit')
         assert window.save_file() is False and bad.read_bytes() == b'{"images":null}'
+        assert 'because it failed to load' in window.statusBar().currentMessage()
 
 
 @pytest.mark.parametrize('answer', [QMessageBox.Yes, QMessageBox.No, QMessageBox.Cancel],
@@ -879,6 +888,135 @@ def test_change_save_dir_action_resolves_edits_before_switch(dataset, open_sessi
         assert [shape[0] for shape in PascalVocReader(str(old_target)).get_shapes()] == ['pending']
     else:
         assert old_target.read_bytes() == old_bytes
+        if answer == QMessageBox.No:
+            assert not window.dirty
+
+
+@pytest.mark.parametrize('format_,suffix', [(FORMAT_PASCALVOC, '.xml'), (FORMAT_YOLO, '.txt')],
+                         ids=['voc', 'yolo'])
+@pytest.mark.parametrize('annotated', [False, True], ids=['empty', 'annotated'])
+@pytest.mark.parametrize('followup', ['save', 'autosave'])
+def test_change_save_dir_no_discards_edits(
+        dataset, open_session, monkeypatch, format_, suffix, annotated, followup):
+    root, old = dataset
+    frame, next_frame = _make_images(root, 'frame.png', 'next.png')
+    new = old.with_name('new-labels')
+    new.mkdir()
+    old_target = old / ('frame' + suffix)
+    new_target = new / old_target.name
+    _legacy_file(old_target, frame, label='old box')
+    if annotated:
+        _legacy_file(new_target, frame, label='new box')
+    session = open_session(root, old, format_=format_)
+    window = session.window
+    window.auto_saving.setChecked(followup == 'autosave')
+    overwrites = _confirm(monkeypatch, window)
+    labels = []
+
+    def draw_box(label):
+        labels.append(label)
+        shape = Shape()
+        for x, y in ((1, 1), (3, 1), (3, 3), (1, 3)):
+            shape.add_point(QPointF(x, y))
+        shape.close()
+        window.canvas.shapes.append(shape)
+        window.new_shape()
+
+    label_prompts = []
+
+    def pick_label(dialog, *, text):
+        label_prompts.append(text)
+        return labels[-1]
+
+    monkeypatch.setattr(LabelDialog, 'pop_up', pick_label)
+    draw_box('saved label')
+    assert window.save_file()
+    if annotated:
+        draw_box('predefined label')
+        window.reload_predefined_classes(window.label_hist)
+    draw_box('discarded label')
+    assert len(label_prompts) == (3 if annotated else 2)
+    assert window.dirty and _canvas_labels(window)[-1] == 'discarded label'
+
+    def directory_bytes(directory):
+        return {path.name: path.read_bytes() for path in directory.iterdir()}
+
+    old_bytes = directory_bytes(old)
+    new_bytes = directory_bytes(new)
+    calls = []
+    monkeypatch.setattr(QFileDialog, 'getExistingDirectory',
+                        lambda *args: calls.append(('picker', window.default_save_dir)) or str(new))
+    monkeypatch.setattr(window, 'discard_changes_dialog',
+                        lambda: calls.append(('prompt', window.default_save_dir)) or QMessageBox.No)
+    action = next(action for action in window.menus.file.actions()
+                  if action.text() == window.string_bundle.get_string('changeSaveDir'))
+    action.trigger()
+
+    assert window.default_save_dir == str(new) and window.file_path == str(frame)
+    assert not window.dirty and not window.actions.save.isEnabled()
+    assert _canvas_labels(window) == (['new box'] if annotated else [])
+    assert [window._shape_bounds(shape) for shape in window.canvas.shapes] == (
+        [(4, 4, 12, 12)] if annotated else [])
+    assert directory_bytes(new) == new_bytes
+
+    if followup == 'save':
+        assert window.save_file()
+        reader = (YoloReader(str(new_target), window.image) if suffix == '.txt'
+                  else PascalVocReader(str(new_target)))
+        assert [shape[0] for shape in reader.get_shapes()] == (['new box'] if annotated else [])
+        if suffix == '.txt':
+            classes = (new / 'classes.txt').read_bytes().splitlines()
+            assert b'discarded label' not in classes
+            assert b'saved label' in classes
+            assert (b'predefined label' in classes) == annotated
+    else:
+        saves = []
+        save = window.save_file
+
+        def record_save(*args, **kwargs):
+            saves.append((args, kwargs))
+            return save(*args, **kwargs)
+
+        monkeypatch.setattr(window, 'save_file', record_save)
+        window.open_next_image()
+        assert window.file_path == str(next_frame)
+        assert not saves and directory_bytes(new) == new_bytes
+
+    assert calls == [('picker', str(old)), ('prompt', str(old))]
+    assert directory_bytes(old) == old_bytes and not overwrites and not session.errors
+
+
+def test_change_save_dir_no_leaves_clipped_annotation_clean(dataset, open_session, monkeypatch):
+    root, old = dataset
+    frame, next_frame = _make_images(root, 'frame.png', 'next.png')
+    new = old.with_name('new-labels')
+    new.mkdir()
+    target = new / 'frame.xml'
+    original = VOC.replace(b'<xmax>11</xmax>', b'<xmax>20</xmax>')
+    target.write_bytes(original)
+    session = open_session(root, old)
+    window = session.window
+    _edit(session, [], 'discarded label')
+    window.auto_saving.setChecked(True)
+    calls = []
+    monkeypatch.setattr(QFileDialog, 'getExistingDirectory',
+                        lambda *args: calls.append('picker') or str(new))
+    monkeypatch.setattr(window, 'discard_changes_dialog',
+                        lambda: calls.append('prompt') or QMessageBox.No)
+    overwrites = _confirm(monkeypatch, window)
+    action = next(action for action in window.menus.file.actions()
+                  if action.text() == window.string_bundle.get_string('changeSaveDir'))
+
+    action.trigger()
+
+    assert window.file_path == str(frame) and _canvas_labels(window) == ['existing']
+    [shape] = window.canvas.shapes
+    assert window._shape_bounds(shape) == (2, 3, 16, 12)
+    assert not window.dirty and not window.actions.save.isEnabled()
+    window.open_next_image()
+    assert window.file_path == str(next_frame)
+    assert calls == ['picker', 'prompt'] and not overwrites and not session.errors
+    assert target.read_bytes() == original and not list(old.iterdir())
 
 
 def test_autosave_directory_picker_keeps_edits_without_prompt(dataset, open_session, monkeypatch):

@@ -79,6 +79,21 @@ def test_all_blank_predefined_classes_prompt_with_use_default_checked(open_class
     assert _canvas_labels(window) == ['manual'] and window.label_hist == ['manual'] and window.dirty
 
 
+def test_new_shape_prompts_with_use_default_unchecked(open_classes, monkeypatch):
+    window = open_classes(b'car\n')
+    assert window.default_label == 'car'
+    window.use_default_label_checkbox.setChecked(False)
+    prompts = []
+    monkeypatch.setattr(LabelDialog, 'pop_up',
+                        lambda self, *, text: prompts.append(text) or 'manual')
+    _finish_box(window)
+
+    window.new_shape()
+
+    assert prompts == ['']
+    assert _canvas_labels(window) == ['manual'] and window.dirty
+
+
 def test_new_shape_discards_blank_label(open_classes, monkeypatch):
     window = open_classes(b' \n')
     prompts = []
