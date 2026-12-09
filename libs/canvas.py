@@ -66,6 +66,7 @@ class Canvas(QWidget):
         self.setFocusPolicy(Qt.WheelFocus)
         self.verified = False
         self.draw_square = False
+        self._wheel_remainders = {}
 
         # initialisation for panning
         self.pan_initial_pos = QPoint()
@@ -425,10 +426,8 @@ class Canvas(QWidget):
             clipped_y = min(max(0, pos.y()), size.height())
             pos = QPointF(clipped_x, clipped_y)
 
+        opposite_point = shape[(index + 2) % 4]
         if self.draw_square:
-            opposite_point_index = (index + 2) % 4
-            opposite_point = shape[opposite_point_index]
-
             min_size = min(abs(pos.x() - opposite_point.x()), abs(pos.y() - opposite_point.y()))
             direction_x = -1 if pos.x() - opposite_point.x() < 0 else 1
             direction_y = -1 if pos.y() - opposite_point.y() < 0 else 1
@@ -436,6 +435,10 @@ class Canvas(QWidget):
                                 opposite_point.y() + direction_y * min_size - point.y())
         else:
             shift_pos = pos - point
+
+        diagonal = point + shift_pos - opposite_point
+        if abs(diagonal.x()) < 1 or abs(diagonal.y()) < 1:
+            return
 
         shape.move_vertex_by(index, shift_pos)
 
@@ -574,7 +577,7 @@ class Canvas(QWidget):
 
     def transform_pos(self, point):
         """Convert from widget-logical coordinates to painter-logical coordinates."""
-        return point / self.scale - self.offset_to_center()
+        return QPointF(point) / self.scale - self.offset_to_center()
 
     def offset_to_center(self):
         s = self.scale
@@ -591,8 +594,10 @@ class Canvas(QWidget):
 
     def finalise(self):
         assert self.current
-        if self.current.points[0] == self.current.points[-1]:
+        bounds = self.current.bounding_rect()
+        if bounds.width() < 1 or bounds.height() < 1:
             self.current = None
+            self.set_hiding(False)
             self.drawingPolygon.emit(False)
             self.drawingFinished.emit()
             self.update()
@@ -623,28 +628,36 @@ class Canvas(QWidget):
         return super(Canvas, self).minimumSizeHint()
 
     def wheelEvent(self, ev):
-        qt_version = 4 if hasattr(ev, "delta") else 5
-        if qt_version == 4:
+        if hasattr(ev, 'angleDelta'):
+            delta = ev.angleDelta()
+            h_delta = delta.x()
+            v_delta = delta.y()
+        else:
             if ev.orientation() == Qt.Vertical:
                 v_delta = ev.delta()
                 h_delta = 0
             else:
                 h_delta = ev.delta()
                 v_delta = 0
-        else:
-            delta = ev.angleDelta()
-            h_delta = delta.x()
-            v_delta = delta.y()
-
         mods = ev.modifiers()
         if int(Qt.ControlModifier) | int(Qt.ShiftModifier) == int(mods) and v_delta:
             self.lightRequest.emit(v_delta)
         elif Qt.ControlModifier == int(mods) and v_delta:
-            self.zoomRequest.emit(v_delta)
+            delta = self._wheel_step('zoom', v_delta)
+            if delta:
+                self.zoomRequest.emit(delta)
         else:
-            v_delta and self.scrollRequest.emit(v_delta, Qt.Vertical)
-            h_delta and self.scrollRequest.emit(h_delta, Qt.Horizontal)
+            for angle, orientation in ((v_delta, Qt.Vertical), (h_delta, Qt.Horizontal)):
+                delta = self._wheel_step(orientation, angle)
+                if delta:
+                    self.scrollRequest.emit(delta, orientation)
         ev.accept()
+
+    def _wheel_step(self, channel, delta):
+        total = self._wheel_remainders.get(channel, 0) + delta
+        stepped = int(total / 120) * 120
+        self._wheel_remainders[channel] = total - stepped
+        return stepped
 
     def keyPressEvent(self, ev):
         key = ev.key()
@@ -664,6 +677,8 @@ class Canvas(QWidget):
             self.move_one_pixel('Up')
         elif key == Qt.Key_Down and self.selected_shape:
             self.move_one_pixel('Down')
+        else:
+            ev.ignore()
 
     def move_one_pixel(self, direction):
         if not self.editable_selection():

@@ -684,7 +684,6 @@ class MainWindow(QMainWindow, WindowMixin):
         self.canvas = Canvas(parent=self)
         self.canvas.zoomRequest.connect(self.zoom_request)
         self.canvas.lightRequest.connect(self.light_request)
-        self.canvas.set_drawing_shape_to_square(settings.get(SETTING_DRAW_SQUARE, False))
 
         scroll = QScrollArea()
         scroll.setWidget(self.canvas)
@@ -901,6 +900,7 @@ class MainWindow(QMainWindow, WindowMixin):
         self.draw_squares_option.setCheckable(True)
         self.draw_squares_option.setChecked(settings.get(SETTING_DRAW_SQUARE, False))
         self.draw_squares_option.triggered.connect(self.toggle_draw_square)
+        self.toggle_draw_square()
 
         # (fork) ML assist. Wiring only: the service runs the model off the UI
         # thread, the controller owns every AI behaviour (actions, threshold,
@@ -925,7 +925,7 @@ class MainWindow(QMainWindow, WindowMixin):
                               fileMenuActions=(
                                   open, open_dir, save, save_as, close, reset_all, quit),
                               beginner=(), advanced=(),
-                              editMenu=(edit, copy, delete,
+                              editMenu=(edit, copy, delete, verify,
                                         None, color1, self.draw_squares_option),
                               beginnerContext=(create, edit, copy, delete),
                               advancedContext=(create_mode, edit_mode, edit, copy,
@@ -994,7 +994,7 @@ class MainWindow(QMainWindow, WindowMixin):
             light_brighten, light, light_darken, light_org)
 
         self.actions.advanced = (
-            open, open_dir, change_save_dir, open_next_image, open_prev_image, save, save_format, None,
+            open, open_dir, change_save_dir, open_next_image, open_prev_image, verify, save, save_format, None,
             create_mode, edit_mode, None,
             hide_all, show_all)
 
@@ -1087,11 +1087,11 @@ class MainWindow(QMainWindow, WindowMixin):
 
     def keyReleaseEvent(self, event):
         if event.key() == Qt.Key_Control:
-            self.canvas.set_drawing_shape_to_square(False)
+            self.toggle_draw_square()
 
     def keyPressEvent(self, event):
         if event.key() == Qt.Key_Control:
-            # Draw rectangle if Ctrl is pressed
+            # Draw squares while Ctrl is held.
             self.canvas.set_drawing_shape_to_square(True)
 
     # Support Functions #
@@ -1465,32 +1465,16 @@ class MainWindow(QMainWindow, WindowMixin):
         if notice:
             self.status('%s %s' % (self.statusBar().currentMessage(), notice))
 
-    # Add chris
-    def button_state(self, item=None):
-        """ Function to handle difficult examples
-        Update on each object """
+    def button_state(self):
+        """Apply the difficult checkbox to the selected label."""
         if not self.canvas.editing():
             return
 
-        item = self.current_item()
-        if not item:  # If not selected Item, take the first one
-            item = self.label_list.item(self.label_list.count() - 1)
-
+        shape = self.items_to_shapes.get(self.current_item())
         difficult = self.diffc_button.isChecked()
-
-        try:
-            shape = self.items_to_shapes[item]
-        except:
-            pass
-        # Checked and Update
-        try:
-            if difficult != shape.difficult:
-                shape.difficult = difficult
-                self.set_dirty()
-            else:  # User probably changed item visibility
-                self.canvas.set_shape_visible(shape, item.checkState() == Qt.Checked)
-        except:
-            pass
+        if shape is not None and difficult != shape.difficult:
+            shape.difficult = difficult
+            self.set_dirty()
 
     # React to canvas signals.
     def shape_selection_changed(self, selected=False):
@@ -1916,6 +1900,18 @@ class MainWindow(QMainWindow, WindowMixin):
             request, edits = self._coco_save_request(annotation_file_path, approval, canvas_shapes, crowd)
         shapes = [format_shape(shape) for shape in canvas_shapes]
         try:
+            for index, shape in enumerate(canvas_shapes):
+                if coco and edits[index] is not None and not edits[index].geometry_changed:
+                    continue
+                bounds = shape.bounding_rect()
+                width, height = bounds.width(), bounds.height()
+                if self.label_file_format != LabelFileFormat.CREATE_ML:
+                    # The integer writers clamp the minimum coordinates to one.
+                    x_min, y_min, x_max, y_max = LabelFile.convert_points_to_bnd_box(shapes[index]['points'])
+                    width, height = min(width, x_max - x_min), min(height, y_max - y_min)
+                if width < 1 or height < 1:
+                    return self._annotation_save_error(
+                        'A box is smaller than one pixel in this format. Resize it before saving.', autosave)
             colors = self.line_color.getRgb(), self.fill_color.getRgb()
             if self.label_file_format == LabelFileFormat.YOLO:
                 context = self.yolo_dataset_classes_context(self.file_path, annotation_file_path)
@@ -3409,7 +3405,11 @@ class MainWindow(QMainWindow, WindowMixin):
 
     def copy_shape(self):
         if self.canvas.end_move(copy=True):
-            self.add_label(self.canvas.selected_shape)
+            shape = self.canvas.selected_shape
+            self.add_label(shape)
+            self.label_list.setCurrentItem(self.shapes_to_items[shape])
+            if self.m_img_list:
+                self.file_list_widget.setCurrentRow(self.cur_img_idx)
             self.set_dirty()
 
     def move_shape(self):
