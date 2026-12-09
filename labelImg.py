@@ -697,7 +697,7 @@ class MainWindow(QMainWindow, WindowMixin):
         self.canvas.scrollRequest.connect(self.scroll_request)
 
         self.canvas.newShape.connect(self.new_shape)
-        self.canvas.shapeMoved.connect(self.set_dirty)
+        self.canvas.shapeMoved.connect(self.on_shape_moved)
         self.canvas.selectionChanged.connect(self.shape_selection_changed)
         self.canvas.drawingPolygon.connect(self.toggle_drawing_sensitive)
 
@@ -908,6 +908,7 @@ class MainWindow(QMainWindow, WindowMixin):
         # the controller's actions have to go into onLoadActive with the rest.
         self.inference_service = InferenceService(self)
         self.assist = AssistController(self, self.inference_service)
+        self.canvas.drawingFinished.connect(self.assist.drain_suggestions)
         self.assist_actions = self.assist.create_actions()
 
         # Store actions for further handling.
@@ -1296,6 +1297,8 @@ class MainWindow(QMainWindow, WindowMixin):
         self.statusBar().showMessage(message, delay)
 
     def reset_state(self):
+        if getattr(self, 'assist', None) is not None:
+            self.assist.reset_document()
         self._clear_annotation_state()
         self.items_to_shapes.clear()
         self.shapes_to_items.clear()
@@ -1307,12 +1310,6 @@ class MainWindow(QMainWindow, WindowMixin):
         self.canvas.reset_state()
         self.label_coordinates.clear()
         self.combo_box.cb.clear()
-        # The canvas and the label list are already gone; the controller only has
-        # to drop the suggestions it was tracking (removing them again here would
-        # be a double removal). Guarded: reset_state may run before __init__ has
-        # built the controller.
-        if getattr(self, 'assist', None) is not None:
-            self.assist.forget_suggestions()
 
     def current_item(self):
         items = self.label_list.selectedItems()
@@ -1418,12 +1415,20 @@ class MainWindow(QMainWindow, WindowMixin):
         item = self.current_item()
         if not item or self.items_to_shapes[item].coco_crowd:
             return
-        text = self.label_dialog.pop_up(item.text())
-        if text is not None:
+        shape = self.items_to_shapes[item]
+        original = item.text()
+        with self.assist.hold_suggestions():
+            text = self.label_dialog.pop_up(original)
+            if text is None or text == original or self.shapes_to_items.get(shape) is not item:
+                return
             item.setText(text)
             item.setBackground(generate_color_by_text(text))
-            self.set_dirty()
+            self.assist.promote_shape(shape)
             self.update_combo_box()
+
+    def on_shape_moved(self, shape, before):
+        if shape.points != before and not self.assist.promote_shape(shape):
+            self.set_dirty()
 
     # Tzutalin 20160906 : Add file list and dock to move faster
     def file_item_double_clicked(self, item=None):
@@ -1546,6 +1551,8 @@ class MainWindow(QMainWindow, WindowMixin):
         # (ValueError), and a save silently omits them. load_file() resets first,
         # but File > Import COCO... and copy_previous_bounding_boxes do not, which
         # is what made this reachable.
+        if getattr(self, 'assist', None) is not None:
+            self.assist.reset_document()
         self._coco_context = None
         self._coco_display_path = coco.source if coco is not None else None
         self.canvas.de_select_shape()
@@ -1555,10 +1562,6 @@ class MainWindow(QMainWindow, WindowMixin):
         self.items_to_shapes.clear()
         self.shapes_to_items.clear()
         self.label_list.clear()
-        if getattr(self, 'assist', None) is not None:
-            # The suggestions lived on the canvas we are about to replace.
-            self.assist.forget_suggestions()
-
         s = []
         records = {}
         for index, (label, points, line_color, fill_color, difficult) in enumerate(shapes):
@@ -2003,31 +2006,35 @@ class MainWindow(QMainWindow, WindowMixin):
             self.canvas.set_shape_visible(shape, item.checkState() == Qt.Checked)
 
     # Callback functions:
-    def new_shape(self):
-        """Pop-up and give focus to the label editor.
+    def new_shape(self, shape=None):
+        """Label the shape passed by Canvas.finalise."""
+        if shape is None:
+            # Direct callers may have appended a box without registering it.
+            shape = next((box for box in reversed(self.canvas.shapes)
+                          if box not in self.shapes_to_items and not box.label), None)
+        if shape is None:
+            return
+        with self.assist.hold_suggestions():
+            use_default = self.use_default_label_checkbox.isChecked()
+            text = getattr(self, 'default_label', None) if use_default else None
+            if not text:
+                if self.label_hist:
+                    self.label_dialog = LabelDialog(parent=self, list_item=self.label_hist)
+                if not use_default and self.single_class_mode.isChecked() and self.lastLabel:
+                    text = self.lastLabel
+                else:
+                    text = self.label_dialog.pop_up(text=self.prev_label_text)
+                    self.lastLabel = text
 
-        position MUST be in global coordinates.
-        """
-        use_default = self.use_default_label_checkbox.isChecked()
-        text = getattr(self, 'default_label', None) if use_default else None
-        if not text:
-            if len(self.label_hist) > 0:
-                self.label_dialog = LabelDialog(
-                    parent=self, list_item=self.label_hist)
-
-            # Sync single class mode from PR#106
-            if not use_default and self.single_class_mode.isChecked() and self.lastLabel:
-                text = self.lastLabel
-            else:
-                text = self.label_dialog.pop_up(text=self.prev_label_text)
-                self.lastLabel = text
-
-        # Add Chris
-        self.diffc_button.setChecked(False)
-        if text:
+            if shape not in self.canvas.shapes:
+                return
+            self.diffc_button.setChecked(False)
+            if not text:
+                self.canvas.cancel_new_shape(shape)
+                return
             self.prev_label_text = text
-            generate_color = generate_color_by_text(text)
-            shape = self.canvas.set_last_label(text, generate_color, generate_color)
+            color = generate_color_by_text(text)
+            self.canvas.set_shape_label(shape, text, color, color)
             self.add_label(shape)
             if self.beginner():  # Switch to edit mode.
                 self.canvas.set_editing(True)
@@ -2035,13 +2042,12 @@ class MainWindow(QMainWindow, WindowMixin):
             else:
                 self.actions.editMode.setEnabled(True)
             self.set_dirty()
+            self.register_new_label(text)
 
-            if text not in self.label_hist:
-                self.label_hist.append(text)
-                self._new_labels_since_clean.add(text)
-        else:
-            # self.canvas.undoLastLine()
-            self.canvas.reset_all_lines()
+    def register_new_label(self, text):
+        if text and text not in self.label_hist:
+            self.label_hist.append(text)
+            self._new_labels_since_clean.add(text)
 
     def scroll_request(self, delta, orientation):
         units = - delta / (8 * 15)
@@ -2414,11 +2420,13 @@ class MainWindow(QMainWindow, WindowMixin):
 
     def closeEvent(self, event):
         if self._settings_reset_in_progress:
+            self.assist.invalidate_document()
             event.accept()
             return
         if not self.may_continue():
             event.ignore()
             return
+        self.assist.invalidate_document()
         settings = self.settings
         # If it loads images from dir, don't load it at the beginning
         if self.dir_name is None:
@@ -2517,6 +2525,7 @@ class MainWindow(QMainWindow, WindowMixin):
                 self.set_clean()
                 skipped = True
             else:
+                self.assist.invalidate_document()
                 skipped = self.show_bounding_box_from_annotation_file(self.file_path, reload=True)
         if not skipped:
             self.statusBar().showMessage('%s . Annotation will be saved to %s' %
@@ -3389,8 +3398,10 @@ class MainWindow(QMainWindow, WindowMixin):
             self.set_dirty()
 
     def move_shape(self):
+        shape = self.canvas.selected_shape
+        before = list(shape.points) if shape is not None else []
         if self.canvas.end_move(copy=False):
-            self.set_dirty()
+            self.on_shape_moved(shape, before)
 
     def load_predefined_classes(self, predef_classes_file):
         if os.path.exists(predef_classes_file) is True:
@@ -3680,6 +3691,7 @@ class MainWindow(QMainWindow, WindowMixin):
             return False
 
         # Adopt a validated dataset even if this image is not in it yet.
+        self.assist.invalidate_document()
         self.coco_dataset_path = filename
         self.set_format(FORMAT_COCO)
         if candidate.read.found_image:

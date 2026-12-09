@@ -11,20 +11,19 @@ which actions exist, what the confidence threshold means, what accept/reject do
 Two invariants worth stating out loud, because breaking either produces a silent
 data bug rather than a crash:
 
-**A suggestion is not data until the user accepts it.**  Provisional shapes live
+**A suggestion is not data until the user accepts or edits it.**  Provisional shapes live
 on the canvas and in the label list, but ``MainWindow.save_labels`` filters them
 out, so they cannot reach an annotation file.  Accepting one is exactly
 "clear ``provisional``"; rejecting one is exactly "remove it".
 
 **A result may arrive for an image the user has already left.**  Inference is
-slow, navigation is not.  Every result is checked against the app's *current*
-file path and dropped if it does not match -- otherwise a slow prediction for
-image A would silently deposit boxes on image B, which the next save would then
-write into B's annotation file as ground truth.
+slow, navigation is not. Interactive results carry the document token from
+dispatch, so returning to the same path cannot revive an old request.
 """
 
 import logging
 import os
+from contextlib import contextmanager
 
 try:
     from PyQt5.QtCore import QObject, Qt, QTimer
@@ -207,10 +206,8 @@ class AssistController(QObject):
         # showing it (absent = filtered out / never shown / dismissed).
         self._detections = []
         self._shapes = {}
-        # Detection indices the user removed by hand ("Delete RectBox" on a
-        # suggestion). Without this, the next _sync_suggestions would see "index
-        # above threshold, no shape" and put the box the user just deleted
-        # straight back on the canvas.
+        # Detection indices the user removed or promoted. Threshold changes
+        # must leave those detections alone for the rest of this result.
         self._dismissed = set()
         # The shape this controller is currently removing. remove_label reports
         # EVERY removal back to us (discard_shape); this is how the ones we asked
@@ -273,8 +270,12 @@ class AssistController(QObject):
         # carries its generation so a superseded result or failure is dropped
         # even if it still targets the current image.
         self._interactive_generation = 0
+        self._document_token = 0
+        self._label_dialogs = 0
+        self._held_result = None
+        self._held_sync = None
 
-        # FIFO of (kind, generation) tags, one appended per predict_async
+        # FIFO of (kind, generation, document token) tags, one per predict_async
         # dispatch (_dispatch_request) and popped by on_prediction_ready /
         # on_prediction_failed (_pop_request_kind). InferenceService's single
         # worker resolves requests strictly in submission order, so the KIND
@@ -284,9 +285,6 @@ class AssistController(QObject):
         # the same image path -- routing by bare path equality (the pre-fix
         # approach) misattributes exactly that race. The GENERATION half
         # drops results from superseded batch runs and interactive requests.
-        # Interactive dispatches carry ``_interactive_generation``. Only
-        # _pop_request_kind's empty-queue fallback returns ``None`` as the
-        # generation.
         self._pending_requests = []
 
         self.action_score_folder = None
@@ -728,8 +726,8 @@ class AssistController(QObject):
 
         # Re-running replaces the previous round rather than stacking a second
         # set of boxes on top of it.
-        self.clear_suggestions()
         self._interactive_generation += 1
+        self.clear_suggestions()
 
         # UI thread: the QImage is converted to plain data here, so the worker
         # thread never touches a Qt object the UI may repaint or free under it.
@@ -776,34 +774,18 @@ class AssistController(QObject):
         its flow. The result handlers compare it with the current generation
         to drop outstanding results from a superseded run or request.
         """
-        self._pending_requests.append((kind, generation))
+        self._pending_requests.append((kind, generation, self._document_token))
         return self.service.predict_async(path, image)
 
     def _pop_request_kind(self):
-        """(kind, generation) the OLDEST outstanding request belongs to --
-        see _dispatch_request. Every predict_async dispatch in this
-        controller goes through _dispatch_request, which appends before
-        submitting, so a result reaching on_prediction_ready/
-        on_prediction_failed always has a matching tag queued ahead of it;
-        the empty-queue case is defensive only (never observed via the real
-        dispatch path -- tests that emit predictionReady/predictionFailed
-        directly, bypassing _dispatch_request, hit it on purpose) and falls
-        back to ``('interactive', None)`` rather than raising. ``None`` is
-        deliberately never a real ``_interactive_generation`` value (that
-        counter only ever holds ints -- see __init__), so
-        on_prediction_ready/on_prediction_failed treat it as "generation
-        unknown, judge this by _is_current alone" rather than as a mismatch
-        to drop: a bug here (or a test bypassing dispatch on purpose)
-        degrades to the ordinary stale-result guard instead of crashing the
-        app or silently dropping a result nothing tagged as stale.
-        """
+        """Get the oldest dispatch tag. Direct signal injections use current state."""
         if self._pending_requests:
             return self._pending_requests.pop(0)
-        return ('interactive', None)
+        return ('interactive', self._interactive_generation, self._document_token)
 
     def on_prediction_ready(self, image_path, detections):
         """UI thread (queued signal): safe to build Shapes and touch the canvas."""
-        kind, generation = self._pop_request_kind()
+        kind, generation, token = self._pop_request_kind()
         if kind == 'batch':
             if self._batch_active and generation == self._batch_generation:
                 self._advance_batch(image_path, least_confidence(
@@ -813,29 +795,27 @@ class AssistController(QObject):
                             'finished/was cancelled, or superseded by a newer '
                             'run)', image_path)
             return
-        if generation is not None and generation != self._interactive_generation:
-            # A newer request or backend swap superseded this request.
-            # The empty-queue fallback (generation=None) uses _is_current alone.
-            logger.info('Dropping interactive result from a superseded '
-                        'generation for %r', image_path)
+        if not (self._request_is_current(generation, token) and self._is_current(image_path)):
             return
-        if not self._is_current(image_path):
-            return
+        if self._suggestions_blocked():
+            self._held_result = (generation, token, list(detections))
+        else:
+            self._apply_prediction(list(detections))
 
+    def _apply_prediction(self, detections):
         for shape in self.provisional_shapes():
             self._remove_shape(shape, mark_dirty=False)
 
-        self._detections = list(detections)
-        self._shapes = {}
-        self._sync_suggestions()
-
-        shown = len(self._shapes)
-        self.app.status('%d suggestion(s) at >=%s (%d found)'
-                        % (shown, self._threshold_text(), len(self._detections)))
+        self._forget()
+        if detections is not None:
+            self._detections = detections
+            self._sync_suggestions()
+            self.app.status('%d suggestion(s) at >=%s (%d found)'
+                            % (len(self._shapes), self._threshold_text(), len(detections)))
         self.refresh_actions()
 
     def on_prediction_failed(self, image_path, reason):
-        kind, generation = self._pop_request_kind()
+        kind, generation, token = self._pop_request_kind()
         if kind == 'batch':
             if self._batch_active and generation == self._batch_generation:
                 logger.info('Batch scoring: %r failed (%s); recording max uncertainty '
@@ -848,13 +828,7 @@ class AssistController(QObject):
                             'already finished/was cancelled, or superseded by '
                             'a newer run)', image_path)
             return
-        if generation is not None and generation != self._interactive_generation:
-            # See the identical check (and the `generation is None` carve-out
-            # for the empty-queue fallback) in on_prediction_ready.
-            logger.info('Dropping interactive failure from a superseded '
-                        'generation for %r', image_path)
-            return
-        if not self._is_current(image_path):
+        if not (self._request_is_current(generation, token) and self._is_current(image_path)):
             return
         self.app.status('Model failed: %s' % reason)
         self.refresh_actions()
@@ -871,6 +845,32 @@ class AssistController(QObject):
         return False
 
     # -- suggestions -------------------------------------------------------
+
+    def _request_is_current(self, generation, token):
+        return generation == self._interactive_generation and token == self._document_token
+
+    def _suggestions_blocked(self):
+        return getattr(self.app.canvas, 'current', None) is not None or self._label_dialogs > 0
+
+    @contextmanager
+    def hold_suggestions(self):
+        self._label_dialogs += 1
+        try:
+            yield
+        finally:
+            self._label_dialogs -= 1
+            self.drain_suggestions()
+
+    def drain_suggestions(self):
+        if self._suggestions_blocked():
+            return
+        result, self._held_result = self._held_result, None
+        sync, self._held_sync = self._held_sync, None
+        if result is not None and self._request_is_current(*result[:2]):
+            self._apply_prediction(result[2])
+        elif sync is not None and self._request_is_current(*sync):
+            self._sync_suggestions()
+            self.refresh_actions()
 
     def provisional_shapes(self):
         """Every suggestion currently ON THE CANVAS, in canvas order.
@@ -903,15 +903,18 @@ class AssistController(QObject):
         dismissed, so a later threshold move re-filters the others without
         resurrecting the box the user just deleted.
         """
-        ours = shape is self._removing
-        for index in [i for i, tracked in list(self._shapes.items()) if tracked is shape]:
-            del self._shapes[index]
-            if not ours and shape.provisional:
-                self._dismissed.add(index)
-        if not ours:
+        removing = shape is self._removing
+        self._untrack_shape(shape, dismiss=not removing and shape.provisional)
+        if not removing:
             # The canvas has already dropped it, so Accept/Reject All may have
             # just become meaningless.
             self.refresh_actions()
+
+    def _untrack_shape(self, shape, *, dismiss):
+        for index in [i for i, tracked in self._shapes.items() if tracked is shape]:
+            del self._shapes[index]
+            if dismiss:
+                self._dismissed.add(index)
 
     def _sync_suggestions(self):
         """Make what is on the canvas match (detections, threshold).
@@ -920,10 +923,13 @@ class AssistController(QObject):
         have fallen below it. Shapes the user already accepted are left alone --
         they stopped being suggestions the moment `provisional` was cleared.
         """
+        if self._suggestions_blocked():
+            self._held_sync = (self._interactive_generation, self._document_token)
+            return
         new_shapes = []
         for index, detection in enumerate(self._detections):
             if index in self._dismissed:
-                continue  # the user deleted this one by hand; do not bring it back
+                continue
             above = float(detection.score) >= self.threshold
             shape = self._shapes.get(index)
 
@@ -932,8 +938,6 @@ class AssistController(QObject):
                 self._shapes[index] = shape
                 new_shapes.append(shape)
             elif not above and shape is not None:
-                if not shape.provisional:
-                    continue  # accepted: it is the user's box now, not ours
                 self._remove_shape(shape, mark_dirty=False)
                 # pop, not del: _remove_shape goes through remove_label, which
                 # reports back into discard_shape and may already have dropped it.
@@ -950,6 +954,18 @@ class AssistController(QObject):
                 self.app.add_label(shape)
             canvas.update()
 
+    def promote_shape(self, shape):
+        """Commit an edited suggestion and retire its detection index."""
+        if not shape.provisional:
+            return False
+        self._untrack_shape(shape, dismiss=True)
+        style_as_committed(shape, generate_color_by_text(shape.label))
+        self.app.register_new_label(shape.label)
+        self.app.set_dirty()
+        self.app.canvas.update()
+        self.refresh_actions()
+        return True
+
     def accept_all(self, _value=False):
         """Promote every suggestion to a real box. This is what makes them saveable."""
         shapes = self.provisional_shapes()
@@ -957,14 +973,11 @@ class AssistController(QObject):
             self.app.status('No suggestions to accept.')
             return 0
 
+        self._forget()
         for shape in shapes:
             style_as_committed(shape, generate_color_by_text(shape.label))
-            # Mirrors new_shape(): a label that is not in label_hist has no class
-            # id, which the YOLO writer needs.
-            if shape.label and shape.label not in self.app.label_hist:
-                self.app.label_hist.append(shape.label)
+            self.app.register_new_label(shape.label)
 
-        self._forget()
         self.app.set_dirty()  # they are part of the document now
         self.app.canvas.update()
         self.app.status('Accepted %d suggestion(s).' % len(shapes))
@@ -986,17 +999,19 @@ class AssistController(QObject):
 
     def clear_suggestions(self):
         """Drop the suggestions from the canvas (used before a re-run)."""
-        for shape in self.provisional_shapes():
-            self._remove_shape(shape, mark_dirty=False)
-        self._forget()
-        self.refresh_actions()
+        if self._suggestions_blocked():
+            self._held_result = (self._interactive_generation, self._document_token, None)
+        else:
+            self._apply_prediction(None)
 
-    def forget_suggestions(self):
-        """Drop the tracking only.
+    def invalidate_document(self):
+        self._document_token += 1
 
-        For MainWindow.reset_state, which has already cleared the canvas and the
-        label list: touching them again here would be a double removal.
-        """
+    def reset_document(self):
+        """Invalidate pending work when MainWindow replaces the canvas and labels."""
+        self.invalidate_document()
+        self._held_result = None
+        self._held_sync = None
         self._forget()
 
     def _forget(self):

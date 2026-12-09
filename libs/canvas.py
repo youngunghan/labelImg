@@ -25,10 +25,11 @@ class Canvas(QWidget):
     zoomRequest = pyqtSignal(int)
     lightRequest = pyqtSignal(int)
     scrollRequest = pyqtSignal(int, int)
-    newShape = pyqtSignal()
+    newShape = pyqtSignal(object)
     selectionChanged = pyqtSignal(bool)
-    shapeMoved = pyqtSignal()
+    shapeMoved = pyqtSignal(object, object)
     drawingPolygon = pyqtSignal(bool)
+    drawingFinished = pyqtSignal()
 
     CREATE, EDIT = list(range(2))
 
@@ -185,8 +186,10 @@ class Canvas(QWidget):
             if self.selected_shape is not None and self.selected_shape.coco_crowd:
                 return
             if self.selected_vertex():
+                shape = self.h_shape
+                before = list(shape.points)
                 self.bounded_move_vertex(pos)
-                self.shapeMoved.emit()
+                self.shapeMoved.emit(shape, before)
                 self.repaint()
 
                 # Display annotation width and height while moving vertex
@@ -198,8 +201,10 @@ class Canvas(QWidget):
                         'Width: %d, Height: %d / X: %d; Y: %d' % (current_width, current_height, pos.x(), pos.y()))
             elif self.editable_selection() and self.prev_point:
                 self.override_cursor(CURSOR_MOVE)
-                self.bounded_move_shape(self.selected_shape, pos)
-                self.shapeMoved.emit()
+                shape = self.selected_shape
+                before = list(shape.points)
+                self.bounded_move_shape(shape, pos)
+                self.shapeMoved.emit(shape, before)
                 self.repaint()
 
                 # Display annotation width and height while moving shape
@@ -589,14 +594,16 @@ class Canvas(QWidget):
         if self.current.points[0] == self.current.points[-1]:
             self.current = None
             self.drawingPolygon.emit(False)
+            self.drawingFinished.emit()
             self.update()
             return
 
-        self.current.close()
-        self.shapes.append(self.current)
+        shape = self.current
+        shape.close()
+        self.shapes.append(shape)
         self.current = None
         self.set_hiding(False)
-        self.newShape.emit()
+        self.newShape.emit(shape)
         self.update()
 
     def close_enough(self, p1, p2):
@@ -645,6 +652,7 @@ class Canvas(QWidget):
             print('ESC press')
             self.current = None
             self.drawingPolygon.emit(False)
+            self.drawingFinished.emit()
             self.update()
         elif key == Qt.Key_Return and self.can_close_shape():
             self.finalise()
@@ -660,31 +668,16 @@ class Canvas(QWidget):
     def move_one_pixel(self, direction):
         if not self.editable_selection():
             return
-        if direction == 'Left' and not self.move_out_of_bound(QPointF(-1.0, 0)):
-            # print("move Left one pixel")
-            self.selected_shape.points[0] += QPointF(-1.0, 0)
-            self.selected_shape.points[1] += QPointF(-1.0, 0)
-            self.selected_shape.points[2] += QPointF(-1.0, 0)
-            self.selected_shape.points[3] += QPointF(-1.0, 0)
-        elif direction == 'Right' and not self.move_out_of_bound(QPointF(1.0, 0)):
-            # print("move Right one pixel")
-            self.selected_shape.points[0] += QPointF(1.0, 0)
-            self.selected_shape.points[1] += QPointF(1.0, 0)
-            self.selected_shape.points[2] += QPointF(1.0, 0)
-            self.selected_shape.points[3] += QPointF(1.0, 0)
-        elif direction == 'Up' and not self.move_out_of_bound(QPointF(0, -1.0)):
-            # print("move Up one pixel")
-            self.selected_shape.points[0] += QPointF(0, -1.0)
-            self.selected_shape.points[1] += QPointF(0, -1.0)
-            self.selected_shape.points[2] += QPointF(0, -1.0)
-            self.selected_shape.points[3] += QPointF(0, -1.0)
-        elif direction == 'Down' and not self.move_out_of_bound(QPointF(0, 1.0)):
-            # print("move Down one pixel")
-            self.selected_shape.points[0] += QPointF(0, 1.0)
-            self.selected_shape.points[1] += QPointF(0, 1.0)
-            self.selected_shape.points[2] += QPointF(0, 1.0)
-            self.selected_shape.points[3] += QPointF(0, 1.0)
-        self.shapeMoved.emit()
+        offset = {'Left': (-1, 0), 'Right': (1, 0), 'Up': (0, -1), 'Down': (0, 1)}.get(direction)
+        if offset is None:
+            return
+        step = QPointF(*offset)
+        if self.move_out_of_bound(step):
+            return
+        shape = self.selected_shape
+        before = list(shape.points)
+        shape.move_by(step)
+        self.shapeMoved.emit(shape, before)
         self.repaint()
 
     def move_out_of_bound(self, step):
@@ -692,16 +685,22 @@ class Canvas(QWidget):
         return True in map(self.out_of_pixmap, points)
 
     def set_last_label(self, text, line_color=None, fill_color=None):
-        if not text or self.shapes[-1].coco_crowd:
+        if not self.shapes:
             return None
-        self.shapes[-1].label = text
+        return self.set_shape_label(self.shapes[-1], text, line_color, fill_color)
+
+    @staticmethod
+    def set_shape_label(shape, text, line_color=None, fill_color=None):
+        if not text or shape.coco_crowd:
+            return None
+        shape.label = text
         if line_color:
-            self.shapes[-1].line_color = line_color
+            shape.line_color = line_color
 
         if fill_color:
-            self.shapes[-1].fill_color = fill_color
+            shape.fill_color = fill_color
 
-        return self.shapes[-1]
+        return shape
 
     def undo_last_line(self):
         assert self.shapes
@@ -712,15 +711,8 @@ class Canvas(QWidget):
         self.line.points = [self.current[-1], self.current[0]]
         self.drawingPolygon.emit(True)
 
-    def reset_all_lines(self):
-        assert self.shapes
-        if self.shapes[-1].coco_crowd:
-            return
-        self.current = self.shapes.pop()
-        self.current.set_open()
-        self.line.points = [self.current[-1], self.current[0]]
-        self.drawingPolygon.emit(True)
-        self.current = None
+    def cancel_new_shape(self, shape):
+        self.shapes.remove(shape)
         self.drawingPolygon.emit(False)
         self.update()
 
@@ -755,9 +747,11 @@ class Canvas(QWidget):
         QApplication.restoreOverrideCursor()
 
     def reset_state(self):
+        self.current = None
         self.de_select_shape()
         self.un_highlight()
         self.selected_shape_copy = None
+        self.shapes = []
 
         self.restore_cursor()
         self.pixmap = None
