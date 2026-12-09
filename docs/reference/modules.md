@@ -42,15 +42,15 @@
 | `get_persistent_classes_file` / `edit_default_classes` / `reload_predefined_classes` | `:2780` / `:2800` / `:2819` | (로컬 확장) `predefined_classes.txt` 영속 경로 결정(frozen exe면 exe 옆 파일, 없으면 번들 기본으로 부트스트랩) · Edit Default Classes 다이얼로그(Ctrl+Shift+E, 저장 후 리로드) · 클래스 목록 리로드(`label_hist`·`default_label`·`LabelDialog`·기본라벨 콤보 갱신) |
 | `_read_annotation` / `_load_annotation` | `:2846` / `:2981` | 리더를 선택하고 검증된 박스를 표시한다. 현재 이미지에서 로드에 실패한 파일의 경로는 저장 거부 집합에 들어간다. |
 | `import_coco_dialog` / `export_coco_dialog` | `:3034` / `:3064` | Import는 선택한 데이터셋을 검증한 후 포맷과 저장 대상을 갱신한다. Export는 현재 이미지를 지정한 파일에 병합한다. |
-| `closeEvent` | `:2292` | 대부분의 `SETTING_*` 키(창 크기/위치, 색상, 마지막 포맷 등) 기록 후 `Settings.save()`(`:2486`). 저장 실패나 취소로 닫기가 거부되면 설정 저장을 건너뛴다. `SETTING_MODEL_BACKEND`만 예외로 **조건부** 기록이다 — `self.assist.backend_name`이 실제로 설정된 값일 때만 쓰고, 아무것도 설정되지 않았으면 그 키를 아예 쓰지 않는다(레거시 키가 남아 있으면 지운다, `:2351-2356`) → [settings.md](settings.md) |
+| `closeEvent` | `:2292` | 대부분의 `SETTING_*` 키(창 크기/위치, 색상, 마지막 포맷 등) 기록 후 `Settings.save()`(`:2482`). 저장 실패나 취소로 닫기가 거부되면 설정 저장을 건너뛴다. `SETTING_MODEL_BACKEND`만 예외로 **조건부** 기록이다 — `self.assist.backend_name`이 실제로 설정된 값일 때만 쓰고, 아무것도 설정되지 않았으면 그 키를 아예 쓰지 않는다(레거시 키가 남아 있으면 지운다, `:2351-2356`) → [settings.md](settings.md) |
 
 주의: 소스가 수정되면 (특히 후반부) 라인 번호가 밀릴 수 있다 — 정확한 위치는 심볼명 검색으로 재확인한다.
 
-## `libs/canvas.py` (761줄) — `Canvas(QWidget)`
+## `libs/canvas.py` (776줄) — `Canvas(QWidget)`
 
 드로잉/편집 캔버스. 시그널 7종: `zoomRequest`,`lightRequest`,`scrollRequest`,`newShape`,`selectionChanged`,`shapeMoved`,`drawingPolygon`(`:24-31`). 모드 `CREATE,EDIT`(`:33`), `epsilon=24.0`(정점 근접).
 
-주요 메서드: `mouseMoveEvent`(`:114`)·`mousePressEvent`(`:270`)·`mouseReleaseEvent`(`:290`)·`handle_drawing`(`:336`)·`finalise`(`:593`)·`bounded_move_vertex`(`:417`)·`bounded_move_shape`(`:455`)·`select_shape`/`select_shape_point`(`:369`/`:380`)·`paintEvent`(`:514`)·`transform_pos`(`:576`)·`wheelEvent`(`:626`)·`keyPressEvent`(`:650`)·`load_pixmap`(`:720`)·`load_shapes`(`:725`).
+주요 메서드: `mouseMoveEvent`(`:114`)·`mousePressEvent`(`:270`)·`mouseReleaseEvent`(`:290`)·`handle_drawing`(`:336`)·`finalise`(`:593`)·`bounded_move_vertex`(`:417`)·`bounded_move_shape`(`:458`)·`select_shape`/`select_shape_point`(`:369`/`:380`)·`paintEvent`(`:514`)·`transform_pos`(`:576`)·`wheelEvent`(`:630`)·`keyPressEvent`(`:662`)·`load_pixmap`(`:734`)·`load_shapes`(`:739`).
 
 ## `libs/shape.py` (247줄) — `Shape`
 

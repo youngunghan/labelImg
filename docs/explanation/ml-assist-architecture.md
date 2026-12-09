@@ -77,7 +77,7 @@ graph TD
 읽는 법:
 
 - **`MainWindow` → 컨트롤러**: 생성·소유·시그널 연결. 새 AI 분기를 `MainWindow` 메서드 안에 넣지 않는다.
-- **`AssistController` → 기존 코드**: `Canvas.load_shapes`(`libs/canvas.py:725`)와 **단일 저장 초크포인트** `save_labels`(`labelImg.py:1875`)를 **그대로 재사용**한다. 새 캔버스도, 새 저장 경로도 만들지 않았다 — 실제로 `_sync_suggestions`가 `canvas.load_shapes(canvas.shapes + new_shapes)`로 배치 1회 리페인트를 한다(`libs/assist/controller.py:916-951`).
+- **`AssistController` → 기존 코드**: `Canvas.load_shapes`(`libs/canvas.py:739`)와 **단일 저장 초크포인트** `save_labels`(`labelImg.py:1875`)를 **그대로 재사용**한다. 새 캔버스도, 새 저장 경로도 만들지 않았다 — 실제로 `_sync_suggestions`가 `canvas.load_shapes(canvas.shapes + new_shapes)`로 배치 1회 리페인트를 한다(`libs/assist/controller.py:916-951`).
 - **`InferenceService` → 백엔드**: 설정 기반 레지스트리가 만들어 준 `ModelBackend` 하나를 들고 `QThreadPool`에서 돌린다.
 - **`LabelFile`**: `COCOReader`/`COCOWriter`가 기존 Reader/Writer 옆에 형제로 붙었다.
 
@@ -177,7 +177,7 @@ letterbox(패딩·스케일) 역변환은 **백엔드 안에서** 끝난다 — 
 
 예측은 `provisional=True` + `confidence`가 붙은 `Shape`(`libs/shape.py:57`)가 되어 캔버스에 올라간다. 세 가지가 걸려 있다.
 
-**1. 캔버스에만 올리면 안 된다.** `AssistController`는 각 provisional 도형을 **반드시 `add_label`(`labelImg.py:1510`)로도 등록**한다(`libs/assist/controller.py:946-950`). 선택 처리 경로가 `shapes_to_items`(`labelImg.py:537-538`에서 채워짐)를 조회하고, `remove_label`(`labelImg.py:1520-1536`)은 `self.shapes_to_items[shape]`를 **가드 없이 인덱싱**한다(`labelImg.py:1436-1444`) — 캔버스에만 있는 도형을 선택/삭제하면 `KeyError`다.
+**1. 캔버스에만 올리면 안 된다.** `AssistController`는 각 provisional 도형을 **반드시 `add_label`(`labelImg.py:1510`)로도 등록**한다(`libs/assist/controller.py:946-950`). 선택 처리 경로가 `shapes_to_items`(`labelImg.py:537-538`에서 채워짐)를 조회하고, `remove_label`(`labelImg.py:1504-1520`)은 `self.shapes_to_items[shape]`를 **가드 없이 인덱싱**한다(`labelImg.py:1436-1444`) — 캔버스에만 있는 도형을 선택/삭제하면 `KeyError`다.
 
 반대 방향의 배선도 필요했다: `remove_label`은 **자기가 지운 모든 도형을 컨트롤러에 되돌려 보고**한다(`labelImg.py:1445-1450` → `discard_shape` `libs/assist/controller.py:897-914`). 사용자가 제안 박스 하나를 평범한 "Delete RectBox"로 지웠을 때 컨트롤러가 그 사실을 모르면, 죽은 `Shape` 참조를 들고 있다가 다음 임계값 변경에서 그것을 두 번째로 지우려 든다(`list.remove(x)` → `ValueError`).
 
@@ -325,8 +325,8 @@ Phase 1이 `Shape.shape_type`(`libs/shape.py:65`)과 기하 종류 상수(`libs/
 | `Shape.reach_max_points` (`libs/shape.py:85`) / `Shape.add_point` (`libs/shape.py:90`) | **4점 상한** — 5번째 점은 조용히 버려진다 |
 | `Canvas.handle_drawing` (`libs/canvas.py:336`) | 클릭 2번으로 **4점 사각형을 합성** |
 | `Canvas.bounded_move_vertex` (`libs/canvas.py:417`) | `(index + 2) % 4` — **모서리 산술** |
-| `Canvas.move_one_pixel` (`libs/canvas.py:669`) | `points[0]`~`points[3]`을 **직접 4개 다** 이동 |
-| `Canvas.move_out_of_bound` (`libs/canvas.py:684`) | `zip(points, [step] * 4)` — **4점 하드코딩** |
+| `Canvas.move_one_pixel` (`libs/canvas.py:683`) | `points[0]`~`points[3]`을 **직접 4개 다** 이동 |
+| `Canvas.move_out_of_bound` (`libs/canvas.py:698`) | `zip(points, [step] * 4)` — **4점 하드코딩** |
 | 상태바 크기 표시 (`libs/canvas.py:193`, `244-245`) | `h_shape[1]` / `h_shape[3]`을 **인덱스로** 집어 폭·높이 계산 |
 | 모든 박스 writer | 점들을 bbox로 **환원** — `LabelFile.convert_points_to_bnd_box`(`libs/labelFile.py:196`), CreateML은 `points[0][0]`/`points[1][0]`/`points[2][1]`을 직접 인덱싱(`libs/create_ml_io.py:70`) |
 | COCO writer (신규) | 같은 환원을 거친다 — `save_coco_format`(`libs/labelFile.py:81`)도 `convert_points_to_bnd_box`를 호출한다 |

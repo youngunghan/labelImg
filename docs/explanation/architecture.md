@@ -75,7 +75,7 @@ Canvas는 윈도우에 **7개 시그널**로 보고한다(`libs/canvas.py:24-31`
 | `lightRequest(int)` | Ctrl+Shift+휠 | `light_request` |
 | `scrollRequest(int,int)` | 휠/드래그 패닝 | `scroll_request` |
 
-반대 방향으로 MainWindow는 Canvas의 메서드(`load_pixmap`, `load_shapes`, `set_last_label`, `select_shape`, `delete_selected`, `copy_selected_shape`, `set_editing`, `set_shape_visible` 등)를 직접 호출해 캔버스를 구동한다(예: `load_pixmap` `libs/canvas.py:720`, `load_shapes` `:725`, `set_last_label` `:687`, `select_shape` `:369`, `delete_selected` `:485`, `copy_selected_shape` `:494`, `set_shape_visible` `:730`). 시그널 연결 자체는 `__init__`의 `labelImg.py:604-621`에서 이뤄진다. 즉 **Canvas→Window는 시그널, Window→Canvas는 직접 호출**이라는 단방향성을 가진 MVC 변형이다.
+반대 방향으로 MainWindow는 Canvas의 메서드(`load_pixmap`, `load_shapes`, `set_last_label`, `select_shape`, `delete_selected`, `copy_selected_shape`, `set_editing`, `set_shape_visible` 등)를 직접 호출해 캔버스를 구동한다(예: `load_pixmap` `libs/canvas.py:734`, `load_shapes` `:739`, `set_last_label` `:702`, `select_shape` `:369`, `delete_selected` `:488`, `copy_selected_shape` `:494`, `set_shape_visible` `:744`). 시그널 연결 자체는 `__init__`의 `labelImg.py:604-621`에서 이뤄진다. 즉 **Canvas→Window는 시그널, Window→Canvas는 직접 호출**이라는 단방향성을 가진 MVC 변형이다.
 
 ### 3. Shape — 모델(박스 1개)
 

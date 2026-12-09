@@ -58,7 +58,7 @@ CREATE, EDIT = list(range(2))   # canvas.py:33
 
 ## 줌·밝기·스크롤(wheelEvent)
 
-`wheelEvent`(`canvas.py:605-627`)는 수정자 조합으로 분기한다:
+`wheelEvent`(`canvas.py:630-654`)는 수정자 조합으로 분기한다:
 - `Ctrl + Shift + 휠` → `lightRequest`(밝기)
 - `Ctrl + 휠` → `zoomRequest`(줌)
 - 그 외 → `scrollRequest`(스크롤/패닝)
