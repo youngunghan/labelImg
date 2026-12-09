@@ -577,7 +577,7 @@ class Canvas(QWidget):
 
     def transform_pos(self, point):
         """Convert from widget-logical coordinates to painter-logical coordinates."""
-        return QPointF(point) / self.scale - self.offset_to_center()
+        return point / self.scale - self.offset_to_center()
 
     def offset_to_center(self):
         s = self.scale
@@ -654,7 +654,10 @@ class Canvas(QWidget):
         ev.accept()
 
     def _wheel_step(self, channel, delta):
-        total = self._wheel_remainders.get(channel, 0) + delta
+        remainder = self._wheel_remainders.get(channel, 0)
+        if remainder * delta < 0:
+            remainder = 0
+        total = remainder + delta
         stepped = int(total / 120) * 120
         self._wheel_remainders[channel] = total - stepped
         return stepped

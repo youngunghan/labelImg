@@ -7,12 +7,26 @@ import pytest
 from PyQt5.QtCore import QEvent, QPoint, QPointF, Qt
 from PyQt5.QtGui import QImage, QKeySequence, QMouseEvent, QWheelEvent
 from PyQt5.QtTest import QTest
-from PyQt5.QtWidgets import QApplication, QDialog, QFileDialog, QInputDialog, QMessageBox, QToolButton
+from PyQt5.QtWidgets import QApplication, QColorDialog, QDialog, QFileDialog, QInputDialog, QMessageBox, QToolButton
 
+import labelImg
 from labelImg import get_main_app
-from libs.constants import SETTING_DRAW_SQUARE
+from libs.coco_io import COCO_DEFAULT_DATASET_NAME
+from libs.constants import FORMAT_COCO, FORMAT_CREATEML, FORMAT_PASCALVOC, FORMAT_YOLO, SETTING_DRAW_SQUARE
+from libs.inference.stub import StubBackend
+from libs.inference.types import Detection
+from libs.labelFile import LabelFile
 from libs.labelDialog import LabelDialog
 from libs.settings import Settings
+
+
+FORMATS = {
+    FORMAT_PASCALVOC: ('{stem}.xml', 'save_pascal_voc_format'),
+    FORMAT_YOLO: ('{stem}.txt', 'save_yolo_format'),
+    FORMAT_CREATEML: ('{stem}.json', 'save_create_ml_format'),
+    FORMAT_COCO: (COCO_DEFAULT_DATASET_NAME, 'save_coco_format'),
+}
+CLASSES = ['car', 'legacy']
 
 
 @pytest.fixture
@@ -26,13 +40,19 @@ def ui(tmp_path, monkeypatch):
             return answer
         return record
 
-    for name in ('exec_', 'warning', 'critical', 'information', 'question', 'about', 'aboutQt'):
+    for name in ('warning', 'information', 'question', 'about', 'aboutQt'):
         monkeypatch.setattr(QMessageBox, name, reply(dialogs, name, QMessageBox.Cancel))
+    monkeypatch.setattr(QMessageBox, 'exec_',
+                        lambda box: dialogs.append((box.windowTitle(), box.text())) or QMessageBox.Cancel)
+    monkeypatch.setattr(QMessageBox, 'critical',
+                        lambda parent, title, message, *args: dialogs.append((title, message)) or QMessageBox.Cancel)
     for name, answer in (('getExistingDirectory', ''), ('getOpenFileName', ('', '')),
                          ('getSaveFileName', ('', '')), ('exec_', QDialog.Rejected)):
         monkeypatch.setattr(QFileDialog, name, reply(dialogs, name, answer))
     monkeypatch.setattr(QInputDialog, 'getMultiLineText', reply(dialogs, 'input', ('', False)))
     monkeypatch.setattr(QDialog, 'exec_', reply(dialogs, 'dialog', QDialog.Rejected))
+    # Keep the unused color picker a Qt dialog without relying on private layout indices.
+    monkeypatch.setattr(labelImg, 'ColorDialog', QColorDialog)
     monkeypatch.setattr(LabelDialog, 'pop_up', reply(labels, 'label', 'car'))
     monkeypatch.setattr(sys, 'excepthook', lambda _, error, __: exceptions.append(error))
 
@@ -43,14 +63,14 @@ def ui(tmp_path, monkeypatch):
     for name in ('a.png', 'b.png'):
         assert image.save(str(images / name))
     classes = tmp_path / 'classes.txt'
-    classes.write_text('car\n', encoding='utf-8')
+    classes.write_text(''.join(name + '\n' for name in CLASSES), encoding='utf-8')
 
     def open_window(saved_square=None):
         if saved_square is not None:
             settings = Settings()
             settings[SETTING_DRAW_SQUARE] = saved_square
             assert settings.save()
-        _, window = get_main_app(['labelImg.py', str(images), str(classes)])
+        _, window = get_main_app(['labelImg.py', str(images), str(classes), str(images)])
         windows.append(window)
         window.resize(800, 600)
         app.setActiveWindow(window)
@@ -88,6 +108,44 @@ def _draw_box(window, screen_delta=QPoint(80, 80), origin=(50, 50)):
     end = start + screen_delta
     _mouse(canvas, QEvent.MouseMove, end, buttons=Qt.LeftButton)
     _mouse(canvas, QEvent.MouseButtonRelease, end, Qt.LeftButton)
+
+
+def _drag_vertex(canvas, start, end):
+    start, end = _widget_pos(canvas, *start), _widget_pos(canvas, *end)
+    _mouse(canvas, QEvent.MouseMove, start)
+    _mouse(canvas, QEvent.MouseButtonPress, start, Qt.LeftButton, Qt.LeftButton)
+    _mouse(canvas, QEvent.MouseMove, end, buttons=Qt.LeftButton)
+    _mouse(canvas, QEvent.MouseButtonRelease, end, Qt.LeftButton)
+
+
+def _annotation_path(images, format_, stem='a'):
+    return images / FORMATS[format_][0].format(stem=stem)
+
+
+def _write_reference(images, format_, *boxes, stem='a', verified=False):
+    """Run the unchanged format writer with explicit (label, bounds) inputs."""
+    path = _annotation_path(images, format_, stem)
+    image_path = str(images / (stem + '.png'))
+    shapes = [dict(label=label, points=[(float(x1), float(y1)), (float(x2), float(y1)),
+                                       (float(x2), float(y2)), (float(x1), float(y2))],
+                   difficult=False)
+              for label, (x1, y1, x2, y2) in boxes]
+    writer = LabelFile()
+    writer.verified = verified
+    arguments = () if format_ == FORMAT_PASCALVOC else (CLASSES,)
+    getattr(writer, FORMATS[format_][1])(str(path), shapes, image_path, None, *arguments)
+    return path.read_bytes()
+
+
+def _assert_box_refusal(window, dialogs, shape, coordinates):
+    assert window.canvas.selected_shape is shape
+    assert window.current_item() is window.shapes_to_items[shape]
+    assert window.canvas.isVisible(shape)
+    (title, message), = dialogs
+    assert title == 'Error saving label data'
+    assert f'"{shape.label}"' in message and coordinates in message
+    assert 'Resize it before saving.' in message
+    assert window.dirty and window.actions.save.isEnabled()
 
 
 def test_copy_here_selects_duplicate_and_loaded_image(ui, monkeypatch):
@@ -161,14 +219,14 @@ def test_verify_accessible_in_advanced_mode(ui):
 def test_box_creation_rejects_dimensions_under_one_image_pixel(ui):
     open_window, images, labels, dialogs = ui
     window = open_window()
-    for dx, dy in ((0, 40), (40, 0), (1, 40), (40, 1)):
+    for dx, dy in ((0, 40), (40, 0)):
         _draw_box(window, QPoint(dx, dy))
         assert window.canvas.current is None
         assert window.canvas.shapes == [], (dx, dy)
         assert not window.dirty and not window.actions.save.isEnabled()
     assert labels == []
 
-    _draw_box(window, QPoint(2, 2))
+    _draw_box(window, QPoint(1, 1))
     shape, = window.canvas.shapes
     assert (shape.bounding_rect().width(), shape.bounding_rect().height()) == (1, 1)
     assert labels == ['label']
@@ -177,15 +235,167 @@ def test_box_creation_rejects_dimensions_under_one_image_pixel(ui):
     assert dialogs == []
 
 
-def test_save_rejects_box_collapsed_by_format_boundary_clamp(ui):
+@pytest.mark.parametrize('format_', FORMATS)
+@pytest.mark.parametrize('edit', ['draw', 'nudge', 'duplicate', 'resize'])
+def test_rounded_edge_edits_save_master_geometry(ui, format_, edit):
+    open_window, images, _, dialogs = ui
+    path = _annotation_path(images, format_)
+    box = ('car', (0, 30, 2, 70))
+    expected_boxes = {'draw': [box], 'nudge': [box], 'resize': [box],
+                      'duplicate': [('car', (2, 32, 4, 72)), box]}
+    expected = _write_reference(images, format_, *expected_boxes[edit])
+    path.unlink()
+    window = open_window()
+    window.set_format(format_)
+    canvas = window.canvas
+    if edit == 'draw':
+        _draw_box(window, QPoint(3, 80), origin=(0, 30))
+    elif edit == 'nudge':
+        _draw_box(window, QPoint(3, 80), origin=(1, 30))
+        QTest.mouseClick(canvas, Qt.LeftButton, pos=_widget_pos(canvas, 2, 50))
+        QTest.keyClick(canvas, Qt.Key_Left)
+    elif edit == 'duplicate':
+        _draw_box(window, QPoint(3, 80), origin=(2, 32))
+        QTest.mouseClick(canvas, Qt.LeftButton, pos=_widget_pos(canvas, 3, 52))
+        QTest.keyClick(canvas, Qt.Key_D, Qt.ControlModifier)
+    else:
+        _draw_box(window, origin=(0, 30))
+        _drag_vertex(canvas, (40, 30), (1.5, 30))
+    assert [(shape.label, window._shape_bounds(shape)) for shape in canvas.shapes] == expected_boxes[edit]
+    window.actions.save.trigger()
+    assert not window.dirty and dialogs == []
+    assert path.read_bytes() == expected
+
+
+@pytest.mark.parametrize('format_', FORMATS)
+@pytest.mark.parametrize('route', ['save', 'verify', 'next', 'prev'])
+def test_untouched_legacy_box_survives_saving_another_edit(ui, format_, route):
+    open_window, images, _, dialogs = ui
+    stem = 'b' if route == 'prev' else 'a'
+    path = _annotation_path(images, format_, stem)
+    legacy = ('legacy', (12, 20, 12.5 if format_ == FORMAT_CREATEML else 12, 60))
+    expected = _write_reference(images, format_, legacy, ('car', (51, 50, 91, 90)),
+                                stem=stem, verified=route == 'verify')
+    path.unlink()
+    before = _write_reference(images, format_, legacy, ('car', (50, 50, 90, 90)), stem=stem)
+    window = open_window()
+    if route == 'prev':
+        QTest.keyClick(window.canvas, Qt.Key_D)
+    assert window.file_path == str(images / (stem + '.png'))
+    assert window.actions.save_format.text() == format_
+    assert path.read_bytes() == before
+    old, normal = window.canvas.shapes
+    assert (old.label, window._shape_bounds(old)) == legacy
+    QTest.mouseClick(window.canvas, Qt.LeftButton, pos=_widget_pos(window.canvas, 70, 70))
+    assert window.canvas.selected_shape is normal
+    QTest.keyClick(window.canvas, Qt.Key_Right)
+    assert window.dirty
+    if route == 'verify':
+        QTest.keyClick(window.canvas, Qt.Key_Space)
+        assert window.canvas.verified
+    elif route == 'save':
+        QTest.keyClick(window.canvas, Qt.Key_S, Qt.ControlModifier)
+    else:
+        window.auto_saving.trigger()
+        QTest.keyClick(window.canvas, Qt.Key_D if route == 'next' else Qt.Key_A)
+        assert window.file_path == str(images / ('b.png' if route == 'next' else 'a.png'))
+    assert not window.dirty and dialogs == []
+    assert path.read_bytes() == expected and expected != before
+    if format_ == FORMAT_YOLO:
+        assert (images / 'classes.txt').read_bytes() == b'car\nlegacy\n'
+
+
+@pytest.mark.parametrize('format_', FORMATS)
+def test_moving_a_loaded_degenerate_box_requires_repair(ui, format_):
+    open_window, images, _, dialogs = ui
+    path = _annotation_path(images, format_)
+    before = _write_reference(images, format_, ('legacy', (12, 20, 12, 60)))
+    window = open_window()
+    shape, = window.canvas.shapes
+    _mouse(window.canvas, QEvent.MouseMove, _widget_pos(window.canvas, 12, 20))
+    QTest.mouseClick(window.canvas, Qt.LeftButton, pos=_widget_pos(window.canvas, 12, 20))
+    assert window.canvas.selected_shape is shape
+    QTest.keyClick(window.canvas, Qt.Key_Right)
+    assert window._shape_bounds(shape) == (13, 20, 13, 60)
+    window.actions.save.trigger()
+    _assert_box_refusal(window, dialogs, shape, '(13, 20)–(13, 60)')
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize('format_', FORMATS)
+def test_boundary_height_is_checked_before_overwrite(ui, monkeypatch, format_):
     open_window, images, _, dialogs = ui
     window = open_window()
-    _draw_box(window, QPoint(2, 2), origin=(0, 0))
-    assert len(window.canvas.shapes) == 1 and window.dirty
-    window.actions.save.trigger()
-    assert not (images / 'a.xml').exists()
-    assert window.dirty and window.actions.save.isEnabled()
-    assert dialogs == ['critical']
+    window.set_format(format_)
+    path = _annotation_path(images, format_)
+    _draw_box(window, QPoint(80, 2), origin=(30, 0))
+    shape, = window.canvas.shapes
+    assert window._shape_bounds(shape) == (30, 0, 70, 1)
+    if format_ == FORMAT_CREATEML:
+        window.actions.save.trigger()
+        assert not window.dirty and dialogs == []
+        output = path.read_bytes()
+        assert output == _write_reference(images, format_, ('car', (30, 0, 70, 1)))
+        return
+
+    # This destination appeared after the image was opened and would prompt for overwrite.
+    before = _write_reference(images, format_, ('legacy', (12, 20, 22, 60)))
+    item = window.shapes_to_items[shape]
+    item.setCheckState(Qt.Unchecked)
+    assert not window.canvas.isVisible(shape)
+    if format_ == FORMAT_PASCALVOC:
+        picked = []
+
+        def accept_picker(dialog):
+            picked.append(dialog.testOption(QFileDialog.DontConfirmOverwrite))
+            monkeypatch.setattr(dialog, 'selectedFiles', lambda: [str(path)])
+            return QDialog.Accepted
+
+        monkeypatch.setattr(QFileDialog, 'exec_', accept_picker)
+        window.actions.saveAs.trigger()
+        assert picked == [True]
+    else:
+        window.actions.save.trigger()
+    _assert_box_refusal(window, dialogs, shape, '(30, 0)–(70, 1)')
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize('format_', FORMATS)
+def test_accept_all_names_degenerate_detection_and_keeps_annotation_bytes(ui, monkeypatch, format_):
+    open_window, images, _, dialogs = ui
+    path = _annotation_path(images, format_)
+    before = _write_reference(images, format_, ('car', (50, 50, 90, 90)))
+    window = open_window()
+    window.assist.set_backend(StubBackend())
+    requests = []
+    monkeypatch.setattr(window.inference_service, 'predict_async', lambda path, image: requests.append(path) or True)
+    window.assist.action_auto.trigger()
+    request, = requests
+    window.inference_service.predictionReady.emit(request, [Detection('flat', (24, 30, 24, 60), 0.9)])
+    normal, detection = window.canvas.shapes
+    assert detection.provisional
+    window.assist.action_accept.trigger()
+    assert not detection.provisional
+    QTest.mouseClick(window.canvas, Qt.LeftButton, pos=_widget_pos(window.canvas, 70, 70))
+    assert window.canvas.selected_shape is normal
+    QTest.keyClick(window.canvas, Qt.Key_S, Qt.ControlModifier)
+    _assert_box_refusal(window, dialogs, detection, '(24, 30)–(24, 60)')
+    assert path.read_bytes() == before
+    if format_ == FORMAT_YOLO:
+        assert (images / 'classes.txt').read_bytes() == b'car\nlegacy\n'
+
+
+def test_previous_image_copy_is_new_geometry(ui):
+    open_window, images, _, dialogs = ui
+    before = _write_reference(images, FORMAT_PASCALVOC, ('legacy', (12, 20, 12, 60)))
+    window = open_window()
+    QTest.keyClick(window.canvas, Qt.Key_D)
+    assert window.file_path == str(images / 'b.png')
+    QTest.keyClick(window.canvas, Qt.Key_V, Qt.ControlModifier)
+    shape, = window.canvas.shapes
+    _assert_box_refusal(window, dialogs, shape, '(12, 20)–(12, 60)')
+    assert (images / 'a.xml').read_bytes() == before
+    assert not (images / 'b.xml').exists()
 
 
 def test_vertex_drag_rejects_dimensions_under_one_image_pixel(ui):
@@ -199,12 +409,12 @@ def test_vertex_drag_rejects_dimensions_under_one_image_pixel(ui):
     corner = _widget_pos(canvas, 90, 90)
     _mouse(canvas, QEvent.MouseMove, corner)
     _mouse(canvas, QEvent.MouseButtonPress, corner, Qt.LeftButton, Qt.LeftButton)
-    for x, y in ((50.5, 90), (90, 50.5)):
+    for x, y in ((50, 90), (90, 50)):
         _mouse(canvas, QEvent.MouseMove, _widget_pos(canvas, x, y), buttons=Qt.LeftButton)
         assert shape.points == original
         assert not window.dirty
-    _mouse(canvas, QEvent.MouseMove, _widget_pos(canvas, 51, 55), buttons=Qt.LeftButton)
-    _mouse(canvas, QEvent.MouseButtonRelease, _widget_pos(canvas, 51, 55), Qt.LeftButton)
+    _mouse(canvas, QEvent.MouseMove, _widget_pos(canvas, 50.5, 55), buttons=Qt.LeftButton)
+    _mouse(canvas, QEvent.MouseButtonRelease, _widget_pos(canvas, 50.5, 55), Qt.LeftButton)
     assert shape.bounding_rect().width() == 1 and window.dirty
     assert dialogs == []
 
@@ -219,10 +429,11 @@ def _wheel(canvas, x, y, modifiers=Qt.NoModifier):
 def test_wheel_accumulates_signed_zoom_steps_and_remainder(ui):
     open_window, _, _, dialogs = ui
     window = open_window()
-    for delta in (80, -40, 70):
+    for delta in (30, 30, 30):
         _wheel(window.canvas, 0, delta, Qt.ControlModifier)
         assert window.zoom_widget.value() == 200
-    for delta, zoom in ((30, 210), (100, 220), (-119, 220), (-1, 210), (-240, 190)):
+    for delta, zoom in ((30, 210), (120, 220), (100, 220), (-120, 210), (-240, 190),
+                        (-119, 190), (90, 190), (30, 200)):
         _wheel(window.canvas, 0, delta, Qt.ControlModifier)
         assert window.zoom_widget.value() == zoom
     assert dialogs == []
@@ -247,6 +458,42 @@ def test_wheel_keeps_each_scroll_axis_and_zoom_independent(ui):
     assert vertical.value() == y + vertical.singleStep()
     _wheel(window.canvas, 0, 40, Qt.ControlModifier)
     assert window.zoom_widget.value() == 210
+    assert dialogs == []
+
+
+def test_wheel_reverses_each_scroll_axis_independently(ui):
+    open_window, _, _, dialogs = ui
+    window = open_window()
+    horizontal = window.scroll_bars[Qt.Horizontal]
+    vertical = window.scroll_bars[Qt.Vertical]
+    for bar in (horizontal, vertical):
+        assert bar.maximum() > 2 * bar.singleStep()
+        bar.setValue(bar.maximum() // 2)
+    x, y = horizontal.value(), vertical.value()
+
+    _wheel(window.canvas, 100, -100)
+    _wheel(window.canvas, 0, 20)
+    assert (horizontal.value(), vertical.value()) == (x, y)
+    _wheel(window.canvas, -120, 100)
+    assert horizontal.value() == x + horizontal.singleStep()
+    assert vertical.value() == y - vertical.singleStep()
+    assert window.zoom_widget.value() == 200 and dialogs == []
+
+
+def test_canvas_ignores_unhandled_keys_for_scroll_area(ui):
+    open_window, _, _, dialogs = ui
+    window = open_window()
+    canvas = window.canvas
+    vertical = window.scroll_bars[Qt.Vertical]
+    assert canvas.hasFocus() and canvas.selected_shape is None
+    assert vertical.maximum() > vertical.singleStep()
+    vertical.setValue(0)
+    QTest.keyClick(canvas, Qt.Key_Down)
+    assert vertical.value() == vertical.singleStep()
+    QTest.keyClick(canvas, Qt.Key_PageDown)
+    assert vertical.value() > vertical.singleStep()
+    QTest.keyClick(canvas, Qt.Key_PageUp)
+    assert vertical.value() == 0
     assert dialogs == []
 
 

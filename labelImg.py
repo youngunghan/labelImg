@@ -1526,7 +1526,7 @@ class MainWindow(QMainWindow, WindowMixin):
         if getattr(self, 'assist', None) is not None:
             self.assist.discard_shape(shape)
 
-    def load_labels(self, shapes, *, coco=None):
+    def load_labels(self, shapes, *, coco=None, previous=False):
         # REPLACE, never append: canvas.load_shapes() at the end of this method
         # swaps canvas.shapes out wholesale, so the label list has to be swapped
         # too. Appending onto whatever was already there leaves items whose shapes
@@ -1579,6 +1579,7 @@ class MainWindow(QMainWindow, WindowMixin):
             self.add_label(shape)
         self.update_combo_box()
         self.canvas.load_shapes(s)
+        self._loaded_box_bounds = {} if previous else {shape: self._shape_bounds(shape) for shape in s}
         if coco is not None and coco.entry is not None:
             self._coco_context = _COCOContext(coco.observed, _annotation_key(self.file_path), coco.entry, records)
 
@@ -1864,19 +1865,7 @@ class MainWindow(QMainWindow, WindowMixin):
         if annotation_file_path is None:
             return self._annotation_save_error('No COCO dataset target — set a save directory '
                                                'or pick one with File > Export COCO...', autosave)
-        if save_as:
-            approval = self._guard_annotation_save(annotation_file_path, autosave, save_as=True)
-        else:
-            approval = self._guard_annotation_save(annotation_file_path, autosave)
-        if approval is None:
-            return False
         coco = self.label_file_format == LabelFileFormat.COCO
-        observed = approval.observed if coco else approval
-
-        label_file = self.label_file
-        if label_file is None:
-            label_file = LabelFile()
-            label_file.verified = self.canvas.verified
 
         def format_shape(s):
             return dict(label=s.label,
@@ -1897,21 +1886,38 @@ class MainWindow(QMainWindow, WindowMixin):
         if coco:
             crowd = [shape for shape in canvas_shapes if shape.coco_crowd]
             canvas_shapes = [shape for shape in canvas_shapes if not shape.coco_crowd]
-            request, edits = self._coco_save_request(annotation_file_path, approval, canvas_shapes, crowd)
         shapes = [format_shape(shape) for shape in canvas_shapes]
+        for shape, data in zip(canvas_shapes, shapes):
+            bounds = self._shape_bounds(shape)
+            if self._loaded_box_bounds.get(shape) == bounds:
+                continue
+            if self.label_file_format == LabelFileFormat.CREATE_ML:
+                x_min, y_min, x_max, y_max = bounds
+            else:
+                x_min, y_min, x_max, y_max = LabelFile.convert_points_to_bnd_box(data['points'])
+            width, height = x_max - x_min, y_max - y_min
+            if width < 1 or height < 1:
+                self.shapes_to_items[shape].setCheckState(Qt.Checked)
+                self.canvas.select_shape(shape)
+                return self._annotation_save_error(
+                    'Box "%s" at (%g, %g)–(%g, %g) would be smaller than one pixel in this format. '
+                    'Resize it before saving.' % (shape.label, *bounds), autosave)
+
+        if save_as:
+            approval = self._guard_annotation_save(annotation_file_path, autosave, save_as=True)
+        else:
+            approval = self._guard_annotation_save(annotation_file_path, autosave)
+        if approval is None:
+            return False
+        observed = approval.observed if coco else approval
+
+        label_file = self.label_file
+        if label_file is None:
+            label_file = LabelFile()
+            label_file.verified = self.canvas.verified
+        if coco:
+            request, edits = self._coco_save_request(annotation_file_path, approval, canvas_shapes, crowd)
         try:
-            for index, shape in enumerate(canvas_shapes):
-                if coco and edits[index] is not None and not edits[index].geometry_changed:
-                    continue
-                bounds = shape.bounding_rect()
-                width, height = bounds.width(), bounds.height()
-                if self.label_file_format != LabelFileFormat.CREATE_ML:
-                    # The integer writers clamp the minimum coordinates to one.
-                    x_min, y_min, x_max, y_max = LabelFile.convert_points_to_bnd_box(shapes[index]['points'])
-                    width, height = min(width, x_max - x_min), min(height, y_max - y_min)
-                if width < 1 or height < 1:
-                    return self._annotation_save_error(
-                        'A box is smaller than one pixel in this format. Resize it before saving.', autosave)
             colors = self.line_color.getRgb(), self.fill_color.getRgb()
             if self.label_file_format == LabelFileFormat.YOLO:
                 context = self.yolo_dataset_classes_context(self.file_path, annotation_file_path)
@@ -2802,6 +2808,7 @@ class MainWindow(QMainWindow, WindowMixin):
         filename_without_extension = os.path.splitext(self.file_path)[0]
         dlg.selectFile(filename_without_extension)
         dlg.setOption(QFileDialog.DontUseNativeDialog, False)
+        dlg.setOption(QFileDialog.DontConfirmOverwrite)
         if dlg.exec_():
             full_file_path = ustr(dlg.selectedFiles()[0])
             if remove_ext:
@@ -3480,6 +3487,7 @@ class MainWindow(QMainWindow, WindowMixin):
 
     def _clear_annotation_state(self):
         self._annotation_provenance = None
+        self._loaded_box_bounds = {}
         self._coco_context = None
         self._coco_display_path = None
         self._unreadable_annotations = set()
@@ -3653,7 +3661,7 @@ class MainWindow(QMainWindow, WindowMixin):
         if previous and coco is not None:
             shapes = [shape for shape, (_, crowd) in zip(shapes, coco.shape_metadata) if not crowd]
             coco = None
-        self.load_labels(shapes, coco=coco)
+        self.load_labels(shapes, coco=coco, previous=previous)
         self.canvas.verified = candidate.read.verified
         if self.label_file is not None:
             self.label_file.verified = candidate.read.verified
