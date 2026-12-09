@@ -42,7 +42,7 @@ labelImg는 같은 화면 작업 결과를 **네 가지 포맷**으로 저장할
 
 ### CreateML — 리스트형 JSON
 
-최상위가 이미지 객체들의 **리스트**다. 각 항목은 `image`, `verified`, `annotations`를 담는다. 좌표 `x,y`는 박스 중심이다(`libs/create_ml_io.py:123-124`). 같은 출력 파일을 지정하면 기존 `image` 항목을 교체하거나 새 항목을 추가한다(`libs/create_ml_io.py:88-97`). 기본 Save는 이미지의 상대 경로를 보존한 이미지별 JSON을 만든다(`save_file`, `labelImg.py:2643-2659`).
+최상위가 이미지 객체들의 **리스트**다. 각 항목은 `image`, `verified`, `annotations`를 담는다. 좌표 `x,y`는 박스 중심이다(`libs/create_ml_io.py:123-124`). 같은 출력 파일을 지정하면 기존 `image` 항목을 교체하거나 새 항목을 추가한다(`libs/create_ml_io.py:88-97`). 기본 Save는 이미지의 상대 경로를 보존한 이미지별 JSON을 만든다(`save_file`, `labelImg.py:2790-2806`).
 
 ### 이미지별 사이드카의 경로
 
