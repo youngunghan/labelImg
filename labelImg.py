@@ -2605,7 +2605,16 @@ class MainWindow(QMainWindow, WindowMixin):
         self._annotation_scan_cache = None
         self.import_dir_images(target_dir_path, already_confirmed=True)
 
-    def import_dir_images(self, dir_path, reset_active_learning=True, *, already_confirmed=False):
+    def set_image_list_position(self, index, *, images=None):
+        """Update the navigation index and, when supplied, replace the image list."""
+        if images is not None:
+            self.m_img_list = images
+            self.img_count = len(images)
+            self._annotation_scan_cache = None
+        self.cur_img_idx = index
+
+    def import_dir_images(self, dir_path, reset_active_learning=True, *, already_confirmed=False,
+                          index=0, preferred_path=None):
         """Rescan `dir_path` into m_img_list and rebuild the file list.
 
         `reset_active_learning=False` is for the callers that reuse this
@@ -2617,6 +2626,9 @@ class MainWindow(QMainWindow, WindowMixin):
         sorted triage queue, so resetting on every move would defeat Sort by
         Uncertainty the instant it was used. See AssistController.
         on_directory_scanned for what the reset actually does.
+
+        Choose the path or clamped index in the final, possibly sorted list
+        before loading the refreshed document.
         """
         if not dir_path or (not already_confirmed and not self.may_continue()):
             return
@@ -2626,9 +2638,7 @@ class MainWindow(QMainWindow, WindowMixin):
         self.file_path = None
         self.file_list_widget.clear()
         self.set_clean()
-        self.m_img_list = self.scan_all_images(dir_path)
-        self._annotation_scan_cache = None
-        self.img_count = len(self.m_img_list)
+        self.set_image_list_position(0, images=self.scan_all_images(dir_path))
         if reset_active_learning:
             self.assist.on_directory_scanned()
         else:
@@ -2637,10 +2647,17 @@ class MainWindow(QMainWindow, WindowMixin):
             # -- re-apply an active uncertainty sort now, or it would silently
             # revert to filesystem order on every single classify move.
             self.assist.reapply_sort_if_active()
-        self.cur_img_idx = 0
-        if not self.m_img_list or not self.load_file(self.m_img_list[0]):
+        if preferred_path is not None and preferred_path in self.m_img_list:
+            index = self.m_img_list.index(preferred_path)
+        else:
+            index = min(index, max(0, self.img_count - 1))
+        self.set_image_list_position(index)
+        loaded = bool(self.m_img_list) and self.load_file(self.m_img_list[index])
+        if not loaded:
             self.close_file()
         self.assist.refresh_file_list()
+        if loaded:
+            self.file_list_widget.setCurrentRow(index)
 
     def verify_image(self, _value=False):
         if self.file_path is not None:
@@ -2849,11 +2866,7 @@ class MainWindow(QMainWindow, WindowMixin):
 
         if self.dir_name and delete_path in self.m_img_list:
             idx = self.m_img_list.index(delete_path)
-            self.import_dir_images(self.dir_name, reset_active_learning=False, already_confirmed=True)
-            if self.img_count > 0:
-                self.cur_img_idx = min(idx, self.img_count - 1)
-                self.file_list_widget.setCurrentRow(self.cur_img_idx)
-                self.load_file(self.m_img_list[self.cur_img_idx])
+            self.import_dir_images(self.dir_name, reset_active_learning=False, already_confirmed=True, index=idx)
         else:
             self.set_clean()
             self.close_file()
@@ -2973,7 +2986,6 @@ class MainWindow(QMainWindow, WindowMixin):
         base = os.path.normpath(self.last_open_dir)
         dest_dir = os.path.join(os.path.dirname(base),
                                 os.path.basename(base) + '_' + target)
-        dest_pre_existed = os.path.isdir(dest_dir)
 
         def _cleanup_dest_dir():
             # 우리가 이번에 새로 만든 빈 대상 폴더만 제거(기존 폴더는 보존).
@@ -3020,6 +3032,11 @@ class MainWindow(QMainWindow, WindowMixin):
                 message = 'The image’s sidecars changed during confirmation. Review them and try again.'
                 report_refusal(escape(message + _sharing_image_notice(others), quote=False))
                 return
+
+        if _path_is_within(os.path.realpath(dest_dir), os.path.realpath(self.last_open_dir)):
+            report_refusal(escape('Destination "%s" is inside the opened image directory.' % dest_dir, quote=False))
+            return
+        dest_pre_existed = os.path.isdir(dest_dir)
 
         dictionary_copy, dictionary_warning = None, ''
         yolo_path = next((path for path, ext in labels_to_move if ext == TXT_EXT), None)
@@ -3091,6 +3108,7 @@ class MainWindow(QMainWindow, WindowMixin):
                         pass
             return all(_classify_move_restored(dest, src) for dest, src in moves)
 
+        discarded = self.dirty
         self.set_clean()
         for source, ext in [(src_image, img_ext), *labels_to_move]:
             destination = os.path.join(dest_dir, new_stem + ext)
@@ -3109,14 +3127,23 @@ class MainWindow(QMainWindow, WindowMixin):
                 reverted = _rollback()
                 dictionary_note = _cleanup_classify_dictionary(moves, reverted)
                 _cleanup_dest_dir()
+                discarded_note = ''
+                if discarded:
+                    if os.path.isfile(src_image):
+                        self.load_file(src_image)
+                    else:
+                        self.close_file()
+                    discarded_note = 'Unsaved edits were discarded as requested.'
                 if source == src_image:
-                    self.status(' '.join(filter(None, ('Move failed: %s' % error, dictionary_note))))
+                    self.status(' '.join(filter(None, ('Move failed: %s' % error, dictionary_note, discarded_note))))
                     return
                 if reverted:
                     message = 'Reverted — image and labels were left in place.'
                 else:
                     message = ('Revert also failed — some files may remain in "%s". '
                                'Please check before continuing.' % dest_dir)
+                if discarded_note:
+                    message += ' ' + discarded_note
                 self.error_message('Classify failed', 'Could not move label "%s": %s\n%s'
                                    % (os.path.basename(source), error, message))
                 if dictionary_note:
@@ -3142,12 +3169,7 @@ class MainWindow(QMainWindow, WindowMixin):
         # 목록 새로고침 + 다음 이미지 (delete_image 패턴)
         # reset_active_learning=False: g/b 자체가 우선순위 정렬 큐를 순회하는
         # 정상적인 방법이므로, 이 새로고침이 매번 정렬/점수를 지워버리면 안 된다.
-        self.import_dir_images(self.last_open_dir, reset_active_learning=False, already_confirmed=True)
-        if self.img_count > 0:
-            self.cur_img_idx = min(idx, self.img_count - 1)
-            self.load_file(self.m_img_list[self.cur_img_idx])
-        else:
-            self.close_file()
+        self.import_dir_images(self.last_open_dir, reset_active_learning=False, already_confirmed=True, index=idx)
         # load_file()이 "Loaded ..."로 위 메시지를 덮어쓴다 — 마지막에 다시 알린다.
         # (COCO 공지는 사용자가 반드시 봐야 하는 정보다.)
         self.status(note)
@@ -3162,6 +3184,7 @@ class MainWindow(QMainWindow, WindowMixin):
             return
 
         moves = self.classify_history[-1]
+        image_dest, image_original = moves[0]
 
         def preflight():
             pending = []
@@ -3189,6 +3212,7 @@ class MainWindow(QMainWindow, WindowMixin):
 
         failure = None
         for dest_path, original_path in pending:
+            restore_started = False
             try:
                 if not os.path.isfile(dest_path):
                     raise OSError('Moved file missing or unreadable: %s' % dest_path)
@@ -3196,16 +3220,25 @@ class MainWindow(QMainWindow, WindowMixin):
                 if os.path.lexists(original_path):
                     raise FileExistsError('Original path already exists: %s' % original_path)
                 moves.undo_attempted.add(dest_path)
+                restore_started = True
                 shutil.move(dest_path, original_path)
                 if not _classify_move_restored(dest_path, original_path):
                     raise OSError('File was not fully restored: %s' % original_path)
             except Exception as error:
-                failure = error
+                failure = str(error)
+                # A failed copy can leave a partial original while the classified file survives.
+                if restore_started and os.path.isfile(dest_path) and os.path.isfile(original_path):
+                    try:
+                        os.remove(original_path)
+                    except OSError as cleanup_error:
+                        failure += '\nCould not remove partial restore: %s' % cleanup_error
                 break
 
         if failure is not None:
             if self.last_open_dir:
-                self.import_dir_images(self.last_open_dir, reset_active_learning=False, already_confirmed=True)
+                restored = _classify_move_restored(image_dest, image_original)
+                self.import_dir_images(self.last_open_dir, reset_active_learning=False, already_confirmed=True,
+                                       preferred_path=image_original if restored else self.file_path)
             self.error_message('Undo failed',
                                'Could not fully restore: %s\n'
                                'Some files may be partially restored — retry undo (Ctrl+Z) '
@@ -3218,17 +3251,9 @@ class MainWindow(QMainWindow, WindowMixin):
         self.classify_history.pop()
         dictionary_note = _cleanup_classify_dictionary(moves, restored=True)
 
-        # 첫 항목이 이미지 — 복원 후 그 이미지를 다시 표시한다.
-        image_original = moves[0][1]
-
         if self.last_open_dir:
-            self.import_dir_images(self.last_open_dir, reset_active_learning=False, already_confirmed=True)
-            if image_original in self.m_img_list:
-                self.cur_img_idx = self.m_img_list.index(image_original)
-                self.load_file(image_original)
-            elif self.img_count > 0:
-                self.cur_img_idx = min(self.cur_img_idx, self.img_count - 1)
-                self.load_file(self.m_img_list[self.cur_img_idx])
+            self.import_dir_images(self.last_open_dir, reset_active_learning=False, already_confirmed=True,
+                                   preferred_path=image_original)
         self.status(' '.join(filter(None, ('Undo: restored %s' % os.path.basename(image_original),
                                            dictionary_note))))
 

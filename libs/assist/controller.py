@@ -1372,8 +1372,15 @@ class AssistController(QObject):
         """
         current_path = self.app.file_path
         self.app.m_img_list.sort(key=sort_key)
+        update_position = getattr(self.app, 'set_image_list_position', None)
         if current_path and current_path in self.app.m_img_list:
-            self.app.cur_img_idx = self.app.m_img_list.index(current_path)
+            index = self.app.m_img_list.index(current_path)
+            if update_position is None:
+                self.app.cur_img_idx = index
+            else:
+                update_position(index)
+        elif update_position is not None:
+            update_position(self.app.cur_img_idx)
         self.refresh_file_list()
         self.refresh_actions()
 

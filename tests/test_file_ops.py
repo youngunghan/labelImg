@@ -45,6 +45,80 @@ def _selected_rows(window):
     return [widget.row(item) for item in widget.selectedItems()]
 
 
+@pytest.fixture
+def record_file_op_dialogs(monkeypatch):
+    def patch(*, warning=QMessageBox.Cancel):
+        calls = []
+
+        def record(name, answer):
+            def reply(*args, **kwargs):
+                calls.append(name)
+                return answer
+
+            return reply
+
+        for name, answer in [('question', QMessageBox.Yes), ('warning', warning),
+                             ('critical', QMessageBox.Ok), ('information', QMessageBox.Ok),
+                             ('exec_', QMessageBox.Cancel)]:
+            monkeypatch.setattr(QMessageBox, name, record(name, answer))
+        return calls
+
+    return patch
+
+
+def _record_image_loads(window, monkeypatch):
+    calls = []
+    load_file = window.load_file
+
+    def load(path):
+        calls.append(path)
+        return load_file(path)
+
+    monkeypatch.setattr(window, 'load_file', load)
+    return calls
+
+
+def test_delete_cancel_dirty_edit_never_attempts_removal(folder, monkeypatch, record_file_op_dialogs):
+    session, _, _, (_, image, _) = folder
+    window = session.window
+    _edit(session, [], 'pending')
+    original = image.read_bytes()
+    dialogs = record_file_op_dialogs()
+    removals = []
+    real_remove = os.remove
+
+    def remove(path, *args, **kwargs):
+        if Path(path) == image:
+            removals.append(path)
+        return real_remove(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, 'remove', remove)
+    window.delete_image()
+
+    assert not removals and image.read_bytes() == original
+    assert dialogs == ['question', 'warning']
+    assert window.file_path == str(image) and window.dirty and _canvas_labels(window) == ['pending']
+    assert not session.errors
+
+
+def test_delete_loads_immediate_successor_once(tmp_path, open_session, monkeypatch, record_file_op_dialogs):
+    root = tmp_path / 'photos'
+    first, image, successor, later = _make_images(root, 'a.png', 'b.png', 'c.png', 'd.png')
+    session = open_session(root, root)
+    window = session.window
+    _select(window, image)
+    dialogs = record_file_op_dialogs()
+    loads = _record_image_loads(window, monkeypatch)
+
+    window.delete_image()
+
+    assert loads == [str(successor)]
+    assert window.file_path == str(successor) and window.cur_img_idx == 1
+    assert window.file_list_widget.currentRow() == 1 and _selected_rows(window) == [1]
+    assert window.m_img_list == [str(first), str(successor), str(later)] and not image.exists()
+    assert dialogs == ['question'] and not session.errors
+
+
 @pytest.mark.parametrize('accept', [False, True], ids=['No', 'Cancel-edits'])
 def test_delete_declined_preserves_image_labels_and_edits(folder, monkeypatch, accept):
     session, _, labels, (_, image, _) = folder
@@ -323,6 +397,49 @@ def test_undo_empty_history_skips_unsaved_gate(folder):
 
     assert _document_state(session.window) == before
     assert session.window.statusBar().currentMessage() == 'Nothing to undo.'
+
+
+@pytest.mark.parametrize('raises', [True, False], ids=['raises', 'returns-with-source'])
+def test_undo_removes_only_incomplete_restore_and_allows_retry(folder, monkeypatch, record_file_op_dialogs, raises):
+    session, root, labels, (_, image, _) = folder
+    window = session.window
+    source = labels / 'b.xml'
+    _voc_file(source, image, 'original')
+    image_bytes, label_bytes = image.read_bytes(), source.read_bytes()
+    dialogs = record_file_op_dialogs()
+    window.classify_current_image('good')
+    [entry] = window.classify_history
+    dest = root.with_name('photos_good')
+    classified_image, classified_label = dest / image.name, dest / source.name
+    real_move = shutil.move
+
+    def move(src, dst):
+        if Path(src) == classified_label:
+            assert Path(dst) == source
+            source.write_bytes(label_bytes[:12])
+            if raises:
+                raise OSError('injected partial restore')
+            return dst
+        return real_move(src, dst)
+
+    loads = _record_image_loads(window, monkeypatch)
+    with monkeypatch.context() as patch:
+        patch.setattr(shutil, 'move', move)
+        window.undo_classify()
+
+    assert not source.exists() and classified_label.read_bytes() == label_bytes
+    assert image.read_bytes() == image_bytes and not classified_image.exists()
+    assert len(window.classify_history) == 1 and window.classify_history[0] is entry
+    assert loads == [str(image)] and window.file_path == str(image)
+    [(title, message)] = session.errors
+    assert title == 'Undo failed' and 'retry undo' in message
+
+    loads.clear()
+    window.undo_classify()
+
+    assert source.read_bytes() == label_bytes and image.read_bytes() == image_bytes
+    assert _files(dest) == {} and not window.classify_history
+    assert loads == [str(image)] and not dialogs
 
 
 @pytest.mark.parametrize('failure', ['move-error', 'missing-both', 'copy-only', 'no-original'])

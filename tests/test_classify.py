@@ -1,14 +1,18 @@
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
+from html import unescape
 from unittest import mock
+
+import pytest
 
 dir_name = os.path.abspath(os.path.dirname(__file__))
 sys.path.insert(0, os.path.join(dir_name, '..'))
 
-from PyQt5.QtWidgets import QApplication
+from PyQt5.QtWidgets import QApplication, QMessageBox
 
 # QApplication is a process-wide singleton; create it once at import so every
 # test module (and get_main_app, which reuses an existing instance) shares it.
@@ -17,6 +21,155 @@ APP = QApplication.instance() or QApplication([])
 from PyQt5.QtGui import QImage
 
 from labelImg import get_main_app
+from test_file_ops import _record_image_loads, record_file_op_dialogs
+from test_save_integrity import _canvas_labels, _edit, _make_images, _select, _voc_file, open_session, qt_app
+
+
+def test_classify_loads_only_the_successor_in_sorted_order(
+        tmp_path, open_session, monkeypatch, record_file_op_dialogs):
+    root = tmp_path / 'photos'
+    first, image, successor, other = _make_images(root, 'a.png', 'b.png', 'c.png', 'd.png')
+    session = open_session(root, root)
+    window = session.window
+    _select(window, image)
+    window.assist._uncertainty = {str(other): 0.9, str(image): 0.8, str(successor): 0.7}
+    window.assist._invalidate_ranks()
+    assert window.assist.sort_by_uncertainty()
+    assert window.m_img_list == [str(other), str(image), str(successor), str(first)]
+    dialogs = record_file_op_dialogs()
+    loads = _record_image_loads(window, monkeypatch)
+
+    window.classify_current_image('good')
+
+    assert loads == [str(successor)]
+    assert window.file_path == str(successor) and window.cur_img_idx == 1
+    assert window.file_list_widget.currentRow() == 1
+    assert window.m_img_list == [str(other), str(successor), str(first)]
+    assert not dialogs and not session.errors
+
+
+def test_undo_loads_and_selects_restored_nonzero_row(tmp_path, open_session, monkeypatch, record_file_op_dialogs):
+    root = tmp_path / 'photos'
+    first, image, successor = _make_images(root, 'a.png', 'b.png', 'c.png')
+    session = open_session(root, root)
+    window = session.window
+    _select(window, image)
+    dialogs = record_file_op_dialogs()
+    window.classify_current_image('good')
+    assert window.file_path == str(successor)
+    loads = _record_image_loads(window, monkeypatch)
+
+    window.undo_classify()
+
+    assert loads == [str(image)]
+    assert window.file_path == str(image) and window.cur_img_idx == 1
+    assert window.file_list_widget.currentRow() == 1
+    assert window.file_list_widget.currentItem().isSelected()
+    assert window.m_img_list == [str(first), str(image), str(successor)]
+    assert not dialogs and not session.errors
+
+
+def test_import_and_uncertainty_reorder_use_navigation_helper(tmp_path, open_session):
+    root = tmp_path / 'photos'
+    first, second = _make_images(root, 'a.png', 'b.png')
+    window = open_session(root, root).window
+    with mock.patch.object(window, 'set_image_list_position', wraps=window.set_image_list_position) as position:
+        window.import_dir_images(str(root))
+        position.assert_has_calls([mock.call(0, images=[str(first), str(second)]), mock.call(0)])
+        position.reset_mock()
+        window.assist._uncertainty = {str(second): 0.9, str(first): 0.2}
+        window.assist._invalidate_ranks()
+        assert window.assist.sort_by_uncertainty()
+
+    position.assert_called_once_with(1)
+    assert window.file_path == str(first) == window.m_img_list[window.cur_img_idx]
+
+
+@pytest.mark.parametrize('failed_move', ['image', 'label'])
+def test_classify_failed_move_reloads_discarded_edits(
+        tmp_path, open_session, monkeypatch, record_file_op_dialogs, failed_move):
+    root = tmp_path / 'photos'
+    image, _ = _make_images(root, 'a.png', 'b.png')
+    label = image.with_suffix('.xml')
+    _voc_file(label, image, 'original')
+    session = open_session(root, root)
+    window = session.window
+    _edit(session, ['original'], 'pending')
+    before = image.read_bytes(), label.read_bytes()
+    dialogs = record_file_op_dialogs(warning=QMessageBox.No)
+    loads = _record_image_loads(window, monkeypatch)
+    failed_source = str(image if failed_move == 'image' else label)
+    real_move = shutil.move
+
+    def move(src, dst):
+        if src == failed_source:
+            raise OSError('injected move failure')
+        return real_move(src, dst)
+
+    monkeypatch.setattr(shutil, 'move', move)
+    window.classify_current_image('good')
+
+    assert loads == [str(image)]
+    assert window.file_path == str(image) and _canvas_labels(window) == ['original'] and not window.dirty
+    assert (image.read_bytes(), label.read_bytes()) == before and not root.with_name('photos_good').exists()
+    assert dialogs == ['warning'] and not window.classify_history
+    if failed_move == 'image':
+        message = window.statusBar().currentMessage()
+        assert 'Move failed' in message and not session.errors
+    else:
+        [(title, message)] = session.errors
+        assert title == 'Classify failed' and 'Reverted' in message
+    assert 'Unsaved edits were discarded' in message
+
+
+@pytest.mark.parametrize('destination', ['dot-dot', 'directory-alias', 'case-variant'])
+def test_classify_refuses_destination_inside_open_tree(
+        tmp_path, open_session, monkeypatch, record_file_op_dialogs, destination):
+    root = tmp_path / 'photos'
+    image, _ = _make_images(root, 'a.png', 'b.png')
+    _voc_file(image.with_suffix('.xml'), image, 'original')
+    inside = root / 'review'
+    inside.mkdir()
+    sibling = tmp_path / 'photos_good'
+    if destination == 'directory-alias':
+        try:
+            sibling.symlink_to(inside, target_is_directory=True)
+        except (NotImplementedError, OSError) as error:
+            if os.name != 'nt':
+                pytest.skip('Directory symlink unavailable: %s' % error)
+            junction = subprocess.run(['cmd.exe', '/d', '/c', 'mklink', '/J', str(sibling), str(inside)],
+                                      capture_output=True)
+            if junction.returncode:
+                pytest.skip('Directory symlink and junction unavailable')
+        target = 'good'
+        proposed = str(sibling)
+    else:
+        sibling.mkdir()
+        spelling = 'PHOTOS' if destination == 'case-variant' else 'photos'
+        target = os.path.join('good', '..', spelling, 'review')
+        proposed = os.path.join(str(tmp_path), 'photos_' + target)
+    session = open_session(root, root)
+    dialogs = record_file_op_dialogs()
+    before = {path: path.read_bytes() for path in root.rglob('*') if path.is_file()}
+
+    with monkeypatch.context() as patch:
+        if destination == 'case-variant' and os.name != 'nt':
+            # Exercise Windows-style path keys on case-sensitive test hosts.
+            real_normcase = os.path.normcase
+            prefix = str(tmp_path) + os.sep
+
+            def normcase(path):
+                key = real_normcase(path)
+                return key.lower() if isinstance(key, str) and key.startswith(prefix) else key
+
+            patch.setattr(os.path, 'normcase', normcase)
+        session.window.classify_current_image(target)
+
+    assert {path: path.read_bytes() for path in root.rglob('*') if path.is_file()} == before
+    assert list(sibling.iterdir()) == [] and not session.window.classify_history
+    assert session.window.file_path == str(image) and not dialogs
+    [(title, message)] = session.errors
+    assert title == 'Classify failed' and proposed in unescape(message) and 'inside' in message
 
 
 class TestClassifyWorkflow(unittest.TestCase):
