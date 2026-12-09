@@ -14,7 +14,7 @@
 
 동시에, 분류 기능은 **따라 해야 할 좋은 패턴**도 남겼다: 액션을 **동적으로 만들어 등록**하는 방식이다.
 
-- `create_classify_actions()`(`labelImg.py:3260`)가 설정에서 (단축키, 이름) 쌍을 읽어 `QAction` 리스트를 만든다.
+- `create_classify_actions()`(`labelImg.py:3225`)가 설정에서 (단축키, 이름) 쌍을 읽어 `QAction` 리스트를 만든다.
 - 만들어진 액션은 File 메뉴 튜플에 `+ tuple(self.classify_actions)`로 합쳐지고(`labelImg.py:884-887`), 이미지 의존 액션 집합 `onLoadActive`에도 합쳐진다(`labelImg.py:852-860`).
 - `toggle_actions()`(`labelImg.py:1276-1287`)가 `onLoadActive`를 일괄 enable/disable 한다 — 이미지가 열려야 켜지는 액션은 **여기에 등록만 하면 된다.**
 
@@ -181,7 +181,7 @@ letterbox(패딩·스케일) 역변환은 **백엔드 안에서** 끝난다 — 
 
 반대 방향의 배선도 필요했다: `remove_label`은 **자기가 지운 모든 도형을 컨트롤러에 되돌려 보고**한다(`labelImg.py:1445-1450` → `discard_shape` `libs/assist/controller.py:897-914`). 사용자가 제안 박스 하나를 평범한 "Delete RectBox"로 지웠을 때 컨트롤러가 그 사실을 모르면, 죽은 `Shape` 참조를 들고 있다가 다음 임계값 변경에서 그것을 두 번째로 지우려 든다(`list.remove(x)` → `ValueError`).
 
-**2. 디스크에는 절대 안 나간다 — 필터는 단 하나.** 모든 저장 경로(`Ctrl+S` → `save_file` `labelImg.py:2790`, 다음/이전 이미지 자동저장 → `open_next_image`의 `auto_saving` 분기 `labelImg.py:2593-2619`와 `open_prev_image`의 같은 분기 `labelImg.py:2563-2592`, verify → `verify_image` `labelImg.py:2662`, Export COCO)는 전부 `_save_file`(`labelImg.py:2835`)을 거쳐 **`save_labels`(`labelImg.py:1872`) 하나로 수렴**한다. 직렬화 대상은 그 안의 한 줄이다:
+**2. 디스크에는 절대 안 나간다 — 필터는 단 하나.** 모든 저장 경로(`Ctrl+S` → `save_file` `labelImg.py:2755`, 다음/이전 이미지 자동저장 → `open_next_image`의 `auto_saving` 분기 `labelImg.py:2593-2619`와 `open_prev_image`의 같은 분기 `labelImg.py:2563-2592`, verify → `verify_image` `labelImg.py:2662`, Export COCO)는 전부 `_save_file`(`labelImg.py:2800`)을 거쳐 **`save_labels`(`labelImg.py:1872`) 하나로 수렴**한다. 직렬화 대상은 그 안의 한 줄이다:
 
 ```python
 # labelImg.py:1786-1798 — THE provisional filter
@@ -337,7 +337,7 @@ Phase 1이 `Shape.shape_type`(`libs/shape.py:65`)과 기하 종류 상수(`libs/
 
 > **✅ 닫힘** (Phase 1a) — 다만 설계 항목 하나가 구현 중에 **뒤집혔다**(아래 자동저장).
 
-VOC/YOLO/CreateML은 **이미지별 사이드카 경로를 유도해서 현재 이미지 하나만 직렬화**한다(`save_file` `labelImg.py:2790-2806`이 이미지의 상대 경로에 포맷 확장자를 붙인다). **이 경로로는 데이터셋 하나짜리 `instances.json`을 만들 수 없다.**
+VOC/YOLO/CreateML은 **이미지별 사이드카 경로를 유도해서 현재 이미지 하나만 직렬화**한다(`save_file` `labelImg.py:2755-2771`이 이미지의 상대 경로에 포맷 확장자를 붙인다). **이 경로로는 데이터셋 하나짜리 `instances.json`을 만들 수 없다.**
 
 따라서 **COCO는 데이터셋 수준의 Import/Export 레인**으로 뒀다:
 
