@@ -197,6 +197,57 @@ def test_ctrl_from_focused_canvas_restores_draw_mode(ui, saved_square):
     assert dialogs == []
 
 
+@pytest.mark.parametrize(('saved_square', 'canvas_focused'), [
+    pytest.param(False, True, id='saved-off'),
+    pytest.param(True, True, id='saved-on'),
+    pytest.param(False, False, id='file-list-focused'),
+])
+def test_ctrl_released_in_dialog_restores_draw_mode(ui, saved_square, canvas_focused):
+    open_window, _, _, dialogs = ui
+    window = open_window(saved_square)
+    canvas = window.canvas
+    app = QApplication.instance()
+    focus = canvas if canvas_focused else window.file_list_widget
+    focus.setFocus()
+    assert focus.hasFocus()
+    QTest.keyPress(focus, Qt.Key_Control)
+    assert canvas.draw_square
+
+    dialog = QDialog(window)
+    dialog.setModal(True)
+    dialog.show()
+    try:
+        app.setActiveWindow(dialog)
+        app.processEvents()
+        assert dialog.isActiveWindow()
+        QTest.keyRelease(dialog, Qt.Key_Control)
+    finally:
+        dialog.close()
+        app.setActiveWindow(window)
+        canvas.setFocus()
+        app.processEvents()
+
+    _draw_box(window, QPoint(120, 40))
+    shape, = canvas.shapes
+    bounds = shape.bounding_rect()
+    assert (bounds.width(), bounds.height()) == (20 if saved_square else 60, 20)
+    assert dialogs == []
+
+
+def test_canvas_focus_loss_restores_draw_mode(ui):
+    open_window, _, _, _ = ui
+    window = open_window(False)
+    canvas = window.canvas
+    QTest.keyPress(canvas, Qt.Key_Control)
+    assert canvas.draw_square
+    window.file_list_widget.setFocus()
+    try:
+        assert window.isActiveWindow() and window.file_list_widget.hasFocus()
+        assert not canvas.draw_square
+    finally:
+        QTest.keyRelease(window.file_list_widget, Qt.Key_Control)
+
+
 def test_verify_accessible_in_advanced_mode(ui):
     open_window, images, _, dialogs = ui
     window = open_window()
@@ -233,6 +284,31 @@ def test_box_creation_rejects_dimensions_under_one_image_pixel(ui):
     window.actions.save.trigger()
     assert len(ElementTree.parse(images / 'a.xml').findall('object')) == 1
     assert dialogs == []
+
+
+def test_rejected_draw_shows_background_shapes(ui):
+    open_window, _, labels, dialogs = ui
+    window = open_window(False)
+    canvas = window.canvas
+    window.set_zoom(300)
+    _draw_box(window)
+    background, = canvas.shapes
+    canvas.hide_background_shapes(True)
+    sample = _widget_pos(canvas, 65, 50)
+    visible = canvas.grab().toImage().pixel(sample)
+
+    QTest.keyClick(canvas, Qt.Key_W)
+    assert canvas.drawing()
+    start = _widget_pos(canvas, 120, 120)
+    _mouse(canvas, QEvent.MouseButtonPress, start, Qt.LeftButton, Qt.LeftButton)
+    assert canvas.grab().toImage().pixel(sample) != visible
+    end = start + QPoint(1, 40)
+    _mouse(canvas, QEvent.MouseMove, end, buttons=Qt.LeftButton)
+    _mouse(canvas, QEvent.MouseButtonRelease, end, Qt.LeftButton)
+
+    assert canvas.current is None and canvas.shapes == [background]
+    assert canvas.grab().toImage().pixel(sample) == visible
+    assert labels == ['label'] and dialogs == []
 
 
 @pytest.mark.parametrize('format_', FORMATS)
@@ -357,6 +433,7 @@ def test_boundary_height_is_checked_before_overwrite(ui, monkeypatch, format_):
     else:
         window.actions.save.trigger()
     _assert_box_refusal(window, dialogs, shape, '(30, 0)–(70, 1)')
+    assert 'after this format clamps it at the image edge' in dialogs[0][1]
     assert path.read_bytes() == before
 
 
@@ -380,6 +457,7 @@ def test_accept_all_names_degenerate_detection_and_keeps_annotation_bytes(ui, mo
     assert window.canvas.selected_shape is normal
     QTest.keyClick(window.canvas, Qt.Key_S, Qt.ControlModifier)
     _assert_box_refusal(window, dialogs, detection, '(24, 30)–(24, 60)')
+    assert 'would be smaller than one pixel in this format' in dialogs[0][1]
     assert path.read_bytes() == before
     if format_ == FORMAT_YOLO:
         assert (images / 'classes.txt').read_bytes() == b'car\nlegacy\n'

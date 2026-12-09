@@ -30,6 +30,7 @@ class Canvas(QWidget):
     shapeMoved = pyqtSignal(object, object)
     drawingPolygon = pyqtSignal(bool)
     drawingFinished = pyqtSignal()
+    focusLost = pyqtSignal()
 
     CREATE, EDIT = list(range(2))
 
@@ -83,6 +84,7 @@ class Canvas(QWidget):
 
     def focusOutEvent(self, ev):
         self.restore_cursor()
+        self.focusLost.emit()
 
     def isVisible(self, shape):
         return self.visible.get(shape, True)

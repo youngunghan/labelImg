@@ -81,7 +81,7 @@ labelImg[ai]`(A절)를 실행하면 이 저장소와 무관한 업스트림 패�
 
 > `make qt5py3`이 하는 일은 한 줄이다(`Makefile:23-24`): `pyrcc5 -o libs/resources.py resources.qrc`. 소스 실행·editable 설치는 이 파일이 필요하고, 일반 `pip install .`은 빌드 단계에서 이를 자동 생성한다.
 
-> 위치 인자 3개는 모두 선택적이다(`labelImg.py`의 argparse 블록, 3538-3545행): ① `IMAGE_PATH` — 이미지 폴더 또는 단일 이미지 파일, ② `PRE-DEFINED CLASS FILE` — 클래스 목록 파일(기본 `data/predefined_classes.txt`), ③ `SAVE_DIR` — 어노테이션 저장 폴더. `IMAGE_PATH`가 폴더여도 `SAVE_DIR`는 유효하다 — 시작 시 `open_dir_dialog(silent=True)`가 명령줄 `save_dir`를 `default_save_dir`로 유지한다(`labelImg.py:2455-2482`). 단, 실행 후 메뉴의 Open Dir로 폴더를 열면 `default_save_dir`가 그 폴더로 재설정되므로, 저장 폴더를 따로 쓰려면 Open Dir **이후에** Change Save Dir를 실행해야 한다.
+> 위치 인자 3개는 모두 선택적이다(`labelImg.py`의 argparse 블록, 3538-3545행): ① `IMAGE_PATH` — 이미지 폴더 또는 단일 이미지 파일, ② `PRE-DEFINED CLASS FILE` — 클래스 목록 파일(기본 `data/predefined_classes.txt`), ③ `SAVE_DIR` — 어노테이션 저장 폴더. `IMAGE_PATH`가 폴더여도 `SAVE_DIR`는 유효하다 — 시작 시 `open_dir_dialog(silent=True)`가 명령줄 `save_dir`를 `default_save_dir`로 유지한다(`labelImg.py:2466-2493`). 단, 실행 후 메뉴의 Open Dir로 폴더를 열면 `default_save_dir`가 그 폴더로 재설정되므로, 저장 폴더를 따로 쓰려면 Open Dir **이후에** Change Save Dir를 실행해야 한다.
 
 ## C. 빌드 타겟(Makefile)
 
@@ -144,7 +144,7 @@ code 3). 이 포크는 순수 CPU 추론만 쓰고 학습/양자화/변환기-�
 > 바로 AI 액션이 켜진다(자세한 절차는 [`docs/how-to/auto-label.md`](auto-label.md) 참고). "exe만 받으면
 > AI가 바로 동작한다"는 뜻은 아니다 — 모델 파일은 여전히 사용자가 직접 준비해야 한다.
 
-> ⚠️ 작업 폴더에는 최신 `dist\labelImg.exe`와 구버전이 든 `dist_labelimg.zip`이 있다. `dist\labelImg.exe`는 **2026-07-03에 `pyinstaller labelImg.spec`으로 재빌드**된 최신 빌드로, 같은 날의 소스 수정(`open_dir_dialog` 재작성 등)과 `data/` 번들이 모두 반영돼 있다. 반면 루트의 `dist_labelimg.zip`에 들어 있는 `labelImg.exe`는 **2026-06-26 구버전 빌드**(zip 파일 자체의 최종 수정 시각은 06-29)로 이후 수정이 반영되어 있지 않다 — 특히 구 exe로 이미지 폴더를 명령줄 인자로 열면 설정 pkl의 `lastOpenDir`(이전 세션 폴더)가 우선되어 `default_save_dir`를 덮어쓰고, 연 폴더의 XML 라벨(박스)이 표시되지 않는 버그가 그대로 재현된다(현재 소스는 명령줄로 넘긴 폴더가 우선하도록 수정됨: `labelImg.py:2455-2482`, 시작 시 호출은 `labelImg.py:1004`). 최신 동작이 필요하면 `dist\labelImg.exe`를 쓰거나 `python labelImg.py`로 소스 실행할 것.
+> ⚠️ 작업 폴더에는 최신 `dist\labelImg.exe`와 구버전이 든 `dist_labelimg.zip`이 있다. `dist\labelImg.exe`는 **2026-07-03에 `pyinstaller labelImg.spec`으로 재빌드**된 최신 빌드로, 같은 날의 소스 수정(`open_dir_dialog` 재작성 등)과 `data/` 번들이 모두 반영돼 있다. 반면 루트의 `dist_labelimg.zip`에 들어 있는 `labelImg.exe`는 **2026-06-26 구버전 빌드**(zip 파일 자체의 최종 수정 시각은 06-29)로 이후 수정이 반영되어 있지 않다 — 특히 구 exe로 이미지 폴더를 명령줄 인자로 열면 설정 pkl의 `lastOpenDir`(이전 세션 폴더)가 우선되어 `default_save_dir`를 덮어쓰고, 연 폴더의 XML 라벨(박스)이 표시되지 않는 버그가 그대로 재현된다(현재 소스는 명령줄로 넘긴 폴더가 우선하도록 수정됨: `labelImg.py:2466-2493`, 시작 시 호출은 `labelImg.py:1005`). 최신 동작이 필요하면 `dist\labelImg.exe`를 쓰거나 `python labelImg.py`로 소스 실행할 것.
 
 ## E. 테스트
 

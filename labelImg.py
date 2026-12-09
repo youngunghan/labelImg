@@ -901,6 +901,7 @@ class MainWindow(QMainWindow, WindowMixin):
         self.draw_squares_option.setChecked(settings.get(SETTING_DRAW_SQUARE, False))
         self.draw_squares_option.triggered.connect(self.toggle_draw_square)
         self.toggle_draw_square()
+        self.canvas.focusLost.connect(self.toggle_draw_square)
 
         # (fork) ML assist. Wiring only: the service runs the model off the UI
         # thread, the controller owns every AI behaviour (actions, threshold,
@@ -1084,6 +1085,12 @@ class MainWindow(QMainWindow, WindowMixin):
         # Open Dir if default file
         if default_filename and os.path.isdir(default_filename):
             self.open_dir_dialog(dir_path=default_filename, silent=True)
+
+    def changeEvent(self, event):
+        # A dialog or another window can receive the Ctrl release.
+        if event.type() == QEvent.ActivationChange and not self.isActiveWindow():
+            self.toggle_draw_square()
+        super().changeEvent(event)
 
     def keyReleaseEvent(self, event):
         if event.key() == Qt.Key_Control:
@@ -1897,11 +1904,15 @@ class MainWindow(QMainWindow, WindowMixin):
                 x_min, y_min, x_max, y_max = LabelFile.convert_points_to_bnd_box(data['points'])
             width, height = x_max - x_min, y_max - y_min
             if width < 1 or height < 1:
+                reason = 'in this format'
+                if self.label_file_format != LabelFileFormat.CREATE_ML and (
+                        width < 1 <= x_max - int(bounds[0]) or height < 1 <= y_max - int(bounds[1])):
+                    reason = 'after this format clamps it at the image edge'
                 self.shapes_to_items[shape].setCheckState(Qt.Checked)
                 self.canvas.select_shape(shape)
                 return self._annotation_save_error(
-                    'Box "%s" at (%g, %g)–(%g, %g) would be smaller than one pixel in this format. '
-                    'Resize it before saving.' % (shape.label, *bounds), autosave)
+                    'Box "%s" at (%g, %g)–(%g, %g) would be smaller than one pixel %s. '
+                    'Resize it before saving.' % (shape.label, *bounds, reason), autosave)
 
         if save_as:
             approval = self._guard_annotation_save(annotation_file_path, autosave, save_as=True)
