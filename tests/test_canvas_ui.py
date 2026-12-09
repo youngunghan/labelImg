@@ -265,6 +265,9 @@ def restore_events_app():
 def test_draw_mode_restore_skips_unavailable_widgets(restore_events_app, tmp_path, monkeypatch, event_type,
                                                      attribute, deleted):
     exceptions = []
+    messages = []
+    monkeypatch.setattr(QMessageBox, 'critical',
+                        lambda *args: messages.append(args) or QMessageBox.Ok)
     monkeypatch.setattr(sys, 'excepthook', lambda _, error, __: exceptions.append(error))
     monkeypatch.setattr(labelImg, 'ColorDialog', QColorDialog)
     window = labelImg.MainWindow(default_prefdef_class_file=str(tmp_path / 'classes.txt'))

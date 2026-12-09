@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
 import argparse
-import codecs
+import errno
 import json
 import math
 import os.path
@@ -42,6 +42,7 @@ from libs.resources import *
 from libs.constants import *
 from libs.utils import *
 from libs.settings import Settings
+from libs.atomic_io import atomic_write_bytes
 from libs.shape import Shape, DEFAULT_LINE_COLOR, DEFAULT_FILL_COLOR
 from libs.stringBundle import StringBundle
 from libs.canvas import Canvas
@@ -534,7 +535,8 @@ class WindowMixin(object):
 class MainWindow(QMainWindow, WindowMixin):
     FIT_WINDOW, FIT_WIDTH, MANUAL_ZOOM = list(range(3))
 
-    def __init__(self, default_filename=None, default_prefdef_class_file=None, default_save_dir=None):
+    def __init__(self, default_filename=None, default_prefdef_class_file=None, default_save_dir=None,
+                 *, class_file_explicit=None):
         super(MainWindow, self).__init__()
         self.setWindowTitle(__appname__)
 
@@ -602,16 +604,13 @@ class MainWindow(QMainWindow, WindowMixin):
         self._beginner = True
         self.screencast = "https://youtu.be/p0nR2YsCY_U"
 
-        # Persistent predefined classes (survives restart; editable via menu).
-        # When frozen (exe), the bundled file lives in a temp dir and is NOT
-        # persistent, so use a writable file next to the executable instead.
+        self._class_file_explicit = (default_prefdef_class_file is not None
+                                     if class_file_explicit is None else class_file_explicit)
+        if default_prefdef_class_file is None:
+            default_prefdef_class_file = bundled_class_file_path()
         self.predefined_classes_file = self.get_persistent_classes_file(default_prefdef_class_file)
         self.load_predefined_classes(self.predefined_classes_file)
-
-        if self.label_hist:
-            self.default_label = self.label_hist[0]
-        else:
-            print("Not find:/data/predefined_classes.txt (optional)")
+        self.default_label = self.label_hist[0] if self.label_hist else None
 
         # Main widgets and related state.
         self.label_dialog = LabelDialog(parent=self, list_item=self.label_hist)
@@ -3438,29 +3437,82 @@ class MainWindow(QMainWindow, WindowMixin):
             self.on_shape_moved(shape, before)
 
     def load_predefined_classes(self, predef_classes_file):
-        if os.path.exists(predef_classes_file) is True:
+        try:
             with open(predef_classes_file, encoding='utf-8-sig') as classes_file:
-                self.label_hist.extend(label for label in map(str.strip, classes_file) if label)
+                classes = [label for label in map(str.strip, classes_file) if label]
+        except FileNotFoundError:
+            if self._class_file_explicit and not getattr(sys, 'frozen', False):
+                self.error_message('Class file missing', escape(os.fspath(predef_classes_file)))
+        except (OSError, UnicodeError) as error:
+            self.error_message('Failed to read classes', escape(str(error)))
+        else:
+            self.label_hist.extend(classes)
+
+    def _profile_classes_file(self):
+        if self.os_name == 'Windows':
+            directory = os.environ.get('APPDATA') or os.path.expanduser('~/AppData/Roaming')
+        else:
+            directory = os.environ.get('XDG_CONFIG_HOME') or os.path.expanduser('~/.config')
+        return os.path.join(directory, __appname__, 'predefined_classes.txt')
 
     def get_persistent_classes_file(self, bundled_default):
-        # Return a writable, persistent predefined_classes.txt path.
-        # Frozen (exe): next to the executable so edits survive restart.
-        if getattr(sys, 'frozen', False):
+        frozen = getattr(sys, 'frozen', False)
+        package_parts = os.path.normcase(os.path.abspath(__file__)).split(os.sep)
+        installed = 'site-packages' in package_parts or 'dist-packages' in package_parts
+        self._edit_classes_in_profile = installed and not frozen and not self._class_file_explicit
+        self._user_classes_file = None
+        if not self._class_file_explicit and (frozen or installed):
+            self._user_classes_file = self._profile_classes_file()
+            if os.path.exists(self._user_classes_file):
+                return self._user_classes_file
+
+        if frozen:
             target = os.path.join(os.path.dirname(sys.executable), 'predefined_classes.txt')
         else:
             target = bundled_default
+            if self._class_file_explicit or installed:
+                return target
+
+        if os.path.exists(target):
+            return target
+
+        data = b'person\n'
         try:
-            if target and not os.path.exists(target):
-                if bundled_default and os.path.exists(bundled_default):
-                    import shutil
-                    shutil.copyfile(bundled_default, target)
-                else:
-                    with codecs.open(target, 'w', 'utf8') as f:
-                        f.write('person\n')
-        except Exception as e:
-            print('predefined classes bootstrap failed:', e)
-            return bundled_default
+            if frozen and os.path.exists(bundled_default):
+                with open(bundled_default, 'rb') as seed:
+                    data = seed.read()
+            atomic_write_bytes(target, data)
+        except OSError as error:
+            if frozen and self._class_file_explicit:
+                print('predefined classes bootstrap failed:', error)
+                return bundled_default
+            if self._user_classes_file is None:
+                self.error_message('Failed to create classes', escape(str(error)))
+                return target
+            try:
+                self._publish_classes(self._user_classes_file, data)
+            except OSError as fallback_error:
+                self.error_message('Failed to create classes',
+                                   escape('%s\n%s' % (error, fallback_error)))
+            else:
+                self.error_message('Using per-user classes',
+                                   escape('Could not create classes next to the executable. '
+                                          'Saved classes to "%s".' % self._user_classes_file))
+                return self._user_classes_file
         return target
+
+    def _publish_classes(self, target, data):
+        try:
+            mode = os.stat(target).st_mode
+        except FileNotFoundError:
+            pass
+        else:
+            write_bits = stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH
+            if not mode & write_bits or not os.access(target, os.W_OK):
+                raise PermissionError('Class file is read-only: "%s"' % target)
+        if target == self._user_classes_file:
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+        atomic_write_bytes(target, data)
 
     def edit_default_classes(self):
         current = "\n".join(self.label_hist)
@@ -3473,19 +3525,31 @@ class MainWindow(QMainWindow, WindowMixin):
         classes = [c.strip() for c in text.splitlines() if c.strip()]
         if not classes:
             return
+        data = ("\n".join(classes) + "\n").encode('utf-8')
+        user_file = self._user_classes_file
+        target = original_target = user_file if self._edit_classes_in_profile else self.predefined_classes_file
         try:
-            with codecs.open(self.predefined_classes_file, 'w', 'utf8') as f:
-                f.write("\n".join(classes) + "\n")
-        except Exception as e:
-            self.error_message('Error', 'Failed to save classes: %s' % e)
+            try:
+                self._publish_classes(target, data)
+            except OSError as error:
+                if (user_file is None or target == user_file
+                        or not (isinstance(error, PermissionError) or error.errno == errno.EROFS)):
+                    raise
+                self._publish_classes(user_file, data)
+                target = user_file
+        except OSError as error:
+            self.error_message('Error', 'Failed to save classes: %s' % escape(str(error)))
             return
+        self.predefined_classes_file = target
         self.reload_predefined_classes(classes)
+        if target != original_target:
+            QMessageBox.warning(self, 'Using per-user classes',
+                                'Could not edit the original file. Saved classes to "%s".' % target)
 
     def reload_predefined_classes(self, classes):
         self.label_hist = list(classes)
         self._new_labels_since_clean.clear()
-        if self.label_hist:
-            self.default_label = self.label_hist[0]
+        self.default_label = self.label_hist[0] if self.label_hist else None
         # refresh the new-box label dialog (W key)
         self.label_dialog = LabelDialog(parent=self, list_item=self.label_hist)
         # refresh the "use default label" combo box
@@ -3851,9 +3915,7 @@ def get_main_app(argv=None):
     # Tzutalin 201705+: Accept extra agruments to change predefined class file
     argparser = argparse.ArgumentParser()
     argparser.add_argument("image_dir", nargs="?")
-    argparser.add_argument("class_file",
-                           default=bundled_class_file_path(),
-                           nargs="?")
+    argparser.add_argument("class_file", nargs="?")
     argparser.add_argument("save_dir", nargs="?")
     args = argparser.parse_args(argv[1:])
 
@@ -3864,7 +3926,8 @@ def get_main_app(argv=None):
     # Usage : labelImg.py image classFile saveDir
     win = MainWindow(args.image_dir,
                      args.class_file,
-                     args.save_dir)
+                     args.save_dir,
+                     class_file_explicit=args.class_file is not None)
     win.show()
     return app, win
 
