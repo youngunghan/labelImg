@@ -537,3 +537,12 @@ def test_ai_yolo_save_preserves_class_id_after_blank_slot(session, tmp_path, nam
     assert [int(row.split()[0]) for row in rows] == [2]
     assert [shape.label for shape in win.canvas.shapes] == [name.decode('utf-8')]
     assert classes.read_bytes() == classes_bytes
+
+
+def test_prediction_status_has_no_skip_suffix_for_non_blank_class(session):
+    _, open_window = session
+    win, requests = open_window()
+    install(win, requests, detection())
+
+    threshold = win.assist._threshold_text()
+    assert win.statusBar().currentMessage() == f'1 suggestion(s) at >={threshold} (1 found)'
