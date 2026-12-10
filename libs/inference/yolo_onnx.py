@@ -637,17 +637,21 @@ def parse_names_metadata(value: str) -> List[str]:
 
 
 def load_classes_txt(path: str) -> List[str]:
-    """Class names from a sibling ``classes.txt`` (one per line, blank lines skipped).
+    """Read positional class names from a sibling YOLO ``classes.txt``.
 
-    Same file format labelImg already uses for its predefined classes, so a user
-    who has a YOLO dataset can point at the file they already have.
+    Ignore a UTF-8 BOM and leading/trailing newlines. Keep interior blank
+    slots and preserve whitespace in each class name. An all-blank file
+    supplies no names.
     """
+    from libs.yolo_io import parse_yolo_classes
+
     try:
-        with open(path, 'r', encoding='utf-8-sig') as handle:
-            return [line.strip() for line in handle if line.strip()]
+        with open(path, 'r', encoding='utf-8-sig', newline=None) as handle:
+            names = parse_yolo_classes(handle.read())
     except OSError as exc:
         logger.info('Could not read class names from %s: %s', path, exc)
         return []
+    return names if any(name.strip() for name in names) else []
 
 
 def generic_class_names(num_classes: int) -> List[str]:

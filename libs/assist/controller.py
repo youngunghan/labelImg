@@ -820,10 +820,19 @@ class AssistController(QObject):
 
         self._forget()
         if detections is not None:
-            self._detections = detections
+            for detection in detections:
+                if detection.label.strip():
+                    self._detections.append(detection)
+                else:
+                    logger.warning('Skipping detection for class ID %s with a blank label',
+                                   detection.class_id)
+            skipped = len(detections) - len(self._detections)
             self._sync_suggestions()
-            self.app.status('%d suggestion(s) at >=%s (%d found)'
-                            % (len(self._shapes), self._threshold_text(), len(detections)))
+            message = ('%d suggestion(s) at >=%s (%d found)'
+                       % (len(self._shapes), self._threshold_text(), len(detections)))
+            if skipped:
+                message += ', %d skipped: blank class name' % skipped
+            self.app.status(message)
         self.refresh_actions()
 
     @pyqtSlot(str, str)

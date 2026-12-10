@@ -12,6 +12,7 @@ from libs.coco_io import COCOWriter
 from libs.constants import (FORMAT_YOLO, SETTING_CONF_THRESHOLD, SETTING_MODEL_BACKEND)
 from libs.inference.stub import StubBackend
 from libs.inference.types import Detection
+from libs.inference.yolo_onnx import LAYOUT_V5, load_classes_txt, postprocess
 from libs.labelDialog import LabelDialog
 from libs.pascal_voc_io import PascalVocWriter
 from libs.settings import Settings
@@ -491,3 +492,48 @@ def test_state_reach_only_promoted_boxes_persist(session, tmp_path, existing):
     assert saved.load()
     assert saved.get(SETTING_CONF_THRESHOLD) == (0.63 if existing else 0.5)
     assert SETTING_MODEL_BACKEND not in saved.data
+
+
+@pytest.mark.parametrize('label', ['', ' \t'], ids=['empty', 'whitespace'])
+def test_blank_class_slot_never_becomes_an_ai_suggestion(session, caplog, label):
+    _, open_window = session
+    win, requests = open_window()
+    install(win, requests, Detection(label=label, score=0.9, box=(8, 8, 16, 16), class_id=1))
+    run_status = win.statusBar().currentMessage()
+
+    assert not win.assist.provisional_shapes()
+    assert not win.assist.action_accept.isEnabled()
+    assert win.assist.accept_all() == 0
+    assert not win.dirty
+    assert 'Skipping detection for class ID 1 with a blank label' in caplog.messages
+    assert run_status == '0 suggestion(s) at >=50% (1 found), 1 skipped: blank class name'
+
+
+@pytest.mark.parametrize('name', [b'bus', b'  bus  '], ids=['bus', 'surrounding-spaces'])
+def test_ai_yolo_save_preserves_class_id_after_blank_slot(session, tmp_path, name):
+    images, open_window = session
+    (tmp_path / 'predefined_classes.txt').write_bytes(b'car\n')
+    classes = images / 'classes.txt'
+    classes_bytes = b'car\n\n' + name + b'\n'
+    classes.write_bytes(classes_bytes)
+    win, requests = open_window()
+    win.set_format(FORMAT_YOLO)
+
+    # YOLOv5 rows contain center, dimensions, objectness, then class scores.
+    raw = [[[16, 16, 8, 8, 1, 0.1, 0.9, 0.1],
+            [40, 40, 8, 8, 1, 0.1, 0.1, 0.8]]]
+    detections = postprocess(raw, 64, 64, 64, 64, layout=LAYOUT_V5,
+                             class_names=load_classes_txt(classes))
+    assert [d.class_id for d in detections] == [1, 2]
+    install(win, requests, *detections)
+    assert win.statusBar().currentMessage() == (
+        '1 suggestion(s) at >=50% (2 found), 1 skipped: blank class name')
+    win.assist.action_accept.trigger()
+
+    annotation = images / 'a.txt'
+    assert not annotation.exists()
+    assert win.save_file()
+    rows = annotation.read_text(encoding='utf-8').splitlines()
+    assert [int(row.split()[0]) for row in rows] == [2]
+    assert [shape.label for shape in win.canvas.shapes] == [name.decode('utf-8')]
+    assert classes.read_bytes() == classes_bytes

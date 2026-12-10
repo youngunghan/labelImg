@@ -37,6 +37,7 @@ from libs.inference.yolo_onnx import (DEFAULT_IOU_THRESHOLD, LAYOUT_V5,
                                       generic_class_names, inverse_letterbox,
                                       letterbox_params, load_classes_txt, nms,
                                       parse_names_metadata, postprocess)
+from libs.yolo_io import parse_yolo_classes
 
 
 def _importable(module_name):
@@ -587,7 +588,7 @@ class TestClassNames(unittest.TestCase):
             path = os.path.join(tmp, 'classes.txt')
             with open(path, 'w', encoding='utf-8') as handle:
                 handle.write('cat\ndog\n\n  bird  \n')
-            self.assertEqual(['cat', 'dog', 'bird'], load_classes_txt(path))
+            self.assertEqual(['cat', 'dog', '', '  bird  '], load_classes_txt(path))
 
     def test_missing_classes_txt_is_empty_not_fatal(self):
         self.assertEqual([], load_classes_txt('/no/such/classes.txt'))
@@ -1231,6 +1232,65 @@ class TestRealOnnxModel(unittest.TestCase):
             self.assertEqual(1, len(backend.predict(
                 __import__('numpy').zeros((64, 64, 3), dtype=__import__('numpy').uint8))))
             backend.close()
+
+
+class TestPositionalClassNames(unittest.TestCase):
+
+    def test_classes_txt_matches_the_yolo_parser(self):
+        cases = (
+            (b'car\n\nbus\n', ['car', '', 'bus']),
+            (b'\n\ncar\n\nbus\n\n', ['car', '', 'bus']),
+            (b'car\r\n\r\nbus\r\n', ['car', '', 'bus']),
+            (b'\xef\xbb\xbfcar\n\nbus\n', ['car', '', 'bus']),
+            (b'car\n \t\nbus\n', ['car', ' \t', 'bus']),
+            (b'car\n  bus  \n', ['car', '  bus  ']),
+            (b'car\n\nbus', ['car', '', 'bus']),
+            (b'', []),
+            (b'\xef\xbb\xbf', []),
+            (b'\n \t\r\n\n', []),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, 'classes.txt')
+            for data, expected in cases:
+                with self.subTest(data=data):
+                    with open(path, 'wb') as handle:
+                        handle.write(data)
+                    names = load_classes_txt(path)
+                    self.assertEqual(expected, names)
+                    if expected:
+                        with open(path, encoding='utf-8-sig', newline=None) as handle:
+                            self.assertEqual(parse_yolo_classes(handle.read()), names)
+
+    def test_sibling_class_lookup_keeps_id_after_blank_slot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, 'classes.txt'), 'wb') as handle:
+                handle.write(b'car\n\nbus\n')
+
+            backend = YoloOnnxBackend.__new__(YoloOnnxBackend)
+            backend.model_path = os.path.join(tmp, 'model.onnx')
+            backend.layout = None
+            backend._session = mock.Mock()
+            backend._session.get_modelmeta.return_value.custom_metadata_map = {}
+
+            names = backend._resolve_class_names()
+
+            self.assertEqual('bus', class_name(names, 2))
+
+    def test_all_blank_sibling_class_names_fall_back_to_generic_names(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            backend = YoloOnnxBackend.__new__(YoloOnnxBackend)
+            backend.model_path = os.path.join(tmp, 'model.onnx')
+            backend.layout = None
+            backend._session = mock.Mock()
+            backend._session.get_modelmeta.return_value.custom_metadata_map = {}
+            backend._session.get_outputs.return_value = [mock.Mock(shape=(1, 6, 20))]
+
+            path = os.path.join(tmp, 'classes.txt')
+            for data in (b'', b'\xef\xbb\xbf', b'\n \t\r\n\n'):
+                with self.subTest(data=data):
+                    with open(path, 'wb') as handle:
+                        handle.write(data)
+                    self.assertEqual(['class_0', 'class_1'], backend._resolve_class_names())
 
 
 class TestBomClassNames(unittest.TestCase):
