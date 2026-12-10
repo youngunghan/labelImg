@@ -173,3 +173,29 @@ def test_labelimg_preloads_runtime_before_first_pyqt_import():
 
     assert first_pyqt_import is not None
     assert preload < first_pyqt_import.start()
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='_file_version reads the Windows VERSIONINFO API')
+def test_file_version_reads_file_version_ms_and_ls_words(monkeypatch):
+    import ctypes
+    from types import SimpleNamespace
+
+    class VersionApi:
+        def GetFileVersionInfoSizeW(self, _path, _handle):
+            return 1
+
+        def GetFileVersionInfoW(self, _path, _handle, _size, _buffer):
+            return 1
+
+        def VerQueryValueW(self, _buffer, _sub_block, _info, _length):
+            return 1
+
+    monkeypatch.setattr(ctypes, 'WinDLL', lambda _name: VersionApi(), raising=False)
+    monkeypatch.setattr(ctypes, 'create_string_buffer', lambda _size: object())
+    monkeypatch.setattr(ctypes, 'c_void_p', lambda: object())
+    monkeypatch.setattr(ctypes, 'c_uint', lambda: object())
+    monkeypatch.setattr(ctypes, 'byref', lambda value: value)
+    monkeypatch.setattr(ctypes, 'cast', lambda *_args: SimpleNamespace(
+        contents=(0, 0, (14 << 16) | 40, (22 << 16) | 7)))
+
+    assert msvc_runtime._file_version('runtime.dll') == (14, 40)

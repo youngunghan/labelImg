@@ -377,6 +377,20 @@ def test_delete_box_clears_selection_and_disables_shape_actions(folder, record_f
     assert not dialogs
 
 
+def test_deleting_a_saved_box_marks_the_document_dirty(folder, record_file_op_dialogs):
+    session, _, _, _ = folder
+    window = session.window
+    _edit(session, [], 'saved box')
+    window.set_clean()
+    [shape] = window.canvas.shapes
+    window.label_list.setCurrentRow(0)
+
+    window.actions.delete.trigger()
+
+    assert shape not in window.canvas.shapes
+    assert window.dirty and window.actions.save.isEnabled()
+
+
 @pytest.mark.parametrize('action_name', ['shapeLineColor', 'shapeFillColor'])
 @pytest.mark.parametrize('selection', ['absent', 'deleted-in-dialog'])
 def test_shape_color_action_guards_missing_selection(folder, monkeypatch, record_file_op_dialogs,

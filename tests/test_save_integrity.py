@@ -78,6 +78,31 @@ def _edit(session, history, *labels):
     window.set_dirty()
 
 
+def test_non_square_gui_voc_save_writes_dimensions_and_stable_bytes(open_session, tmp_path):
+    image_path = tmp_path / 'photos' / 'wide.png'
+    image_path.parent.mkdir()
+    image = QImage(200, 100, QImage.Format_RGB32)
+    image.fill(0xffffffff)
+    assert image.save(str(image_path))
+    output = tmp_path / 'labels'
+    output.mkdir()
+    session = open_session()
+    window = session.window
+    window.default_save_dir = str(output)
+    assert window.load_file(str(image_path))
+    _edit(session, [], 'box')
+
+    assert window.save_file()
+
+    target = output / 'wide.xml'
+    first_save = target.read_bytes()
+    assert b'<width>200</width>' in first_save
+    assert b'<height>100</height>' in first_save
+    window.set_dirty()
+    assert window.save_file()
+    assert target.read_bytes() == first_save
+
+
 def _read_labels(session, path):
     return [shape[0] for shape in YoloReader(str(path), session.window.image).get_shapes()]
 

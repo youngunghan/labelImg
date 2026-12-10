@@ -9,11 +9,14 @@ import pytest
 from PyQt5.QtCore import QProcess
 from PyQt5.QtGui import QImage
 from PyQt5.QtWidgets import QInputDialog, QMessageBox
+from PyQt5.QtWidgets import QApplication
 
 from labelImg import get_main_app
 from libs import atomic_io
-from libs.constants import SETTING_CLASSIFY_TARGETS
+from libs.constants import SETTING_CLASSIFY_TARGETS, SETTING_MODEL_PATH, SETTING_SAVE_DIR
 from libs.settings import Settings
+
+APP = QApplication.instance() or QApplication([])
 
 
 def fail_replace(monkeypatch, target, *, failures=None, error=OSError):
@@ -77,6 +80,30 @@ def test_settings_save_after_reset_is_silent_noop(tmp_path, capsys):
     assert settings.path is None and settings.save() is False
     assert capsys.readouterr() == ('', '')
     assert list(tmp_path.iterdir()) == []
+
+
+def test_close_does_not_persist_a_missing_save_directory(window_case, tmp_path):
+    window, _image, _messages = window_case
+    missing = tmp_path / 'removed-label-directory'
+    window.default_save_dir = str(missing)
+    assert not missing.exists()
+    settings_path = Path(window.settings.path)
+
+    assert window.close()
+
+    persisted = pickle.loads(settings_path.read_bytes())
+    assert persisted[SETTING_SAVE_DIR] == ''
+
+
+def test_close_persists_assist_model_path(window_case):
+    window, _image, _messages = window_case
+    window.assist.model_path = 'models/custom.onnx'
+    settings_path = Path(window.settings.path)
+
+    assert window.close()
+
+    persisted = pickle.loads(settings_path.read_bytes())
+    assert persisted[SETTING_MODEL_PATH] == 'models/custom.onnx'
 
 
 @pytest.fixture

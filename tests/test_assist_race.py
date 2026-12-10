@@ -546,3 +546,35 @@ def test_prediction_status_has_no_skip_suffix_for_non_blank_class(session):
 
     threshold = win.assist._threshold_text()
     assert win.statusBar().currentMessage() == f'1 suggestion(s) at >={threshold} (1 found)'
+
+
+def test_below_threshold_non_blank_detection_is_not_reported_as_blank_skipped(session):
+    _, open_window = session
+    win, requests = open_window()
+    detection_below_threshold = detection(score=0.1)
+    install(win, requests, detection_below_threshold)
+
+    assert win.statusBar().currentMessage().endswith('(1 found)')
+    assert 'skipped' not in win.statusBar().currentMessage()
+
+
+def test_detection_equal_to_threshold_remains_visible(session):
+    _, open_window = session
+    win, requests = open_window()
+    win.assist.set_threshold(0.8)
+    install(win, requests, detection(score=0.8))
+
+    assert len(win.canvas.shapes) == 1
+    assert win.statusBar().currentMessage().startswith('1 suggestion(s)')
+
+
+def test_threshold_refilter_does_not_clear_an_existing_document_edit(session):
+    _, open_window = session
+    win, requests = open_window()
+    install(win, requests, detection(score=0.8))
+    win.set_dirty()
+
+    win.assist.set_threshold(0.9)
+
+    assert win.dirty
+    assert win.canvas.shapes == []

@@ -336,6 +336,20 @@ class TestClassifyWorkflow(unittest.TestCase):
         self.assertTrue(os.path.isfile(self.path(self.dir + '_review', 'a.xml')))
         self.assertEqual([], self.errors)
 
+    def test_non_ascii_and_percent_category_name_is_used_literally(self):
+        category = '검수 % 완료'
+        self.launch(classify_targets=[('p', category)])
+        [action] = self.win.classify_actions
+        self.assertIn(category, action.text())
+        self.assertIn('p', action.shortcut().toString().lower())
+
+        self.win.classify_current_image(category)
+
+        destination = self.dir + '_' + category
+        self.assertTrue(os.path.isfile(self.path(destination, 'a.png')))
+        self.assertTrue(os.path.isfile(self.path(destination, 'a.xml')))
+        self.assertEqual([], self.errors)
+
     def test_edit_categories_rebuilds_actions_live(self):
         with mock.patch('labelImg.QInputDialog.getMultiLineText',
                         return_value=('k keep\nx trash', True)):

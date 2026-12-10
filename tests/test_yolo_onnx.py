@@ -590,6 +590,13 @@ class TestClassNames(unittest.TestCase):
                 handle.write('cat\ndog\n\n  bird  \n')
             self.assertEqual(['cat', 'dog', '', '  bird  '], load_classes_txt(path))
 
+    def test_leading_whitespace_only_class_slot_is_preserved(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, 'classes.txt')
+            with open(path, 'wb') as handle:
+                handle.write(b' \ncar\n')
+            self.assertEqual([' ', 'car'], load_classes_txt(path))
+
     def test_missing_classes_txt_is_empty_not_fatal(self):
         self.assertEqual([], load_classes_txt('/no/such/classes.txt'))
 

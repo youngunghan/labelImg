@@ -8,7 +8,7 @@ sys.path.insert(0, os.path.join(dir_name, '..'))
 
 from PyQt5.QtGui import QImage
 
-from libs.yolo_io import YoloParseError, YoloReader
+from libs.yolo_io import YoloParseError, YoloReader, parse_yolo_classes
 
 
 class TestYoloReader(unittest.TestCase):
@@ -61,6 +61,7 @@ class TestYoloReader(unittest.TestCase):
             'x 0.5 0.5 0.5 0.5',         # non-numeric class index
             '0 a 0.5 0.5 0.5',           # non-numeric coordinate
             '5 0.5 0.5 0.5 0.5',         # class index out of range
+            '1 0.5 0.5 0.5 0.5',         # index equal to class_count is out of range
             '-1 0.5 0.5 0.5 0.5',        # negative class index
             '0 0.2 0.2 0.1 0.1 extra',   # too many fields
             '0 nan 0.5 0.1 0.1',         # NaN coordinate (round() ValueError)
@@ -69,7 +70,7 @@ class TestYoloReader(unittest.TestCase):
         reader = YoloReader(txt, self.image)
         self.assertEqual(1, len(reader.get_shapes()))
         self.assertEqual('person', reader.get_shapes()[0][0])
-        self.assertEqual(8, reader.skipped_lines)
+        self.assertEqual(9, reader.skipped_lines)
 
     def test_bom_in_classes_txt_is_stripped(self):
         # Windows Notepad writes a BOM; it must not leak into the first name.
@@ -89,6 +90,9 @@ class TestYoloReader(unittest.TestCase):
         reader = YoloReader(txt, self.image)
         self.assertEqual('자동차', reader.get_shapes()[0][0])
         self.assertEqual(0, reader.skipped_lines)
+
+    def test_class_parser_preserves_leading_blank_entry(self):
+        self.assertEqual([' ', 'car'], parse_yolo_classes(' \ncar\n'))
 
 
 if __name__ == '__main__':

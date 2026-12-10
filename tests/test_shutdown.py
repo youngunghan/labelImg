@@ -19,6 +19,8 @@ from labelImg import get_main_app
 from libs.inference.service import InferenceService
 from libs.inference.types import Detection
 
+APP = QApplication.instance() or QApplication([])
+
 
 class BlockedBackend:
     def __init__(self, late_failure):

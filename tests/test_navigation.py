@@ -88,6 +88,31 @@ def test_previous_from_second_image_reaches_first(navigation, tmp_path):
     assert not dialogs and not exceptions
 
 
+def test_previous_at_first_image_stays_at_first(navigation, tmp_path):
+    launch, dialogs, exceptions = navigation
+    root = tmp_path / 'photos'
+    first, _second = _make_images(root, 'a.png', 'b.png')
+    window = launch(root)
+
+    _step(window, 'prev')
+
+    _assert_folder_position(window, first, 0, 2)
+    assert not dialogs and not exceptions
+
+
+def test_next_at_last_image_stays_at_last(navigation, tmp_path):
+    launch, dialogs, exceptions = navigation
+    root = tmp_path / 'photos'
+    _first, last = _make_images(root, 'a.png', 'b.png')
+    window = launch(root)
+    _step(window, 'next')
+
+    _step(window, 'next')
+
+    _assert_folder_position(window, last, 1, 2)
+    assert not dialogs and not exceptions
+
+
 @pytest.mark.parametrize('direction', ['prev', 'next'])
 def test_navigation_without_folder_does_not_open_autosave_picker(navigation, tmp_path, direction):
     launch, dialogs, exceptions = navigation
