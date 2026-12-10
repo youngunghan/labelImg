@@ -15,6 +15,7 @@ from PyQt5.QtCore import Qt
 from PyQt5.QtGui import QImage
 from PyQt5.QtWidgets import QApplication, QMessageBox
 
+import labelImg
 from labelImg import get_main_app
 from libs.inference.service import InferenceService
 from libs.inference.types import Detection
@@ -80,6 +81,7 @@ def test_destroy_window_with_a_real_inflight_job(tmp_path, monkeypatch, late_fai
         assert service.parent() is window and controller._batch_active and not clears
         assert window.close() is True
         assert len(prompts) == 2
+        assert controller._held_result is None and controller._held_sync is None
         assert clears == [True]
         assert not backend.finished.is_set()
         assert not controller._batch_active and controller._pending_requests == []
@@ -136,6 +138,84 @@ def test_service_stops_and_ignores_deferred_failure_timer():
     service._deliver_deferred_failure()
     app.processEvents()
     assert failures == []
+
+
+def test_failure_delivery_is_deferred_and_restarts_for_each_queued_failure():
+    app = QApplication.instance() or QApplication([])
+    service = InferenceService()
+    failures = []
+    service.predictionFailed.connect(lambda *args: failures.append(args))
+
+    service._emit_failed_deferred('first', 'one')
+    service._emit_failed_deferred('second', 'two')
+
+    assert failures == []
+    app.processEvents()
+    app.processEvents()
+    assert failures == [('first', 'one'), ('second', 'two')]
+
+
+def test_close_event_accepts_when_assist_is_already_shutting_down(
+        tmp_path, monkeypatch):
+    prompts = []
+    monkeypatch.setattr(QMessageBox, 'warning', lambda *args: prompts.append(args) or QMessageBox.Cancel)
+    image = QImage(8, 8, QImage.Format_RGB32)
+    image.fill(0xffffffff)
+    assert image.save(str(tmp_path / 'a.png'))
+    _, window = get_main_app(['labelImg', str(tmp_path)])
+    window.assist._shutting_down = True
+    window.set_dirty()
+
+    assert window.close() is True
+    assert prompts == []
+
+
+def test_controller_shutdown_resets_document_tracking(tmp_path):
+    image = QImage(8, 8, QImage.Format_RGB32)
+    image.fill(0xffffffff)
+    assert image.save(str(tmp_path / 'a.png'))
+    _, window = get_main_app(['labelImg', str(tmp_path)])
+    controller = window.assist
+    controller._held_result = (1, 2, [])
+    controller._held_sync = (1, 2)
+    controller._detections = [object()]
+    controller._shapes = {0: object()}
+    controller._dismissed = {0}
+
+    controller.shutdown()
+
+    assert controller._held_result is None and controller._held_sync is None
+    assert controller._detections == [] and controller._shapes == {}
+    assert controller._dismissed == set()
+
+
+def test_main_shuts_down_service_after_event_loop(monkeypatch):
+    events = []
+
+    class Service:
+        def shutdown(self):
+            events.append('shutdown')
+
+        def wait_for_done(self, msecs):
+            events.append(('wait', msecs))
+            return True
+
+    service = Service()
+
+    class Window:
+        inference_service = service
+
+    class App:
+        def exec_(self):
+            events.append('exec')
+            return 7
+
+    monkeypatch.delenv('LABELIMG_SELF_TEST', raising=False)
+    monkeypatch.setattr(labelImg, 'get_main_app', lambda _argv: (App(), Window()))
+    monkeypatch.setattr(sys, 'argv', ['labelImg'])
+
+    assert labelImg.main() == 7
+    assert events == ['exec', 'shutdown', ('wait', 5000)]
 
 
 def test_shutdown_retains_emitter_and_ignores_a_runnable_waiting_to_start():

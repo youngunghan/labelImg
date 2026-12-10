@@ -22,7 +22,8 @@ from PyQt5.QtGui import QImage
 
 from labelImg import get_main_app
 from test_file_ops import _record_image_loads, record_file_op_dialogs
-from test_save_integrity import _canvas_labels, _edit, _make_images, _select, _voc_file, open_session, qt_app
+from test_save_integrity import (_answer_prompt, _canvas_labels, _edit, _make_images,
+                                _select, _voc_file, open_session, qt_app)
 
 
 def test_classify_loads_only_the_successor_in_sorted_order(
@@ -145,6 +146,11 @@ def test_classify_refuses_destination_inside_open_tree(
         proposed = str(sibling)
     else:
         sibling.mkdir()
+        if destination == 'case-variant':
+            probe = tmp_path / 'caseProbe'
+            probe.write_text('probe', encoding='utf-8')
+            if not (tmp_path / 'CASEPROBE').exists():
+                pytest.skip('Case-variant paths are distinct on this filesystem')
         spelling = 'PHOTOS' if destination == 'case-variant' else 'photos'
         target = os.path.join('good', '..', spelling, 'review')
         proposed = os.path.join(str(tmp_path), 'photos_' + target)
@@ -152,24 +158,86 @@ def test_classify_refuses_destination_inside_open_tree(
     dialogs = record_file_op_dialogs()
     before = {path: path.read_bytes() for path in root.rglob('*') if path.is_file()}
 
-    with monkeypatch.context() as patch:
-        if destination == 'case-variant' and os.name != 'nt':
-            # Exercise Windows-style path keys on case-sensitive test hosts.
-            real_normcase = os.path.normcase
-            prefix = str(tmp_path) + os.sep
-
-            def normcase(path):
-                key = real_normcase(path)
-                return key.lower() if isinstance(key, str) and key.startswith(prefix) else key
-
-            patch.setattr(os.path, 'normcase', normcase)
-        session.window.classify_current_image(target)
+    session.window.classify_current_image(target)
 
     assert {path: path.read_bytes() for path in root.rglob('*') if path.is_file()} == before
     assert list(sibling.iterdir()) == [] and not session.window.classify_history
     assert session.window.file_path == str(image) and not dialogs
     [(title, message)] = session.errors
     assert title == 'Classify failed' and proposed in unescape(message) and 'inside' in message
+
+
+def test_classify_discards_dirty_edits_without_writing_and_leaves_successor_clean(
+        tmp_path, open_session, monkeypatch):
+    root = tmp_path / 'photos'
+    first, second = _make_images(root, 'a.png', 'b.png')
+    first_label = first.with_suffix('.xml')
+    _voc_file(first_label, first, 'original')
+    original = first_label.read_bytes()
+    session = open_session(root, root)
+    window = session.window
+    _edit(session, ['original'], 'pending')
+    prompts = []
+    _answer_prompt(monkeypatch, prompts, QMessageBox.No)
+
+    window.classify_current_image('good')
+
+    moved_image = root.with_name(root.name + '_good') / first.name
+    moved_label = moved_image.with_suffix('.xml')
+    assert moved_image.is_file() and moved_label.read_bytes() == original
+    assert not first.exists() and not first_label.exists()
+    assert window.file_path == str(second) and not window.dirty
+    assert prompts == ['prompt']
+    assert window.classify_history
+    assert not session.errors
+
+
+def test_directory_rescan_uses_clamped_index_when_preferred_path_is_absent(
+        tmp_path, open_session):
+    root = tmp_path / 'photos'
+    first, second = _make_images(root, 'a.png', 'b.png')
+    window = open_session(root, root).window
+
+    window.import_dir_images(str(root), already_confirmed=True, index=1,
+                              preferred_path=str(root / 'gone.png'))
+
+    assert window.m_img_list == [str(first), str(second)]
+    assert window.cur_img_idx == 1 and window.file_path == str(second)
+
+
+def test_empty_directory_rescan_clamps_index_to_zero(tmp_path, open_session):
+    root = tmp_path / 'photos'
+    root.mkdir()
+    window = open_session(root, root).window
+
+    window.import_dir_images(str(root), already_confirmed=True, index=7)
+
+    assert window.m_img_list == [] and window.cur_img_idx == 0
+
+
+def test_classify_resolves_open_root_alias_before_inside_tree_check(tmp_path, open_session):
+    real_root = tmp_path / 'photos-real'
+    image, _ = _make_images(real_root, 'a.png', 'b.png')
+    (real_root / 'review').mkdir()
+    root_alias = tmp_path / 'photos'
+    try:
+        root_alias.symlink_to(real_root, target_is_directory=True)
+    except (NotImplementedError, OSError) as error:
+        pytest.skip('Directory symlink unavailable: %s' % error)
+    destination_alias = tmp_path / 'photos_good'
+    try:
+        destination_alias.symlink_to(real_root / 'review', target_is_directory=True)
+    except (NotImplementedError, OSError) as error:
+        pytest.skip('Directory symlink unavailable: %s' % error)
+    session = open_session(root_alias, root_alias)
+    before = {path: path.read_bytes() for path in real_root.rglob('*') if path.is_file()}
+
+    session.window.classify_current_image('good')
+
+    assert {path: path.read_bytes() for path in real_root.rglob('*') if path.is_file()} == before
+    assert session.window.file_path == str(root_alias / image.name)
+    assert not session.window.classify_history
+    assert session.errors and 'inside' in session.errors[0][1]
 
 
 class TestClassifyWorkflow(unittest.TestCase):

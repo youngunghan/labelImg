@@ -2,7 +2,7 @@ import sys
 from types import SimpleNamespace
 
 import pytest
-from PyQt5.QtGui import QImageReader, QKeySequence
+from PyQt5.QtGui import QImage, QImageReader, QKeySequence
 from PyQt5.QtWidgets import QFileDialog, QMessageBox, QToolButton
 
 from labelImg import get_main_app
@@ -137,6 +137,24 @@ def test_open_file_picker_lists_only_qt_image_formats(navigation):
     patterns = {'*.' + fmt.data().decode('ascii').lower() for fmt in QImageReader.supportedImageFormats()}
     assert set(filters.partition('(')[2].partition(')')[0].split()) == patterns
     assert window.file_path is None and not exceptions
+
+
+def test_load_file_absolutizes_relative_path_and_escapes_error_message(navigation, tmp_path, monkeypatch):
+    launch, dialogs, exceptions = navigation
+    monkeypatch.chdir(tmp_path)
+    window = launch()
+    image = QImage(8, 8, QImage.Format_RGB32)
+    image.fill(0xffffffff)
+    assert image.save('relative.png')
+
+    assert window.load_file('relative.png')
+    assert window.file_path == str(tmp_path / 'relative.png')
+    bad = '<missing&image>.png'
+    assert not window.load_file(bad)
+    [(kind, args)] = dialogs
+    assert kind == 'critical'
+    assert '&lt;missing&amp;image&gt;.png' in args[-1]
+    assert exceptions == []
 
 
 @pytest.mark.parametrize('entry', ['open', 'recent'])

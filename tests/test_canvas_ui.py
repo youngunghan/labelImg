@@ -6,7 +6,7 @@ from xml.etree import ElementTree
 import pytest
 from PyQt5 import sip
 from PyQt5.QtCore import QEvent, QPoint, QPointF, Qt
-from PyQt5.QtGui import QFocusEvent, QImage, QKeySequence, QMouseEvent, QWheelEvent
+from PyQt5.QtGui import QFocusEvent, QImage, QKeyEvent, QKeySequence, QMouseEvent, QWheelEvent
 from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QApplication, QColorDialog, QDialog, QFileDialog, QInputDialog, QMessageBox, QToolButton
 
@@ -335,6 +335,118 @@ def test_box_creation_rejects_dimensions_under_one_image_pixel(ui):
     window.actions.save.trigger()
     assert len(ElementTree.parse(images / 'a.xml').findall('object')) == 1
     assert dialogs == []
+
+
+def test_canvas_rejected_polygon_clears_hiding_and_cancel_signal(ui):
+    open_window, _, _, _ = ui
+    window = open_window()
+    canvas = window.canvas
+    emitted = []
+    canvas.drawingPolygon.connect(emitted.append)
+    canvas.hide_background = True
+    _draw_box(window, QPoint(0, 40))
+    assert canvas._hide_background is False
+    assert emitted == [True, False]
+
+    _draw_box(window)
+    shape, = canvas.shapes
+    emitted.clear()
+    canvas.cancel_new_shape(shape)
+    assert shape not in canvas.shapes
+    assert emitted == [False]
+
+
+def test_wheel_remainder_resets_when_scroll_direction_changes(ui):
+    open_window, _, _, _ = ui
+    canvas = open_window().canvas
+    assert canvas._wheel_step(Qt.Vertical, 70) == 0
+    assert canvas._wheel_step(Qt.Vertical, -70) == 0
+    assert canvas._wheel_remainders[Qt.Vertical] == -70
+    assert canvas._wheel_step(Qt.Vertical, -60) == -120
+    assert canvas._wheel_remainders[Qt.Vertical] == -10
+
+
+def test_canvas_ignores_unhandled_key_press(ui):
+    open_window, _, _, _ = ui
+    event = QKeyEvent(QEvent.KeyPress, Qt.Key_F2, Qt.NoModifier)
+
+    open_window().canvas.keyPressEvent(event)
+
+    assert not event.isAccepted()
+
+
+def test_deactivation_restores_square_mode_when_canvas_is_not_focused(ui, monkeypatch):
+    open_window, _, _, _ = ui
+    window = open_window(saved_square=True)
+    other = window.label_list
+    other.setFocus()
+    QApplication.processEvents()
+    assert not window.canvas.hasFocus()
+    window.canvas.set_drawing_shape_to_square(False)
+    monkeypatch.setattr(window, 'isActiveWindow', lambda: False)
+    QApplication.sendEvent(window, QEvent(QEvent.ActivationChange))
+    assert window.canvas.draw_square
+    assert window.draw_squares_option.isChecked()
+
+
+def test_edit_label_abandons_replaced_item_after_dialog(ui, monkeypatch):
+    open_window, _, _, _ = ui
+    window = open_window()
+    _draw_box(window)
+    shape, = window.canvas.shapes
+    old_item = window.shapes_to_items[shape]
+    window.label_list.setCurrentItem(old_item)
+    old_image = window.file_path
+    window.canvas.set_editing(True)
+
+    def replace_document(_original):
+        assert window.load_file(str(window.m_img_list[1]))
+        return 'renamed'
+
+    monkeypatch.setattr(window.label_dialog, 'pop_up', replace_document)
+    window.edit_label()
+    assert window.file_path != old_image
+    assert old_item not in window.items_to_shapes
+    assert not window.dirty
+
+
+def test_new_shape_abandons_canvas_shape_removed_during_label_dialog(ui, monkeypatch):
+    open_window, _, labels, _ = ui
+    window = open_window()
+    window.use_default_label_checkbox.setChecked(False)
+    canvas = window.canvas
+    from libs.shape import Shape
+    shape = Shape()
+    shape.add_point(QPointF(10, 10))
+    shape.add_point(QPointF(30, 10))
+    shape.add_point(QPointF(30, 30))
+    shape.add_point(QPointF(10, 30))
+    shape.close()
+    canvas.shapes.append(shape)
+
+    def replace_document(**_kwargs):
+        assert window.load_file(str(window.m_img_list[1]))
+        return 'stale label'
+
+    monkeypatch.setattr(LabelDialog, 'pop_up', lambda self, **kwargs: replace_document(**kwargs))
+    window.new_shape(shape)
+    assert window.canvas.shapes == []
+    assert window.label_list.count() == 0
+    assert labels == []
+
+
+def test_promote_shape_does_not_restyle_or_register_committed_box(ui):
+    open_window, _, _, _ = ui
+    window = open_window()
+    _draw_box(window)
+    shape, = window.canvas.shapes
+    before = shape.label, shape.line_color, shape.fill_color, list(window.label_hist)
+    window.set_clean()
+
+    assert window.assist.promote_shape(shape) is False
+
+    assert (shape.label, shape.line_color, shape.fill_color, list(window.label_hist)) == before
+    assert not window.dirty
 
 
 def test_rejected_draw_shows_background_shapes(ui):

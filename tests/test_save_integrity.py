@@ -953,9 +953,11 @@ def test_close_no_persists_settings_without_saving_labels(close_case, monkeypatc
 
 
 @pytest.mark.parametrize('decision', ['discard', 'cancel', 'save-fails', 'close-veto'])
-def test_reset_all_waits_for_accepted_close(close_case, monkeypatch, decision):
+@pytest.mark.parametrize('frozen', [False, True], ids=['source', 'frozen'])
+def test_reset_all_waits_for_accepted_close(close_case, monkeypatch, decision, frozen):
     session, target, settings_calls = close_case
     window = session.window
+    monkeypatch.setattr(sys, 'frozen', frozen, raising=False)
     settings_path = Path(window.settings.path)
     window.settings['reset-test'] = 'persisted value'
     assert window.settings.save()
@@ -1007,7 +1009,8 @@ def test_reset_all_waits_for_accepted_close(close_case, monkeypatch, decision):
     assert target.read_bytes() == original_annotation
     if decision == 'discard':
         assert events[2:] == [('reset', False, True),
-                              ('restart', (sys.executable, [os.path.abspath(labelimg.__file__)]), False)]
+                              ('restart', (sys.executable,
+                                           [] if frozen else [os.path.abspath(labelimg.__file__)]), False)]
         assert not window.isVisible() and not settings_path.exists() and window.settings.data == {}
     else:
         assert events[2:] == [] and window.isVisible() and settings_path.read_bytes() == original_settings

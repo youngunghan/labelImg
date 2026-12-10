@@ -511,6 +511,28 @@ def test_undo_removes_only_incomplete_restore_and_allows_retry(folder, monkeypat
     assert loads == [str(image)] and not dialogs
 
 
+def test_undo_failure_keeps_current_successor_when_image_restore_fails(folder, monkeypatch):
+    session, root, _, (_, image, successor) = folder
+    window = session.window
+    window.classify_current_image('good')
+    assert window.file_path == str(successor)
+    moved = root.with_name('photos_good') / image.name
+    real_move = shutil.move
+
+    def fail_image_restore(src, dst):
+        if Path(src) == moved and Path(dst) == image:
+            raise OSError('injected image restore failure')
+        return real_move(src, dst)
+
+    monkeypatch.setattr(shutil, 'move', fail_image_restore)
+    window.undo_classify()
+
+    assert window.file_path == str(successor)
+    assert window.m_img_list[window.cur_img_idx] == str(successor)
+    assert window.classify_history
+    assert session.errors and session.errors[0][0] == 'Undo failed'
+
+
 @pytest.mark.parametrize('failure', ['move-error', 'missing-both', 'copy-only', 'no-original'])
 def test_undo_partial_failure_retains_history_without_second_prompt(yolo_move, monkeypatch, failure):
     m = yolo_move

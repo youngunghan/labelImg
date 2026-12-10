@@ -803,6 +803,17 @@ class TestRankAndTotalExcludeAbsentImages(ActiveLearningTestCase):
         self.assertIn('/3,', b_text,
                       'row text must show the present-only total (3), not len(_uncertainty) (4)')
 
+    def test_sort_availability_ignores_successful_scores_for_removed_images(self):
+        self.score_folder_sync()
+        removed = self.path('a.png')
+        self.win.m_img_list.remove(removed)
+        self.win.assist._uncertainty = {removed: 0.9}
+        self.win.assist._failed_scores.clear()
+        self.win.assist.refresh_actions()
+
+        self.assertFalse(self.win.assist._has_successful_scores())
+        self.assertFalse(self.win.assist.action_sort.isEnabled())
+
     def test_undo_restores_the_score_and_rank_for_a_reclassified_image(self):
         self.score_folder_sync()
         self.win.classify_current_image('good')  # removes a.png
