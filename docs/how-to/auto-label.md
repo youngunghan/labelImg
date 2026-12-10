@@ -116,7 +116,7 @@ settings.save()
 **추측하지 않고 에러를 던진다** — 잘못된 추측은 그럴듯해 보이는 틀린 박스를 조용히 만들어내기 때문이다.
 필요하면 config의 `layout` 키(`v8`/`v5`)로 강제할 수 있다. 클래스 이름은 ① config 오버라이드 →
 ② ONNX 메타데이터의 `names` → ③ 모델 파일 옆 `classes.txt` → ④ `class_0`, `class_1`, ... 순으로
-해석된다(`data/models/README.md`, `libs/inference/yolo_onnx.py:674-677`, `:789-816`).
+해석된다(`data/models/README.md`, `libs/inference/yolo_onnx.py:750-753`, `:865-892`).
 
 `[ai]` extra(`pip install -e ".[ai]"`)가 설치돼 있지 않으면(또는 `model_path`가 없거나 파일이
 깨졌으면) `yolo_onnx` 백엔드는 그냥 구성에 실패하고 **AI 액션이 비활성화**된다 — 크래시하지 않는다(아래 참고).
@@ -163,11 +163,11 @@ settings.save()
    `libs/assist/controller.py:699-716`,`681-716`). 슬라이더는 탐색용이라 실시간으로 켜고 끌 수 있다.
 5. **`Ctrl+Return`** (`Accept All Suggestions`) — 화면의 모든 제안을 한 번에 **진짜 박스로 승격**한다.
    승격된 박스는 점선/반투명이 풀리고 일반 색으로 바뀌며, 라벨이 클래스 목록에 없었다면 자동으로
-   추가된다(`accept_all`, `libs/assist/controller.py:986-1002`).
+   추가된다(`accept_all`, `libs/assist/controller.py:993-1009`).
 6. **`Ctrl+Backspace`** (`Reject All Suggestions`) — 화면의 모든 제안을 한 번에 버린다(`reject_all`,
-   `libs/assist/controller.py:974-985`).
+   `libs/assist/controller.py:1011-1022`).
 7. 물론 제안 하나하나를 캔버스에서 골라 `Delete`로 개별적으로 지울 수도 있다 — 지운 제안은 임계값을
-   다시 움직여도 되살아나지 않는다(`discard_shape`, `libs/assist/controller.py:897-914`).
+   다시 움직여도 되살아나지 않는다(`discard_shape`, `libs/assist/controller.py:921-935`).
 
 ## 제안은 받아들이기 전까지 저장되지 않는다
 
@@ -188,7 +188,7 @@ shapes = [format_shape(shape) for shape in self.canvas.shapes if not shape.provi
 
 - 예측은 UI 스레드를 막지 않는 별도 워커에서 돈다(`InferenceService`, 단일 워커 QThreadPool). 추론 중에
   다른 이미지로 넘어가면, 이미 떠난 이미지에 대한 느린 결과가 나중에 도착해도 **현재 이미지와 경로가
-  다르면 조용히 버려진다**(`AssistController._is_current`, `libs/assist/controller.py:853-862`) — 새
+  다르면 조용히 버려진다**(`AssistController._is_current`, `libs/assist/controller.py:860-869`) — 새
   이미지에 엉뚱한 박스가 얹히는 사고를 막는다.
 - `Ctrl+D`(Duplicate)로 제안을 복제하면 복제본도 `provisional`을 물려받아 그대로 점선/반투명으로
   남는다(`Shape.copy`, `libs/shape.py:220`,`234-236`) — 저장하려면 마찬가지로 받아들여야 한다.
