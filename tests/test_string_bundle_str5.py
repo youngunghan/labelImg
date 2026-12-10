@@ -1,13 +1,17 @@
 from collections import Counter
 from pathlib import Path
 import os
+from types import SimpleNamespace
 
 import pytest
 from PyQt5.QtGui import QImage
-from PyQt5.QtWidgets import QApplication
+from PyQt5.QtWidgets import QApplication, QDialog, QDialogButtonBox
 
 import resources
+from libs.assist import controller as assist_controller
 from libs.assist.controller import AssistController
+from libs.inference.service import SynchronousExecutor
+from libs.inference.types import Detection
 from libs.shape import Shape
 from libs.stringBundle import StringBundle
 from labelImg import get_main_app
@@ -119,3 +123,188 @@ def test_main_window_context_menu_crowd_tooltip_and_controller_status(tmp_path, 
         window.set_clean()
         window.close()
         qt_app.processEvents()
+
+
+def _open_string_test_window(tmp_path, monkeypatch, *, image_count=1):
+    qt_app = QApplication.instance() or QApplication([])
+    images = tmp_path / 'images'
+    images.mkdir()
+    image = QImage(32, 24, QImage.Format_RGB32)
+    image.fill(0xffffffff)
+    for index in range(image_count):
+        assert image.save(str(images / ('image%d.png' % index)))
+    monkeypatch.setattr(os.path, 'expanduser', lambda _path: str(tmp_path))
+    _, window = get_main_app(['labelImg.py', str(images)])
+    window.settings.path = str(tmp_path / 'settings.pkl')
+    window.inference_service.set_executor(SynchronousExecutor())
+    return qt_app, window
+
+
+def _close_string_test_window(qt_app, window):
+    window.set_clean()
+    window.close()
+    qt_app.processEvents()
+
+
+def test_choose_annotation_load_button_has_exact_text(tmp_path, monkeypatch):
+    qt_app, window = _open_string_test_window(tmp_path, monkeypatch)
+    window._annotation_choices = [SimpleNamespace(
+        location='primary', state='read', path='sample.xml', format=window.label_file_format)]
+    seen = {}
+
+    def inspect_dialog(dialog):
+        buttons = dialog.findChild(QDialogButtonBox)
+        seen['labels'] = [button.text() for button in buttons.buttons()]
+        return QDialog.Rejected
+
+    monkeypatch.setattr(QDialog, 'exec_', inspect_dialog)
+    try:
+        assert window._choose_annotation() is None
+        assert 'Load selected' in seen['labels']
+    finally:
+        _close_string_test_window(qt_app, window)
+
+
+def test_interactive_model_statuses_render_exact_text(tmp_path, monkeypatch):
+    qt_app, window = _open_string_test_window(tmp_path, monkeypatch)
+    controller = window.assist
+    controller.set_backend(object())
+    try:
+        window.file_path = None
+        assert not controller.auto_label_image()
+        assert window.statusBar().currentMessage() == 'Open an image before running the model.'
+
+        window.file_path = str(tmp_path / 'no-image.png')
+        window.image = None
+        assert not controller.auto_label_image()
+        assert window.statusBar().currentMessage() == 'No image data to run the model on.'
+
+        window.image = QImage(32, 24, QImage.Format_RGB32)
+        monkeypatch.setattr(controller, '_dispatch_request', lambda *_args: True)
+        assert controller.auto_label_image()
+        assert window.statusBar().currentMessage() == (
+            'Running the model on %s...' % window.file_path)
+
+        controller.on_prediction_failed(window.file_path, 'model unavailable')
+        assert window.statusBar().currentMessage() == 'Model failed: model unavailable'
+    finally:
+        _close_string_test_window(qt_app, window)
+
+
+def test_suggestion_statuses_render_exact_text(tmp_path, monkeypatch):
+    qt_app, window = _open_string_test_window(tmp_path, monkeypatch)
+    controller = window.assist
+    controller.set_threshold(0.5)
+    try:
+        detections = [
+            Detection(label='cat', box=(1, 1, 8, 8), score=0.9),
+            Detection(label='', box=(2, 2, 9, 9), score=0.8),
+        ]
+        controller.on_prediction_ready(window.file_path, detections)
+        assert window.statusBar().currentMessage() == (
+            '1 suggestion(s) at >=50% (2 found), 1 skipped: blank class name')
+
+        assert controller.accept_all() == 1
+        assert window.statusBar().currentMessage() == 'Accepted 1 suggestion(s).'
+
+        controller.on_prediction_ready(window.file_path, [
+            Detection(label='dog', box=(1, 1, 8, 8), score=0.9)])
+        assert controller.reject_all() == 1
+        assert window.statusBar().currentMessage() == 'Rejected 1 suggestion(s).'
+    finally:
+        _close_string_test_window(qt_app, window)
+
+
+def test_active_learning_statuses_render_exact_text(tmp_path, monkeypatch):
+    qt_app, window = _open_string_test_window(tmp_path, monkeypatch, image_count=2)
+    controller = window.assist
+    controller.set_backend(object())
+    try:
+        window.m_img_list = []
+        assert not controller.score_folder()
+        assert window.statusBar().currentMessage() == 'Open a directory with images before scoring.'
+
+        window.m_img_list = ['first.png', 'second.png']
+        monkeypatch.setattr(controller, '_load_model_image', lambda _path: object())
+        monkeypatch.setattr(controller, '_dispatch_request', lambda *_args: True)
+        assert controller.score_folder()
+        assert window.statusBar().currentMessage() == 'Scoring 1/2...'
+        assert not controller.sort_by_uncertainty()
+        assert window.statusBar().currentMessage() == (
+            'Wait for uncertainty scoring to finish (or cancel it) before sorting.')
+        assert not controller.restore_original_order()
+        assert window.statusBar().currentMessage() == (
+            'Wait for uncertainty scoring to finish (or cancel it) before restoring order.')
+        assert controller.cancel_batch_scoring()
+        assert window.statusBar().currentMessage() == 'Uncertainty scoring cancelled (0/2 image(s) scored).'
+
+        controller._batch_snapshot = ['first.png', 'second.png']
+        controller._batch_index = 0
+        controller._batch_total = 2
+        controller._batch_scored = 0
+        controller._batch_failed = 0
+        controller._batch_active = True
+        controller._advance_batch('first.png', 0.75)
+        assert window.statusBar().currentMessage() == 'Scoring 2/2...'
+        controller._advance_batch('second.png', 0.25, failed=True)
+        assert window.statusBar().currentMessage() == 'Scored 1 image(s) for uncertainty (1 failed).'
+
+        controller._uncertainty = {'first.png': 0.75, 'second.png': 0.25}
+        controller._batch_active = False
+        controller._batch_snapshot = []
+        controller._original_order = ['first.png', 'second.png']
+        assert controller.sort_by_uncertainty()
+        assert window.statusBar().currentMessage() == (
+            'Sorted 2 image(s) by uncertainty, most uncertain first (0 unscored at the end).')
+        controller._uncertainty = {}
+        assert not controller.sort_by_uncertainty()
+        assert window.statusBar().currentMessage() == (
+            'Score the folder first (AI > Score Folder for Active Learning).')
+        assert controller.restore_original_order()
+        assert window.statusBar().currentMessage() == 'Restored filesystem order.'
+        controller._original_order = None
+        assert not controller.restore_original_order()
+        assert window.statusBar().currentMessage() == 'Nothing to restore.'
+    finally:
+        controller._batch_active = False
+        _close_string_test_window(qt_app, window)
+
+
+def test_model_setting_statuses_render_exact_text(tmp_path, monkeypatch):
+    qt_app, window = _open_string_test_window(tmp_path, monkeypatch)
+    controller = window.assist
+    model_path = tmp_path / 'model.onnx'
+    model_path.touch()
+    monkeypatch.setattr(assist_controller, '_importable', lambda _name: True)
+    monkeypatch.setattr(assist_controller, 'build_backend', lambda _config: object())
+    try:
+        controller.apply_model_settings('yolo_onnx', str(model_path))
+        assert window.statusBar().currentMessage() == (
+            'AI model applied: yolo_onnx (%s) Uncertainty scores cleared.' % model_path)
+        controller.apply_model_settings(None, '')
+        assert window.statusBar().currentMessage() == (
+            'AI model disabled. Uncertainty scores cleared.')
+        controller.set_backend(object())
+        assert window.statusBar().currentMessage() == 'Uncertainty scores cleared.'
+    finally:
+        _close_string_test_window(qt_app, window)
+
+
+def test_uncertainty_score_label_renders_exact_rank_and_unranked_text(tmp_path, monkeypatch):
+    qt_app, window = _open_string_test_window(tmp_path, monkeypatch)
+    controller = window.assist
+    try:
+        current = window.file_path
+        window.m_img_list = [current, 'other.png']
+        controller._uncertainty = {current: 0.375, 'other.png': 0.5}
+        controller._invalidate_ranks()
+        controller._update_score_label()
+        assert controller._score_label.text() == 'Uncertainty 0.38 (rank 2/2)'
+
+        window.m_img_list = ['other.png']
+        controller._uncertainty = {current: 0.375}
+        controller._invalidate_ranks()
+        controller._update_score_label()
+        assert controller._score_label.text() == 'Uncertainty 0.38 (unranked)'
+    finally:
+        _close_string_test_window(qt_app, window)
