@@ -713,15 +713,15 @@ class MainWindow(QMainWindow, WindowMixin):
         quit = action(get_str('quit'), self.close,
                       'Ctrl+Q', 'quit', get_str('quitApp'))
 
-        edit_classes = action('Edit Default Classes', self.edit_default_classes,
-                              'Ctrl+Shift+E', 'edit', 'Edit predefined class list (saved permanently)')
+        edit_classes = action(get_str('editDefaultClasses'), self.edit_default_classes,
+                              'Ctrl+Shift+E', 'edit', get_str('editDefaultClassesDetail'))
 
         # (fork) COCO is dataset-level, so it needs its own entry points: the
         # per-image Open/Save actions cannot address a dataset json.
-        import_coco = action('Import COCO...', self.import_coco_dialog,
-                             None, 'open', 'Load boxes for this image from a COCO dataset json')
-        export_coco = action('Export COCO...', self.export_coco_dialog,
-                             None, 'save', 'Merge this image into a COCO dataset json')
+        import_coco = action(get_str('importCoco'), self.import_coco_dialog,
+                             None, 'open', get_str('importCocoDetail'))
+        export_coco = action(get_str('exportCoco'), self.export_coco_dialog,
+                             None, 'save', get_str('exportCocoDetail'))
 
         open = action(get_str('openFile'), self.open_file,
                       'Ctrl+O', 'open', get_str('openFileDetail'))
@@ -781,11 +781,10 @@ class MainWindow(QMainWindow, WindowMixin):
         # category — default g/good + b/bad, editable at runtime via
         # File > Edit Classify Categories.
         self.classify_actions = self.create_classify_actions()
-        undo_sort = action('Undo Classify', self.undo_classify, 'Ctrl+Z', 'undo',
-                           'Undo the last classify move')
-        edit_categories = action('Edit Classify Categories', self.edit_classify_categories,
-                                 None, 'edit',
-                                 'Edit the classify shortcut/folder pairs (saved permanently)')
+        undo_sort = action(get_str('undoClassify'), self.undo_classify, 'Ctrl+Z', 'undo',
+                           get_str('undoClassifyDetail'))
+        edit_categories = action(get_str('editClassifyCategories'), self.edit_classify_categories,
+                                 None, 'edit', get_str('editClassifyCategoriesDetail'))
 
         reset_all = action(get_str('resetAll'), self.reset_all, None, 'resetall', get_str('resetAllDetail'))
 
@@ -942,7 +941,7 @@ class MainWindow(QMainWindow, WindowMixin):
             file=self.menu(get_str('menu_file')),
             edit=self.menu(get_str('menu_edit')),
             view=self.menu(get_str('menu_view')),
-            ai=self.menu('&AI'),
+            ai=self.menu(get_str('menu_ai')),
             help=self.menu(get_str('menu_help')),
             recentFiles=QMenu(get_str('menu_openRecent')),
             labelList=label_menu)
@@ -3257,12 +3256,13 @@ class MainWindow(QMainWindow, WindowMixin):
         """self.classify_targets의 (단축키, 폴더이름) 쌍마다 QAction을 만든다.
         classify_current_image(name)가 '<현재폴더>_<name>'으로 이동을 수행한다."""
         actions = []
+        get_str = self.string_bundle.get_string
         for key, name in self.classify_targets:
             icon = {'good': 'next', 'bad': 'close'}.get(name, 'next')
             actions.append(new_action(
-                self, 'Classify %s (%s → _%s)' % (name.capitalize(), key, name),
+                self, get_str('classifyAction') % (name.capitalize(), key, name),
                 partial(self.classify_current_image, name), key, icon,
-                'Move current image + its label to "<folder>_%s" and go to next' % name,
+                get_str('classifyActionDetail') % name,
                 enabled=False))
         return actions
 

@@ -499,6 +499,7 @@ class AssistController(QObject):
         image-dependent ones, see load_active_actions) into ``onLoadActive``.
         """
         app = self.app
+        get_str = app.string_bundle.get_string
         # Always enabled -- this is the action a fresh install with nothing
         # configured needs in order to turn AI on in the first place, so it
         # must NOT be gated on is_available() the way every action below it
@@ -506,38 +507,35 @@ class AssistController(QObject):
         # refresh_actions' unavailable-hint loop never stamps it with the
         # "AI disabled" tooltip either.
         self.action_model_settings = new_action(
-            app, 'Model Settings...', self.open_model_settings_dialog, None, 'edit',
-            'Choose the AI backend and .onnx model file, and apply it live '
-            '(no restart needed)', enabled=True)
+            app, get_str('aiModelSettings'), self.open_model_settings_dialog, None, 'edit',
+            get_str('aiModelSettingsDetail'), enabled=True)
 
         self.action_auto = new_action(
-            app, 'Auto-label Image', self.auto_label_image, SHORTCUT_AUTO_LABEL, 'new',
-            'Run the model on this image and show its boxes as suggestions',
+            app, get_str('aiAutoLabelImage'), self.auto_label_image, SHORTCUT_AUTO_LABEL, 'new',
+            get_str('aiAutoLabelImageDetail'),
             enabled=False)
         self.action_accept = new_action(
-            app, 'Accept All Suggestions', self.accept_all, SHORTCUT_ACCEPT_ALL, 'done',
-            'Turn every suggestion on this image into a real box',
+            app, get_str('aiAcceptAllSuggestions'), self.accept_all, SHORTCUT_ACCEPT_ALL, 'done',
+            get_str('aiAcceptAllSuggestionsDetail'),
             enabled=False)
         self.action_reject = new_action(
-            app, 'Reject All Suggestions', self.reject_all, SHORTCUT_REJECT_ALL, 'delete',
-            'Discard every suggestion on this image',
+            app, get_str('aiRejectAllSuggestions'), self.reject_all, SHORTCUT_REJECT_ALL, 'delete',
+            get_str('aiRejectAllSuggestionsDetail'),
             enabled=False)
         self.action_threshold = self._create_threshold_action()
 
         self.action_score_folder = new_action(
-            app, 'Score Folder for Active Learning', self.score_folder, None, 'new',
-            'Run the model on every image in this folder and rank them by '
-            'uncertainty (triggering again cancels a run in progress)',
+            app, get_str('aiScoreFolder'), self.score_folder, None, 'new',
+            get_str('aiScoreFolderDetail'),
             enabled=False)
         self.action_sort = new_action(
-            app, 'Sort by Uncertainty', self.sort_by_uncertainty,
+            app, get_str('aiSortByUncertainty'), self.sort_by_uncertainty,
             SHORTCUT_SORT_BY_UNCERTAINTY, 'labels',
-            'Reorder the file list so the most uncertain (highest-value) '
-            'images come first -- triage them with g/b in that order',
+            get_str('aiSortByUncertaintyDetail'),
             enabled=False)
         self.action_restore_order = new_action(
-            app, 'Restore Filesystem Order', self.restore_original_order, None, 'undo',
-            'Undo Sort by Uncertainty and put the file list back in scan order',
+            app, get_str('aiRestoreFilesystemOrder'), self.restore_original_order, None, 'undo',
+            get_str('aiRestoreFilesystemOrderDetail'),
             enabled=False)
 
         self._actions = [self.action_auto, self.action_accept, self.action_reject,
@@ -564,7 +562,7 @@ class AssistController(QObject):
         widget = QWidget()
         layout = QHBoxLayout()
         layout.setContentsMargins(8, 2, 8, 2)
-        layout.addWidget(QLabel('Confidence'))
+        layout.addWidget(QLabel(self.app.string_bundle.get_string('aiConfidenceLabel')))
 
         slider = QSlider(Qt.Horizontal)
         slider.setMinimum(0)
@@ -581,7 +579,7 @@ class AssistController(QObject):
 
         action = QWidgetAction(self.app)
         action.setDefaultWidget(widget)
-        action.setText('Confidence Threshold')
+        action.setText(self.app.string_bundle.get_string('aiConfidenceThreshold'))
 
         self._threshold_slider = slider
         self._threshold_value_label = value_label
@@ -1287,9 +1285,11 @@ class AssistController(QObject):
             return
         if self._batch_active:
             self.action_score_folder.setText(
-                'Cancel Scoring (%d/%d)' % (self._batch_scored, self._batch_total))
+                self.app.string_bundle.get_string('aiCancelScoring')
+                % (self._batch_scored, self._batch_total))
         else:
-            self.action_score_folder.setText('Score Folder for Active Learning')
+            self.action_score_folder.setText(
+                self.app.string_bundle.get_string('aiScoreFolder'))
 
     # -- reordering ----------------------------------------------------------
 
