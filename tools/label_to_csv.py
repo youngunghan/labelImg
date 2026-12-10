@@ -31,12 +31,12 @@ def txt2csv(location, training_dir, path_prefix, class_labels):
         file_whole_name = f"{location}/{file}"
 
         # An empty YOLO file is a valid negative image.
-        with open(file_whole_name, 'r') as f:
+        with open(file_whole_name, 'r', encoding='utf-8-sig') as f:
             if not f.read().strip():
                 continue
 
         # Validate class ids against their physical line numbers before parsing.
-        with open(file_whole_name, 'r') as f:
+        with open(file_whole_name, 'r', encoding='utf-8-sig') as f:
             for line_number, line in enumerate(f, start=1):
                 fields = line.split()
                 if not fields:
@@ -49,7 +49,7 @@ def txt2csv(location, training_dir, path_prefix, class_labels):
 
         # Read in txt as csv; whitespace separation accepts spaces and tabs.
         df_txt = pd.read_csv(file_whole_name, sep=r"\s+", engine="python",
-                             header=None)
+                             header=None, encoding='utf-8-sig')
 
         # Create data for each labels
         for index, row in df_txt.iterrows():

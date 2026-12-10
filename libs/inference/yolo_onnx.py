@@ -643,7 +643,7 @@ def load_classes_txt(path: str) -> List[str]:
     who has a YOLO dataset can point at the file they already have.
     """
     try:
-        with open(path, 'r', encoding='utf-8') as handle:
+        with open(path, 'r', encoding='utf-8-sig') as handle:
             return [line.strip() for line in handle if line.strip()]
     except OSError as exc:
         logger.info('Could not read class names from %s: %s', path, exc)

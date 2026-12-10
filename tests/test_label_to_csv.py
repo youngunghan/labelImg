@@ -5,6 +5,7 @@ pytest.importorskip('pandas')
 import os
 import subprocess
 import sys
+from unittest import mock
 
 from tools.label_to_csv import txt2csv, xml2csv
 
@@ -168,3 +169,35 @@ def test_txt2csv_clamps_all_normalized_coordinates(tmp_path):
     assert rows == [[
         'train', 'gs://bucket/class-a/image.jpg', 'cat',
         0.0, 0.0, '', '', 1.0, 1.0, '', '']]
+
+
+def test_txt2csv_reads_bom_label_like_plain_utf8(tmp_path):
+    plain = tmp_path / 'plain'
+    bom = tmp_path / 'bom'
+    plain.mkdir()
+    bom.mkdir()
+    (plain / 'image.txt').write_bytes(b'0 0.5 0.5 0.2 0.2\n')
+    (bom / 'image.txt').write_bytes(b'\xef\xbb\xbf0 0.5 0.5 0.2 0.2\n')
+    (bom / 'empty.txt').write_bytes(b'\xef\xbb\xbf')
+
+    plain_rows = txt2csv(str(plain), 'train', 'gs://bucket/class-a', ['cat'])
+    with mock.patch('tools.label_to_csv.pd.read_csv',
+                    wraps=__import__('pandas').read_csv) as read_csv:
+        bom_rows = txt2csv(str(bom), 'train', 'gs://bucket/class-a', ['cat'])
+
+    assert bom_rows == plain_rows
+    assert read_csv.call_args.kwargs['encoding'] == 'utf-8-sig'
+
+
+def test_cli_converts_bom_label_and_writes_expected_row(tmp_path):
+    location, classes = _make_dataset(tmp_path, {})
+    label_dir = location / 'train' / 'class-a'
+    (label_dir / 'image.txt').write_bytes(
+        b'\xef\xbb\xbf0 0.5 0.5 0.2 0.2\n')
+
+    result = _run_cli(tmp_path, location, classes)
+
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / 'res.csv').read_text(encoding='utf-8').splitlines() == [
+        'train,gs://bucket/class-a/image.jpg,cat,0.4,0.4,,,0.6,0.6,,'
+    ]

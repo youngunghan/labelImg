@@ -1233,5 +1233,33 @@ class TestRealOnnxModel(unittest.TestCase):
             backend.close()
 
 
+class TestBomClassNames(unittest.TestCase):
+
+    def test_load_classes_txt_strips_utf8_bom(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, 'classes.txt')
+            with open(path, 'wb') as handle:
+                handle.write(b'\xef\xbb\xbfcar\nbus\n')
+
+            self.assertEqual(['car', 'bus'], load_classes_txt(path))
+
+    def test_sibling_class_lookup_resolves_bom_class_as_id_zero(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            model_path = os.path.join(tmp, 'model.onnx')
+            classes_path = os.path.join(tmp, 'classes.txt')
+            with open(classes_path, 'wb') as handle:
+                handle.write(b'\xef\xbb\xbfcar\nbus\n')
+
+            backend = YoloOnnxBackend.__new__(YoloOnnxBackend)
+            backend.model_path = model_path
+            backend.layout = None
+            backend._session = mock.Mock()
+            backend._session.get_modelmeta.return_value.custom_metadata_map = {}
+
+            names = backend._resolve_class_names()
+
+            self.assertEqual('car', names[0])
+
+
 if __name__ == '__main__':
     unittest.main()
