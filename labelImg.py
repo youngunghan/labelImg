@@ -3450,9 +3450,11 @@ class MainWindow(QMainWindow, WindowMixin):
 
     def _profile_classes_file(self):
         if self.os_name == 'Windows':
-            directory = os.environ.get('APPDATA') or os.path.join(os.path.expanduser('~'), 'AppData', 'Roaming')
+            directory, subdirs = os.environ.get('APPDATA', ''), ('AppData', 'Roaming')
         else:
-            directory = os.environ.get('XDG_CONFIG_HOME') or os.path.join(os.path.expanduser('~'), '.config')
+            directory, subdirs = os.environ.get('XDG_CONFIG_HOME', ''), ('.config',)
+        if not os.path.isabs(directory):
+            directory = os.path.join(os.path.expanduser('~'), *subdirs)
         return os.path.join(directory, __appname__, 'predefined_classes.txt')
 
     def get_persistent_classes_file(self, bundled_default):
@@ -3920,14 +3922,14 @@ def get_main_app(argv=None):
     args = argparser.parse_args(argv[1:])
 
     args.image_dir = args.image_dir and os.path.normpath(args.image_dir)
-    args.class_file = args.class_file and os.path.normpath(args.class_file)
+    args.class_file = os.path.normpath(args.class_file) if args.class_file else None
     args.save_dir = args.save_dir and os.path.normpath(args.save_dir)
 
     # Usage : labelImg.py image classFile saveDir
     win = MainWindow(args.image_dir,
                      args.class_file,
                      args.save_dir,
-                     class_file_explicit=args.class_file is not None)
+                     class_file_explicit=bool(args.class_file))
     win.show()
     return app, win
 

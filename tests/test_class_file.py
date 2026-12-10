@@ -135,6 +135,23 @@ def test_main_missing_explicit_file_stays_missing_until_editor_save(class_files,
     assert explicit.read_bytes() == b'created\n'
 
 
+def test_cli_empty_class_file_uses_implicit_classes(class_files, tmp_path):
+    paths = class_files.configure('site-packages')
+    save_dir = tmp_path / 'labels'
+    save_dir.mkdir()
+
+    _, window = labelImg.get_main_app(['labelImg', '', '', str(save_dir)])
+    class_files.record_window(window)
+    _assert_classes(window, paths.bundled, ['bundled'])
+    assert Path(window.default_save_dir) == save_dir
+    class_files.edit(window, 'edited')
+
+    _assert_classes(window, paths.user, ['edited'])
+    assert paths.user.read_bytes() == b'edited\n'
+    assert paths.bundled.read_bytes() == b'bundled\n'
+    assert class_files.messages == []
+
+
 def test_missing_explicit_classes_prompt_for_default_label(class_files, tmp_path, monkeypatch):
     class_files.configure('site-packages')
     explicit = tmp_path / 'missing.txt'
@@ -210,6 +227,24 @@ def test_pip_migrates_edited_package_to_profile(class_files, location):
     assert class_files.messages == []
 
 
+def test_pip_missing_packaged_classes_waits_for_editor_save(class_files):
+    paths = class_files.configure('site-packages', bundled_data=None)
+
+    window = class_files.launch(cli=True)
+    _assert_classes(window, paths.bundled, [])
+    assert not list(paths.bundled.parent.iterdir())
+    assert not paths.user.parent.exists()
+    assert not list(paths.adjacent.parent.iterdir())
+    assert class_files.messages == []
+
+    class_files.edit(window, 'created')
+
+    _assert_classes(window, paths.user, ['created'])
+    assert paths.user.read_bytes() == b'created\n'
+    assert not list(paths.bundled.parent.iterdir())
+    assert class_files.messages == []
+
+
 @pytest.mark.parametrize('profile', ['appdata', 'xdg', 'config'])
 def test_pip_already_migrated_uses_profile(class_files, tmp_path, monkeypatch, profile):
     paths = class_files.configure('site-packages')
@@ -233,6 +268,35 @@ def test_pip_already_migrated_uses_profile(class_files, tmp_path, monkeypatch, p
 
     assert paths.user.read_bytes() == b'second edit\n'
     assert paths.bundled.read_bytes() == b'bundled\n'
+    assert class_files.messages == []
+
+
+@pytest.mark.parametrize(('os_name', 'override', 'subdirs'), [
+    ('Linux', 'XDG_CONFIG_HOME', ('.config',)),
+    ('Windows', 'APPDATA', ('AppData', 'Roaming')),
+], ids=['xdg', 'appdata'])
+def test_pip_ignores_relative_profile_override(class_files, tmp_path, monkeypatch, os_name, override, subdirs):
+    paths = class_files.configure('site-packages')
+    home = tmp_path / 'home'
+    home.mkdir()
+    first, second = tmp_path / 'first', tmp_path / 'second'
+    first.mkdir()
+    second.mkdir()
+    monkeypatch.setenv('HOME', str(home))
+    monkeypatch.setenv('USERPROFILE', str(home))
+    monkeypatch.setenv(override, 'relcfg')
+    monkeypatch.setattr(labelImg.platform, 'system', lambda: os_name)
+    monkeypatch.chdir(first)
+    profile = home.joinpath(*subdirs, 'labelImg', 'predefined_classes.txt')
+
+    window = class_files.launch(cli=True)
+    _assert_classes(window, paths.bundled, ['bundled'])
+    class_files.edit(window, 'profile edit')
+    assert not (first / 'relcfg').exists()
+    assert profile.read_bytes() == b'profile edit\n'
+
+    monkeypatch.chdir(second)
+    _assert_classes(class_files.launch(cli=True), profile, ['profile edit'])
     assert class_files.messages == []
 
 
@@ -287,6 +351,30 @@ def test_frozen_explicit_seeds_adjacent_once(class_files, tmp_path, monkeypatch)
     assert paths.adjacent.read_bytes() == b'exe edit\n'
     assert paths.user.read_bytes() == b'profile\n'
     assert explicit.read_bytes() == b'new seed\n'
+    assert class_files.messages == []
+
+
+def test_frozen_explicit_bootstrap_failure_uses_cli_file(class_files, tmp_path, monkeypatch):
+    paths = class_files.configure(frozen=True)
+    explicit = _make_file(tmp_path / 'explicit.txt', b'cli seed\n')
+    attempted = []
+    atomic_write_bytes = labelImg.atomic_write_bytes
+
+    def deny_adjacent_write(target, data):
+        if Path(target) == paths.adjacent:
+            attempted.append(data)
+            raise PermissionError('read-only executable directory')
+        return atomic_write_bytes(target, data)
+
+    monkeypatch.setattr(labelImg, 'atomic_write_bytes', deny_adjacent_write)
+
+    window = class_files.launch(explicit, cli=True)
+
+    _assert_classes(window, explicit, ['cli seed'])
+    assert attempted == [b'cli seed\n']
+    assert explicit.read_bytes() == b'cli seed\n'
+    assert not paths.adjacent.exists()
+    assert not paths.user.parent.exists()
     assert class_files.messages == []
 
 
