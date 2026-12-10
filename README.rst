@@ -366,9 +366,11 @@ and pip installs. Edit Default Classes writes to the resolved persistent class f
 In this fork you can also edit the class list in-app via File > Edit Default
 Classes (Ctrl+Shift+E); changes are saved atomically. Source mode writes the
 explicit class-file argument when supplied, otherwise ``data/predefined_classes.txt``.
-Pip mode uses the explicit argument when supplied, otherwise the per-user file if it exists, or the package default file
-``$XDG_CONFIG_HOME/labelImg/predefined_classes.txt`` (default
-``~/.config/labelImg/predefined_classes.txt``) or
+Pip mode reads the explicit argument when supplied, and Edit Default Classes
+writes to that file. Without an explicit argument, pip reads the per-user file
+if it exists; otherwise it reads the packaged default. Edit Default Classes
+writes to the per-user file in that case: ``$XDG_CONFIG_HOME/labelImg/predefined_classes.txt``
+(default ``~/.config/labelImg/predefined_classes.txt``) or
 ``%APPDATA%\labelImg\predefined_classes.txt``. Frozen mode without an explicit
 argument prefers the per-user file, then the exe-adjacent file. With an explicit
 argument it reads and edits the exe-adjacent file; the argument seeds that file

@@ -3,7 +3,7 @@
 - **Upstream**: [HumanSignal/labelImg](https://github.com/HumanSignal/labelImg) @ `b33f965` — archived February 2024 (read-only), so these changes cannot be merged back.
 - **This fork**: [youngunghan/labelImg](https://github.com/youngunghan/labelImg) — maintained independently. Latest snapshot: [`v1.8.6-fork.8`](https://github.com/youngunghan/labelImg/releases/tag/v1.8.6-fork.8) — AI-assist work first shipped in [`v1.8.6-fork.3`](https://github.com/youngunghan/labelImg/releases/tag/v1.8.6-fork.3) (Phase 1–4 + COCO). Master is versioned `1.8.6+fork.9` (unreleased).
 
-## Documentation corrections — 2026-12-10
+## User-visible behaviour corrections — 2026-12-10
 
 - **ONNX output checks.** End-to-end/NMS exports are rejected when ONNX metadata marks `end2end`/`nms`, or a six-column output has a candidate count that matches none of the supported raw heads. The error names the output shape and asks for a raw export without NMS (`libs/inference/yolo_onnx.py:296-359`). A configured `max_det` equal to a listed head count can pass the candidate-count check; raw head geometries absent from the supported stride sets are rejected.
 - **CSV class inputs.** `label_to_csv` reads the dataset-root `classes.txt` when present, otherwise the bundled root class list; it accepts BOMs and whitespace-separated YOLO rows, and rejects out-of-range class IDs (`tools/label_to_csv.py:34-52, 175-194`).
@@ -51,7 +51,7 @@
   (`labelImg.py:2631-2675`).
 - Double-clicking a file in the list autosaves or shows the unsaved-changes
   prompt before switching. Cancel keeps the current image, edits, and selection
-  (`labelImg.py:1349-1383`, `1986-2018`).
+  (`labelImg.py:1440-1472`).
 - Undo Classify (`Ctrl+Z`) checks every original path before moving anything and
   refuses the whole undo if a path is occupied or a moved file is missing; no
   files move and history stays available. It checks the original paths, prompts about unsaved changes, then checks the paths again; no files move before the prompt.
@@ -174,11 +174,13 @@
 
 ## At a glance
 
+Figures measured at commit c874d49.
+
 | Metric | Value |
 |---|---|
-| Diff vs upstream | 184 files changed, 53,097 insertions(+), 870 deletions(-) (as of commit 9007515) |
-| Core app (`labelImg.py`) | 2,650 insertions, 416 deletions (as of commit 9007515) |
-| New documentation | `docs/`: 20 Markdown files (21 files including `llms.txt`), 2,341 lines (Diátaxis: tutorials / how-to / reference / explanation) |
+| Diff vs upstream | 183 files changed, 52,987 insertions(+), 830 deletions(-) |
+| Core app (`labelImg.py`) | 2,650 insertions, 416 deletions |
+| New documentation | `docs/`: 20 Markdown files (21 files including `llms.txt`), 2,294 lines (Diátaxis: tutorials / how-to / reference / explanation) |
 | Packaging | reproducible PyInstaller `labelImg.spec` (SPECPATH-anchored, bundles `data/`, surgically bundles onnxruntime + numpy into the exe when `[ai]` is installed at build time — no model weights, but the in-app **Model Settings...** dialog picks the `.onnx` path); optional `ai` extra (`pip install -e ".[ai]"` from this checkout — not published to PyPI under the `labelImg` name) |
 | Tests | 37 `tests/test_*.py` files; full suite: 1,319 passed, 14 skipped, 13 subtests passed |
 | Upstream bugs fixed | 6 crash / silent-failure / data-integrity defects (see table) |
@@ -379,7 +381,7 @@ Effort: **S** small / **M** medium / **L** large.
    (regression-tested with Korean labels).
 3. ~~**[S] CreateML `verified` read from the wrong entry**~~ — **done (2026-07-08)**:
    read from the matching entry (`create_ml_io.py:121`), with multi-image tests.
-4. ~~**[S] Surface CreateML read errors**~~ — **already fixed before the current review**: malformed JSON and invalid entries raise a read error rather than appearing as an empty annotation (`libs/create_ml_io.py:14-40`).
+4. ~~**[S] Surface CreateML read errors**~~ — **fixed**: malformed JSON and invalid entries raise a read error rather than appearing as an empty annotation (`libs/create_ml_io.py:14-40`).
 5. ~~**[S] Working *Reset All* restart**~~ — **done**: `reset_all` restarts through `sys.executable` (`labelImg.py:3351-3360`).
 6. **[S] Revisit the 1-px minimum-coordinate clamp** — boxes drawn at the image edge are
    silently shifted from 0 to 1 on save (VOC/YOLO path, `libs/labelFile.py:212`), a
