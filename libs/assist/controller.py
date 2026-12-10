@@ -400,7 +400,7 @@ class AssistController(QObject):
             if not self._save_model_settings(data):
                 return
             self.backend_name = None
-            self.set_backend(None, model_status='AI model disabled.')
+            self.set_backend(None, model_status=_get_string(self.app, 'str5AiModelDisabled'))
             return
 
         if backend_name not in AVAILABLE_UI_BACKENDS:
@@ -446,7 +446,7 @@ class AssistController(QObject):
             return
         self.backend_name = backend_name
         self.model_path = model_path
-        self.set_backend(backend, model_status='AI model applied: %s (%s)' % (
+        self.set_backend(backend, model_status=_get_string(self.app, 'str5AiModelApplied') % (
             backend_name, model_path))
 
     def _save_model_settings(self, data):

@@ -22,6 +22,8 @@ OLD_STRINGS = {
     'str5LegacyMaskedByPrimary': 'legacy, masked by primary',
     'str5LoadSelected': 'Load selected',
     'str5UncertaintyScoresCleared': 'Uncertainty scores cleared.',
+    'str5AiModelDisabled': 'AI model disabled.',
+    'str5AiModelApplied': 'AI model applied: %s (%s)',
     'str5OpenImageBeforeModel': 'Open an image before running the model.',
     'str5NoImageDataForModel': 'No image data to run the model on.',
     'str5RunningModelOn': 'Running the model on %s...',
@@ -50,6 +52,7 @@ OLD_STRINGS = {
 
 FORMATTED = {
     'str5RunningModelOn': ('/tmp/example.png',),
+    'str5AiModelApplied': ('yolov8', '/tmp/model.onnx'),
     'str5ModelFailed': ('model unavailable',),
     'str5AcceptedSuggestions': (2,),
     'str5RejectedSuggestions': (3,),
