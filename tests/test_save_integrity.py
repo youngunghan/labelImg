@@ -1894,7 +1894,7 @@ def test_docs_disclose_save_and_flat_voc_residuals():
     assert all(term in reference for term in ('os.replace', '심볼릭 링크', '일반 파일',
                                               'MAX_PATH', '편집을 유지'))
     assert all(term in notes for term in ('이동하거나 복사', '빈 캔버스', 'Flat label',
-                                         '더블 클릭', '저장 여부를 묻지'))
+                                         '더블 클릭', '미저장 확인'))
 
 
 @pytest.mark.parametrize('folder', ['', 'train'], ids=['root', 'subfolder'])
