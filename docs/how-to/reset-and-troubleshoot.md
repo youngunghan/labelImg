@@ -28,10 +28,10 @@
 | 실행 형태 | 명시 경로가 있을 때 | 경로를 생략했을 때 | Edit Default Classes 저장 위치 |
 |---|---|---|---|
 | 소스 | 명시 파일 | `data/predefined_classes.txt` | 선택 파일 |
-| pip | 명시 파일 | 사용자 파일이 있으면 사용, 아니면 패키지 기본 파일 | 사용자 파일 |
-| frozen exe | exe 옆 파일을 읽고 편집한다. 명시 파일은 exe 옆 파일이 없을 때 초기 복사 원본으로만 쓴다 | 사용자 파일 → exe 옆 파일; 둘 다 없으면 exe 옆에 생성 | 암묵 모드에서는 사용자 파일; 명시 모드에서는 exe 옆 파일 |
+| pip | 명시 파일 | 사용자 파일이 있으면 사용, 아니면 패키지 기본 파일 | 명시 파일은 그 파일; 생략 시 사용자 파일 |
+| frozen exe | 명시 파일이면 exe 옆 파일을 읽고 편집하며, exe 옆 파일이 없을 때 명시 파일을 초기 복사 원본으로 쓴다 | 사용자 파일이 있으면 사용, 없으면 exe 옆 파일; 둘 다 없으면 exe 옆에 생성 | 명시 모드는 exe 옆 파일. 암묵 모드는 `self.predefined_classes_file`(기존 사용자 파일이 있으면 그것, 아니면 exe 옆 파일); exe 옆 파일 쓰기 실패 시 사용자 파일로 대체 |
 
-사용자 파일은 `$XDG_CONFIG_HOME/labelImg/predefined_classes.txt`(기본 `~/.config/labelImg/predefined_classes.txt`) 또는 `%APPDATA%\\labelImg\\predefined_classes.txt`다. 상대 `XDG_CONFIG_HOME`은 무시한다. frozen exe에서 명시 경로를 주면 빠진 exe 옆 파일을 그 경로의 내용으로 한 번 시드한다. 소스와 pip에서 빠진 명시 경로는 생성하지 않고 오류 대화상자를 표시하며 클래스 목록을 비운다. 빈 클래스 파일 인자는 생략으로 처리된다. pkl을 지우거나 `Reset All`을 해도 클래스는 바뀌지 않는다. Edit Default Classes는 원자적으로 쓴다. pip 업데이트는 site-packages 안에서 직접 편집한 기본 파일을 덮어쓸 수 있으므로 사용자 파일을 유지한다.
+사용자 파일은 `$XDG_CONFIG_HOME/labelImg/predefined_classes.txt`(기본 `~/.config/labelImg/predefined_classes.txt`) 또는 `%APPDATA%\labelImg\predefined_classes.txt`다. 상대 `XDG_CONFIG_HOME`과 상대 `APPDATA`는 무시한다. frozen exe에서 명시 경로를 주면 빠진 exe 옆 파일을 그 경로의 내용으로 한 번 시드한다. 소스와 pip에서 빠진 명시 경로는 생성하지 않고 오류 대화상자를 표시하며 클래스 목록을 비운다. 빈 클래스 파일 인자는 생략으로 처리된다. pkl을 지우거나 `Reset All`을 해도 클래스는 바뀌지 않는다. Edit Default Classes는 원자적으로 쓴다. pip 업데이트는 site-packages 안에서 직접 편집한 기본 파일을 덮어쓸 수 있으므로 사용자 파일을 유지한다.
 
 ### 아이콘/문자열이 안 보이거나 import 에러
 
@@ -58,6 +58,10 @@ YOLO와 CreateML은 difficult를 저장하지 않으며, 읽을 때 모든 박�
 ### Open으로 단일 파일을 열었더니 File List가 사라짐
 
 `load_file`은 열려는 파일이 현재 이미지 목록(`m_img_list`)에 없으면 File List를 비운다(`labelImg.py:2043-2075`). 폴더 단위로 작업하려면 `Open Dir`을 쓰라.
+
+명령줄에서 지정한 이미지 경로가 존재하지 않거나 이미지로 읽히지 않으면 오류 대화상자가 표시된다(`labelImg.py:2184-2194`).
+
+File > Close로 이미지를 닫아도 이미지 목록과 현재 인덱스는 유지된다. Next/Prev는 닫힌 이미지의 인덱스를 기준으로 다음/이전 이미지를 연다(`labelImg.py:2837-2844, 2725-2773`).
 
 ### 한글(비ASCII) 클래스명이 깨진다
 

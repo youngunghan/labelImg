@@ -3,16 +3,16 @@
 - **Upstream**: [HumanSignal/labelImg](https://github.com/HumanSignal/labelImg) @ `b33f965` — archived February 2024 (read-only), so these changes cannot be merged back.
 - **This fork**: [youngunghan/labelImg](https://github.com/youngunghan/labelImg) — maintained independently. Latest snapshot: [`v1.8.6-fork.8`](https://github.com/youngunghan/labelImg/releases/tag/v1.8.6-fork.8) — AI-assist work first shipped in [`v1.8.6-fork.3`](https://github.com/youngunghan/labelImg/releases/tag/v1.8.6-fork.3) (Phase 1–4 + COCO). Master is versioned `1.8.6+fork.9` (unreleased).
 
-## 2026-12-10 — re-audit fixes (bundles 5-8)
+## Documentation corrections — 2026-12-10
 
 - **ONNX output checks.** End-to-end/NMS exports are rejected when ONNX metadata marks `end2end`/`nms`, or a six-column output has a candidate count that matches none of the supported raw heads. The error names the output shape and asks for a raw export without NMS (`libs/inference/yolo_onnx.py:296-359`). A configured `max_det` equal to a listed head count can pass the candidate-count check; raw head geometries absent from the supported stride sets are rejected.
 - **CSV class inputs.** `label_to_csv` reads the dataset-root `classes.txt` when present, otherwise the bundled root class list; it accepts BOMs and whitespace-separated YOLO rows, and rejects out-of-range class IDs (`tools/label_to_csv.py:34-52, 175-194`).
 - **COCO image binding.** Dataset rows use paths relative to the dataset JSON, bind to the named image, and read annotations by image ID. Ambiguous owners, unresolved identities, and collisions refuse the save with the affected row names. Bare-name rows migrate on first save when uniquely bindable; generated names that are unbindable or collide are refused. Same-file checks use real file identity; network probes stay within the dataset share/remote drive (`libs/coco_io.py:62-93, 212-217, 324-338, 372-386, 478-525, 676-707`).
-- **Release and notices.** CI separates install, test, AI test, and lint jobs; the release workflow uses a fresh pinned build environment, runs tests before packaging, and only publishes for a `v*` tag. Actions are SHA-pinned and jobs have limited permissions (`.github/workflows/ci.yml:9-19, 78-114, 121-163`; `.github/workflows/release.yml:3-35`). The release archive includes the third-party notices and licence texts; the completeness gate checks the manifest. The universal wheel flag was removed. The Linux requirements file now leaves `pyqt5` and `lxml` unpinned.
+- **Release and notices.** CI separates install, test, AI test, and lint jobs; the release workflow uses a fresh pinned build environment, runs tests before packaging, and only publishes for a `v*` tag. The release workflow pins its actions to commit SHAs and sets job permissions (`.github/workflows/release.yml:3-35`). The CI workflow uses version tags and has no permissions block (`.github/workflows/ci.yml:9-19, 78-114, 121-163`). The release archive includes the third-party notices and licence texts; the completeness gate checks the manifest. The universal wheel flag was removed. The Linux requirements file now leaves `pyqt5` and `lxml` unpinned.
 - **Sidecar ownership.** A same-stem sidecar that belongs to another image is not loaded or overwritten. Ownership checks account for case-insensitive paths and aliases; zero file IDs are treated as unknown. Dialogs name sharing images. Moving unreadable or empty shared CreateML asks first (`labelImg.py:345-357, 360-416, 2869-2919`).
 - **Change Save Dir and text files.** Change Save Dir asks before discarding edits. Yes saves; No discards edits and reloads the current image from the selected folder. YOLO labels and class files are read as `utf-8-sig`. Staged YOLO writes fsync and retry (`labelImg.py:2521-2552`; `libs/yolo_io.py:15, 102-123, 281-294, 313-324`).
-- **List navigation.** List mutations reload the intended image after classify, delete, and undo; classify refuses a destination inside the open tree. Empty lists and failed loads leave the list state consistent. Reset All confirms once and restarts through `sys.executable` (`labelImg.py:2631-2675, 3031-3033, 3351-3360`).
-- **AI suggestions and names.** Results wait while a label dialog or drawing blocks suggestion updates. Stale results are dropped. Editing a suggestion promotes it to a committed box; this includes a drag that returns to its starting coordinates when the points changed during the gesture. A sibling `classes.txt` supplies positional class names when model metadata is absent; blank slots are skipped and the status bar reports `N skipped: blank class name` (`libs/assist/controller.py:815-835, 981-1009`).
+- **List navigation.** List mutations reload the intended image after classify, delete, and undo; classify refuses a destination inside the open tree. Empty lists and failed loads leave the list state consistent. After File > Close, Next/Prev move from the closed image's index. A command-line image path that does not exist shows an error dialog. Reset All confirms once and restarts through `sys.executable` (`labelImg.py:2837-2844, 2725-2773, 2184-2194, 3351-3360`).
+- **AI suggestions and names.** Results wait while a label dialog or drawing blocks suggestion updates. Stale results are dropped. Editing a suggestion promotes it to a committed box; this includes a drag that returns to its starting coordinates when the points changed during the gesture. A sibling `classes.txt` supplies positional class names when model metadata is absent; interior blank slots are skipped and the status bar reports `N skipped: blank class name`. Generic `class_N` names are created by the ONNX backend (`libs/inference/yolo_onnx.py:657-658, 889-891, 924-940`).
 - **Shutdown and settings.** Closing waits for inference for a bounded time. Settings are written atomically and restored in memory after a failed write. List changes invalidate cached ranks. A rejected close does not save settings (`labelImg.py:2433-2440, 2497-2502`; `libs/settings.py:25-31`; `libs/inference/service.py:310-321`).
 - **Canvas input.** Verify is present in both beginner and advanced toolbar action lists. Canvas rejects drawn boxes smaller than one canvas pixel. Saving checks only new or edited boxes; if format conversion or edge clamping would leave one smaller than one pixel, the error names the box and coordinates and says to resize it. Return only finalises a closable multi-point shape. Key, wheel, selection, coordinate, and square-drawing focus handling were updated (`labelImg.py:990-999, 1896-1914`; `libs/canvas.py:597-614, 658-676`).
 - **Predefined class file.** Source, pip, and frozen installs resolve the default class file differently. Missing explicit paths are not created; the app reports the missing file and loads no classes. Empty class arguments are treated as omitted. Edit Default Classes writes atomically (`labelImg.py:3440-3458, 3460-3517`).
@@ -27,11 +27,11 @@
 - Change Save Dir has two visible edge cases. After No, the status bar can still say `Loaded <file>` rather than naming the new folder. Yes with an empty destination keeps the just-saved boxes on a clean canvas pointed at that folder. If COCO boxes snap on load and the window becomes dirty immediately, use Export COCO / COCO Save As to carry the displayed boxes to another destination; Change Save Dir is not the transfer path. A legacy classes file with a BOM in the middle of a later line keeps that line distinct (for example `﻿car`), so plain `car` receives a new class ID.
 - In Pascal VOC, a class name containing two consecutive spaces is written with a tab (`'  bus  '` becomes `<name>\tbus\t</name>`). This existing writer behavior is now reachable from AI suggestions because class-name whitespace is preserved.
 - The size refusal at save time can name an accepted AI box; the user may need to resize that committed suggestion before saving.
-- Settings save failures show an error dialog instead of terminating. A symlinked settings file is replaced by a regular file. A read-only settings file saves on POSIX with its mode preserved; on Windows it can fail after retries. A crash between temporary write and replace can leave `~/.labelImg-<id>.tmp`, which can be deleted safely.
+- Settings save failures show an error dialog instead of terminating. A symlinked settings file is replaced by a regular file. A read-only settings file saves on POSIX with its mode preserved; on Windows it can fail after retries. A crash between temporary write and replace can leave `.labelimg-<hex>.tmp` in the target file's directory, which can be deleted safely.
 - Predefined class edits inside pip `site-packages` are overwritten by a pip upgrade before the new code can migrate them; the per-user class file is the persistent location. That per-user file is shared by pip and every frozen exe and outranks an exe-adjacent file in implicit frozen mode. In frozen mode, an explicit class path seeds only a missing exe-adjacent file. Writable explicit files in read-only folders now report an error; symlinked class files are replaced by regular files.
 - Release notices identify bundled Qt LGPL terms. A recipient of the exe may replace or relink the LGPL Qt libraries with a compatible modified version; the corresponding licence texts are in the release notices archive and `third_party_licenses/`. MSVC/UCRT redistributable files appear as notice-only rows. The bundled MSVC/UCRT set mixes `msvcp140` 14.40, `vcruntime140` 14.42, and `MSVCP140_1` 14.51; the source of `msvcp140`, `MSVCP140_1`, and UCRT was not established. LLVM 3.6.2 sub-licences remain a known low-risk gap. A tag push builds and publishes a fresh artifact; it does not publish previously reviewed dispatch bytes.
 - Excluded or unresolved visible items: the translated Japanese and Chinese READMEs remain upstream copies; in-app Help still opens upstream shortcuts/tutorial links. POSIX network detection and the Windows case-sensitive writer round trip remain as described above. The AI menu and action strings have no translations yet. Flat save-dir/stem sharing can still collide with an unscanned same-stem image outside `image_root`. `label_to_csv` tests are skipped by the release job when pandas is unavailable (CI's AI job installs pandas). The frozen exe's explicit class-file path only seeds a missing exe-adjacent file. `--require-hashes`/`--only-binary` and protected tag rules are not configured.
-- Codex-authored tests over Codex-authored code are same-engine regression tests, not an independent oracle.
+- The new tests were written alongside the code they cover. They help catch regressions, but do not independently verify the specification.
 
 ## 2026-12-05 — file operations, model switching, version
 
@@ -42,12 +42,13 @@
   from the old model are dropped, prior uncertainty scores and ranks are cleared,
   sorted images return to their original order, and the status bar reports this.
   A non-string persisted `model/backend` is ignored with a warning and removed
-  when the app closes (`libs/assist/controller.py:323-344, 184-202`, `labelImg.py:2363-2386`).
+  when the app closes (`libs/assist/controller.py:323-344, 184-202`, `labelImg.py:2433-2502`).
 - If closing is refused (Cancel or a failed save), settings are no longer written
   (`labelImg.py:2433-2440`).
 - Delete Image (`Ctrl+Shift+D`) asks for confirmation (default No) and names the
   file, then shows the unsaved-changes prompt. It removes only the image; label
-  files stay. Folder refresh does not prompt a second time (`labelImg.py:2722-2745`).
+  files stay (`labelImg.py:2846-2864`). Folder refresh does not prompt a second time
+  (`labelImg.py:2631-2675`).
 - Double-clicking a file in the list autosaves or shows the unsaved-changes
   prompt before switching. Cancel keeps the current image, edits, and selection
   (`labelImg.py:1349-1383`, `1986-2018`).
@@ -175,9 +176,9 @@
 
 | Metric | Value |
 |---|---|
-| Diff vs upstream | 184 files changed, 53,101 insertions(+), 870 deletions(-) (as of this commit's parent) |
-| Core app (`labelImg.py`) | 2,650 insertions, 416 deletions (as of this commit's parent) |
-| New documentation | `docs/` tree: 20 files, 2,336 lines (Diátaxis: tutorials / how-to / reference / explanation) |
+| Diff vs upstream | 184 files changed, 53,097 insertions(+), 870 deletions(-) (as of commit 9007515) |
+| Core app (`labelImg.py`) | 2,650 insertions, 416 deletions (as of commit 9007515) |
+| New documentation | `docs/`: 20 Markdown files (21 files including `llms.txt`), 2,341 lines (Diátaxis: tutorials / how-to / reference / explanation) |
 | Packaging | reproducible PyInstaller `labelImg.spec` (SPECPATH-anchored, bundles `data/`, surgically bundles onnxruntime + numpy into the exe when `[ai]` is installed at build time — no model weights, but the in-app **Model Settings...** dialog picks the `.onnx` path); optional `ai` extra (`pip install -e ".[ai]"` from this checkout — not published to PyPI under the `labelImg` name) |
 | Tests | 37 `tests/test_*.py` files; full suite: 1,319 passed, 14 skipped, 13 subtests passed |
 | Upstream bugs fixed | 6 crash / silent-failure / data-integrity defects (see table) |
@@ -378,9 +379,8 @@ Effort: **S** small / **M** medium / **L** large.
    (regression-tested with Korean labels).
 3. ~~**[S] CreateML `verified` read from the wrong entry**~~ — **done (2026-07-08)**:
    read from the matching entry (`create_ml_io.py:121`), with multi-image tests.
-4. ~~**[S] Surface CreateML read errors**~~ — **already fixed before this re-audit**: malformed JSON and invalid entries raise a read error rather than appearing as an empty annotation (`libs/create_ml_io.py:14-40`).
-5. **[S] Working *Reset All* restart** — `QProcess.startDetached(__file__)` can't work on
-   Windows or in the frozen exe; use `sys.executable`.
+4. ~~**[S] Surface CreateML read errors**~~ — **already fixed before the current review**: malformed JSON and invalid entries raise a read error rather than appearing as an empty annotation (`libs/create_ml_io.py:14-40`).
+5. ~~**[S] Working *Reset All* restart**~~ — **done**: `reset_all` restarts through `sys.executable` (`labelImg.py:3351-3360`).
 6. **[S] Revisit the 1-px minimum-coordinate clamp** — boxes drawn at the image edge are
    silently shifted from 0 to 1 on save (VOC/YOLO path, `libs/labelFile.py:212`), a
    2015-era faster-rcnn workaround that degrades edge annotations.

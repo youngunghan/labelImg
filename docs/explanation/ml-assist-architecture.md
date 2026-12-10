@@ -392,7 +392,7 @@ VOC/YOLO/CreateML은 **이미지별 사이드카 경로를 유도해서 현재 �
 **해결(구현됨), 두 갈래**:
 
 1. **읽기 시점 무해화** (`libs/assist/controller.py:99-114`, `:184-199`) — `SETTING_MODEL_BACKEND`가 정확히 `'stub'`이면 미설정으로 취급하고 로그를 남긴다(`_LEGACY_IMPLICIT_DEFAULT_BACKEND`). Model Settings... 다이얼로그는 `stub`을 제공하지 않는다. pkl의 `'stub'`은 무시되지만 인-프로세스에서 직접 선택한 값은 계속 동작한다.
-2. **쓰기 시점 절제** (`labelImg.py:2365-2386`) — `closeEvent`는 이제 `self.assist.backend_name`이 참일 때만(즉 실제로 설정된 값일 때만) 쓴다. 아무것도 설정되지 않았으면 그 키를 아예 쓰지 않고, pkl에 남아 있던 레거시 값도 지운다.
+2. **쓰기 시점 절제** (`labelImg.py:2491-2494`) — `closeEvent`는 이제 `self.assist.backend_name`이 참일 때만(즉 실제로 설정된 값일 때만) 쓴다. 아무것도 설정되지 않았으면 그 키를 아예 쓰지 않고, pkl에 남아 있던 레거시 값도 지운다.
 
 두 갈래 다 있어야 하는 이유: (1)만 있으면 pkl의 `'stub'`은 매 실행 무해화될 뿐 계속 남고, (2)만 있으면 이미 오염된 pkl은 못 고친다. 함께 있으면 **반복되는 save/load 사이클에서도** 서로를 되돌리지 않는다 — (1)이 항상 읽기를 방어하므로 (2)가 아직 pkl을 청소하지 못한 한 번의 세션에서도 안전하고, (2)가 결국 pkl 자체를 청소하므로 다음 세션부터는 (1)이 나설 일도 사라진다. → [settings.md](../reference/settings.md), [modules.md](../reference/modules.md).
 

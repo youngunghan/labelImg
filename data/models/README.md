@@ -47,7 +47,7 @@ alternatives below.
    1. the `names` entry in the ONNX file's own metadata (Ultralytics exports
       write one),
    2. a `classes.txt` **next to the model file** -- one line per class slot,
-      read positionally like YOLO classes. Blank lines keep their slot and
+      read positionally like YOLO classes. Interior blank lines keep their slot and
       surrounding whitespace is preserved; detections for blank slots are skipped,
    3. `class_0`, `class_1`, ... if the file has no non-blank class names.
 

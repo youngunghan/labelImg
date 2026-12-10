@@ -51,7 +51,7 @@ g/good·b/bad는 **기본값**일 뿐이다. **File > Edit Classify Categories**
 
 `File → Edit Default Classes`(`Ctrl+Shift+E`, `edit_default_classes`, `labelImg.py:3519`)는 여러 줄 입력창을 띄워 클래스 목록을 받고 **`predefined_classes.txt`를 영구적으로 덮어쓴다**. 저장 후 라벨 히스토리·`w` 라벨 입력창·use-default-label 콤보박스를 즉시 갱신한다. 파일을 직접 편집하지 않고 앱 안에서 클래스를 관리할 수 있다. (메뉴 위치는 File, `labelImg.py:885-888`.)
 
-**클래스 파일 선택:** 소스 실행은 명시한 파일, 아니면 `data/predefined_classes.txt`를 쓴다. pip 실행은 명시 경로가 없으면 `$XDG_CONFIG_HOME/labelImg/predefined_classes.txt`(기본 `~/.config/labelImg/predefined_classes.txt`) 또는 `%APPDATA%\\labelImg\\predefined_classes.txt`를 쓴다. Frozen exe는 암묵 실행에서 사용자 파일을 먼저, 없으면 exe 옆 파일을 쓴다. 명시 경로를 주면 exe 옆 파일을 읽고 편집하며, 그 파일이 아직 없을 때만 명시 파일을 초기 복사 원본으로 쓴다. 상대 `XDG_CONFIG_HOME`은 무시한다. 소스와 pip에서 빠진 명시 경로는 생성하지 않고 오류 대화상자를 표시하며 클래스 목록을 비운다. 빈 경로 인자는 생략으로 취급한다. Edit Default Classes는 선택된 파일에 원자적으로 쓴다. pip 업데이트는 site-packages의 수정 파일을 덮어쓸 수 있다.
+**클래스 파일 선택:** 소스 실행은 명시한 파일, 아니면 `data/predefined_classes.txt`를 쓴다. pip 실행은 명시 경로가 없으면 사용자 파일이 있으면 그것을, 없으면 패키지 기본 파일을 쓴다. 명시 경로가 있으면 그 파일을 편집한다. Frozen exe는 암묵 실행에서 사용자 파일을 먼저 사용하고, 없으면 exe 옆 파일을 쓴다. 명시 경로를 주면 exe 옆 파일을 읽고 편집하며, 그 파일이 아직 없을 때만 명시 파일을 초기 복사 원본으로 쓴다. exe 옆 파일을 만들거나 편집하지 못하면 사용자 파일로 대체한다. 사용자 파일은 `$XDG_CONFIG_HOME/labelImg/predefined_classes.txt`(기본 `~/.config/labelImg/predefined_classes.txt`) 또는 `%APPDATA%\labelImg\predefined_classes.txt`다. 상대 `XDG_CONFIG_HOME`과 상대 `APPDATA`는 무시한다. 소스와 pip에서 빠진 명시 경로는 생성하지 않고 오류 대화상자를 표시하며 클래스 목록을 비운다. 빈 경로 인자는 생략으로 취급한다. Edit Default Classes는 선택된 파일에 원자적으로 쓴다. pip 업데이트는 site-packages의 수정 파일을 덮어쓸 수 있다.
 
 ## 고급 모드 (`Ctrl+Shift+A`)
 

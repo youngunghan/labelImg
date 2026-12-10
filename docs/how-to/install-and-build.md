@@ -10,8 +10,7 @@
   wheel이 있어 pip는 3.8에서 호환되는 이전 버전을 고른다. CI는 Python 3.8, 3.9, 3.12에서 기본 의존성을
   설치하고 테스트 스위트를 실행하며, `[ai]`는 3.12에서만 검증한다.
 - `pyqt5`, `lxml`.
-- `requirements/requirements-linux-python3.txt` lists unpinned PyQt5 and lxml dependencies. The old
-  `pyqt5==5.14.1` and `lxml==4.9.1` pins were removed.
+- `requirements/requirements-linux-python3.txt`에는 PyQt5와 lxml 의존성이 버전 고정 없이 적혀 있다.
 - **선택 extra `[ai]`**: `onnxruntime>=1.15`, `numpy`(`setup.py:28-30`, `EXTRA_DEP`). AI 자동 라벨링의
   실제 ONNX 모델 백엔드(`libs/inference/yolo_onnx.py`)에만 필요하고 기본 설치(`REQUIRED_DEP`)에는
   들어가지 않는다 — 설치 안 해도 `pyqt5`+`lxml`만으로 앱은 완전히 동작한다. 다만 기본 설치는
@@ -138,7 +137,7 @@ code 3). 이 포크는 순수 CPU 추론만 쓰고 학습/양자화/변환기-�
 실제로 필요한 hiddenimports 몇 개만 골라 쓰고, `torch`/`onnxruntime.training`/`onnxruntime.quantization`/
 `onnxruntime.transformers`는 `Analysis(excludes=[...])`로 명시적으로 제외한다(`labelImg.spec:47-79`).
 `onnxruntime`이 빌드 환경에 없으면(기본 설치) 이 블록은 통째로 건너뛰고, `data/` 번들 등 나머지는 그대로인
-평범한(AI 비활성) exe가 만들어진다 — 빌드 실패가 아니라 런타임에 AI 메뉴가 꺼진 채로 동작한다.
+평범한 exe가 만들어진다. 모델을 설정하기 전까지 모델 종속 AI 액션은 비활성 상태다.
 
 > ⚠️ **exe에는 여전히 모델 가중치가 들어있지 않다.** 이 번들은 *런타임*(onnxruntime 자체)일 뿐, `.onnx`
 > 가중치 파일이 아니다(라이선스 이유는 [`data/models/README.md`](../../data/models/README.md) 참고). 배포된

@@ -134,6 +134,8 @@ Build from source
 This fork requires Python 3.8 or later and PyQt5. Python 2 and PyQt4 are not
 supported.
 
+The upstream Python 2 / Qt4 Docker image cannot run this fork.
+
 The **Python 3.8+** floor comes from ``[ai]``'s ``onnxruntime>=1.15`` (pip selects
 an older compatible wheel on 3.8). CI tests with base dependencies on 3.8, 3.9, and
 3.12, and with ``[ai]`` only on 3.12.
@@ -364,14 +366,14 @@ and pip installs. Edit Default Classes writes to the resolved persistent class f
 In this fork you can also edit the class list in-app via File > Edit Default
 Classes (Ctrl+Shift+E); changes are saved atomically. Source mode writes the
 explicit class-file argument when supplied, otherwise ``data/predefined_classes.txt``.
-Pip mode uses the explicit argument when supplied, otherwise the per-user file
+Pip mode uses the explicit argument when supplied, otherwise the per-user file if it exists, or the package default file
 ``$XDG_CONFIG_HOME/labelImg/predefined_classes.txt`` (default
 ``~/.config/labelImg/predefined_classes.txt``) or
-``%APPDATA%\\labelImg\\predefined_classes.txt``. Frozen mode without an explicit
+``%APPDATA%\labelImg\predefined_classes.txt``. Frozen mode without an explicit
 argument prefers the per-user file, then the exe-adjacent file. With an explicit
 argument it reads and edits the exe-adjacent file; the argument seeds that file
 only when it is missing. Relative
-``XDG_CONFIG_HOME`` is ignored. In source and pip mode, a missing explicit path
+Relative ``XDG_CONFIG_HOME`` and ``APPDATA`` values are ignored. In source and pip mode, a missing explicit path
 is not created; the app shows an error and loads no classes from it. An empty class-file argument is
 treated as omitted. A frozen exe with an explicit path only seeds a missing
 exe-adjacent file. A pip upgrade replaces edits made in site-packages; only the
@@ -468,8 +470,6 @@ How to reset the settings
 Reset All and deleting `.labelImgSettings.pkl` reset UI settings only. They do not
 change the class list. Edit it with File > Edit Default Classes (Ctrl+Shift+E).
 
-These actions do not change classes. Use File > Edit Default Classes (Ctrl+Shift+E)
-to edit the active class file.
 
 
 How to contribute
@@ -495,12 +495,11 @@ Related and additional tools
 1. `Label Studio <https://github.com/heartexlabs/label-studio>`__ to label images, text, audio, video and time-series data for machine learning and AI
 2. `ImageNet Utils <https://github.com/tzutalin/ImageNet_Utils>`__ to
    download image, create a label text for machine learning, etc
-3. The upstream Python 2 / Qt4 Docker image cannot run this fork.
-4. `Generating the PASCAL VOC TFRecord files <https://github.com/tensorflow/models/blob/4f32535fe7040bb1e429ad0e3c948a492a89482d/research/object_detection/g3doc/preparing_inputs.md#generating-the-pascal-voc-tfrecord-files>`__
-5. `App Icon based on Icon by Nick Roach (GPL) <https://www.elegantthemes.com/>`__
-6. `Setup python development in vscode <https://tzutalin.blogspot.com/2019/04/set-up-visual-studio-code-for-python-in.html>`__
-7. `The link of this project on iHub platform <https://code.ihub.org.cn/projects/260/repository/labelImg>`__
-8. `Convert annotation files to CSV format or format for Google Cloud AutoML <https://github.com/tzutalin/labelImg/tree/master/tools>`__
+3. `Generating the PASCAL VOC TFRecord files <https://github.com/tensorflow/models/blob/4f32535fe7040bb1e429ad0e3c948a492a89482d/research/object_detection/g3doc/preparing_inputs.md#generating-the-pascal-voc-tfrecord-files>`__
+4. `App Icon based on Icon by Nick Roach (GPL) <https://www.elegantthemes.com/>`__
+5. `Setup python development in vscode <https://tzutalin.blogspot.com/2019/04/set-up-visual-studio-code-for-python-in.html>`__
+6. `The link of this project on iHub platform <https://code.ihub.org.cn/projects/260/repository/labelImg>`__
+7. `Convert annotation files to CSV format or format for Google Cloud AutoML <https://github.com/tzutalin/labelImg/tree/master/tools>`__
 
 
 

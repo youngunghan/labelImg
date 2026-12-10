@@ -22,10 +22,11 @@ python label_to_csv.py -p <bucket_prefix> -l <labels_root> -m <txt|xml> [-c <cla
 | `-p` / `--prefix` | ✅ | GCS 버킷 프리픽스. 이미지 URI를 `gs://{prefix}/...`로 구성 |
 | `-l` / `--location` | ✅ | 라벨 루트 디렉터리 |
 | `-m` / `--mode` | ✅ | `txt`(YOLO) 또는 `xml`(VOC) |
-| `-c` / `--classes` | | 클래스 파일(기본 `../data/predefined_classes.txt`) — txt 모드의 인덱스→이름 매핑 |
+| `-c` / `--classes` | | 클래스 파일 — 생략하면 `<labels_root>/classes.txt`, 없으면 `../data/predefined_classes.txt`(현재 작업 디렉터리 기준)를 사용한다 |
 | `-o` / `--output` | | 출력 CSV 경로(기본값: `res.csv`) |
 
-`-c`를 생략하면 저장소 루트의 `data/predefined_classes.txt`를 사용한다.
+`-c`를 생략하면 먼저 `<labels_root>/classes.txt`를 사용한다. 그 파일이 없으면
+현재 작업 디렉터리 기준 상대 경로 `../data/predefined_classes.txt`를 사용한다.
 클래스 파일과 라벨 TXT는 `utf-8-sig`로 읽으므로 BOM을 허용한다. YOLO 행은
 공백 기준으로 나누며, 사전 범위 밖의 class ID는 변환 오류로 거부한다.
 

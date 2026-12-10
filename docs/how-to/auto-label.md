@@ -47,7 +47,7 @@ MIT 사용자가 기대하지 않는 라이선스 의무가 딸려온다. 그래
 - **Backend**: `사용 안 함`(AI 끄기) 또는 `YOLO (ONNX)`. `stub`(가짜 검출기, 테스트 전용)은 **의도적으로
   선택지에 없다** — 골라도 다음 실행에서 미설정으로 취급되는 값이라 UI로 노출하면 사용자가 고른 게
   조용히 무효화되는 모순이 생긴다(`_LEGACY_IMPLICIT_DEFAULT_BACKEND`, 아래
-  [§기본 상태](#기본-상태-미설정-시-ai-메뉴는-꺼져-있다)의 `StubBackend` 설명 참고).
+  [§기본 상태](#기본-상태-미설정-시-모델-관련-ai-액션은-비활성화된다)의 `StubBackend` 설명 참고).
 - **Model path (.onnx)**: 직접 입력하거나 **Browse...** 버튼(`QFileDialog.getOpenFileName`, `*.onnx`로
   필터링)으로 고른다. 이 앱에는 모델 가중치가 들어있지 않다는 안내와
   [`data/models/README.md`](../../data/models/README.md) 링크가 다이얼로그 안에 함께 있다.
@@ -116,9 +116,9 @@ settings.save()
 앱은 출력 레이아웃을 자동 판별하며 설정 UI에서 `layout`, 입력 크기, 클래스 이름을 덮어쓸 수 없다.
 이 값들은 `build_backend`/`YoloOnnxBackend`를 직접 호출하는 코드에서만 지정할 수 있다.
 앱은 ONNX 메타데이터의 `names`가 없으면 모델 파일 옆 `classes.txt`를 줄 위치대로 읽는다.
-BOM은 허용되고 빈 줄은 클래스 ID 위치로 남으며 이름의 공백은 보존된다. 빈 슬롯의 검출은
+BOM은 허용되고 내부 빈 줄은 클래스 ID 위치로 남으며 이름의 공백은 보존된다. 빈 슬롯의 검출은
 건너뛰며 상태바에 `N skipped: blank class name`이 표시된다. 파일에 비공백 이름이 없으면
-`class_N` 이름을 사용한다(`libs/assist/controller.py:834`).
+`class_N` 이름을 사용한다(`libs/inference/yolo_onnx.py:657-658, 889-891, 924-940`).
 
 `[ai]` extra(`pip install -e ".[ai]"`)가 설치돼 있지 않으면(또는 `model_path`가 없거나 파일이
 깨졌으면) `yolo_onnx` 백엔드는 그냥 구성에 실패하고 **AI 액션이 비활성화**된다 — 크래시하지 않는다(아래 참고).

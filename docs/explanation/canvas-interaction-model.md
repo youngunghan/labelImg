@@ -9,7 +9,7 @@
 ## 두 모드
 
 ```python
-CREATE, EDIT = list(range(2))   # canvas.py:34
+CREATE, EDIT = list(range(2))   # canvas.py:35
 ```
 
 - `drawing()` = `mode == CREATE`, `editing()` = `mode == EDIT` (`canvas.py:90-94`). 초기 모드는 EDIT.
@@ -22,14 +22,14 @@ CREATE, EDIT = list(range(2))   # canvas.py:34
 
 1. **버튼 누름**(`mousePressEvent` → `handle_drawing` 1차, `canvas.py:263-265`, `334-340`): `current = Shape()`를 만들고 시작점을 `add_point`, 미리보기선 `line`을 `[pos, pos]`로 초기화, `drawingPolygon.emit(True)`.
 2. **드래그**(`mouseMoveEvent`, `canvas.py:113-167`): `line[1]`을 현재 위치로 갱신해 고무줄 사각형을 그린다. 픽셀맵 밖이면 좌표를 `[0,max]`로 클리핑한다. (시작점 흡인 `close_enough` 분기는 `len(current) > 1`을 요구하는데 드래그 중 `current`는 시작점 1개뿐이라 이 플로우에선 도달하지 않는다 — 과거 다각형 도구의 흔적.)
-3. **버튼 놓음**(`mouseReleaseEvent` → `handle_drawing` 2차, `canvas.py:294-297`, `322-333`): 시작점과 놓은 지점(`line[1]`)을 대각으로 보고 `(max_x,min_y)`,`(target)`,`(min_x,max_y)` 세 점을 추가해 4점을 채운 뒤 `finalise`. **제자리 클릭**(이동 없이 누르고 놓기)은 4점이 모두 같아져 `finalise`의 1픽셀 미만 크기 가드(`canvas.py:597-606`)에 걸려 버려지고 `drawingPolygon(False)`가 emit되며, beginner 모드(기본)에선 `toggle_drawing_sensitive`(`labelImg.py:1376-1384`)가 CREATE 모드 자체를 취소하고 EDIT로 되돌린다.
+3. **버튼 놓음**(`mouseReleaseEvent` → `handle_drawing` 2차, `canvas.py:307-313`, `339-357`): 시작점과 놓은 지점(`line[1]`)을 대각으로 보고 `(max_x,min_y)`,`(target)`,`(min_x,max_y)` 세 점을 추가해 4점을 채운 뒤 `finalise`. **제자리 클릭**(이동 없이 누르고 놓기)은 4점이 모두 같아져 `finalise`의 1픽셀 미만 크기 가드(`canvas.py:597-606`)에 걸려 버려지고 `drawingPolygon(False)`가 emit되며, beginner 모드(기본)에선 `toggle_drawing_sensitive`(`labelImg.py:1376-1384`)가 CREATE 모드 자체를 취소하고 EDIT로 되돌린다.
 4. **finalise**(`canvas.py:597-614`): 캔버스 좌표에서 폭 또는 높이가 1픽셀 미만이면 버리고, 아니면 `current.close()` 후 `shapes`에 추가하고 `newShape.emit()`한다. 라벨 입력을 취소하면 MainWindow가 `cancel_new_shape`(`canvas.py:734-737`)를 호출해 추가된 박스를 제거한다.
 
 `Esc`는 그리던 박스를 취소하고, `Return`은 현재 도형이 3개 이상의 점을 가져 닫을 수 있을 때만 `finalise`한다. 드래그로 만드는 박스는 점 하나만 보유하므로 Return으로 확정되지 않는다(`canvas.py:362-363, 667-676`).
 
 ### 정사각형 그리기(draw_square)
 
-`Ctrl` 키를 누르고 있으면(MainWindow의 `keyPressEvent`/`keyReleaseEvent`가 `set_drawing_shape_to_square` 토글, `labelImg.py:1094-1101`) 그리기 중 `line[1]`이 시작점 기준 정사각형 좌표로 강제된다(`canvas.py:150-157`). 포커스를 잃거나 창이 비활성화되면 캔버스는 옵션의 체크 상태로 돌아간다(`canvas.py:85-87`, `labelImg.py:1088-1092,3877-3883`).
+`Ctrl` 키를 누르고 있으면(MainWindow의 `keyPressEvent`/`keyReleaseEvent`가 `set_drawing_shape_to_square` 토글, `labelImg.py:1094-1101`) 그리기 중 `line[1]`이 시작점 기준 정사각형 좌표로 강제된다(`canvas.py:155-166`). 포커스를 잃거나 창이 비활성화되면 캔버스는 옵션의 체크 상태로 돌아간다(`canvas.py:85-87`, `labelImg.py:1088-1092,3877-3883`).
 
 ## EDIT 모드 — 선택·이동·정점편집
 
@@ -42,7 +42,7 @@ CREATE, EDIT = list(range(2))   # canvas.py:34
   - 둘 다 아니면 → **패닝**(`scrollRequest` 두 방향 emit).
 - **우클릭 드래그**(`canvas.py:170-178`): 선택 도형의 **그림자 복사본**(`selected_shape_copy`)을 만들어 이동한다. 마우스를 떼면 컨텍스트 메뉴로 "여기에 복사/이동"을 확정하거나 취소한다(`mouseReleaseEvent`, `canvas.py:280-300`). 비파괴 편집 UX다.
 
-정점 이동은 경계 클리핑되고, 인접 두 정점이 축별로 동반 이동해 어느 모드에서든 직사각형이 유지된다(`bounded_move_vertex`, `canvas.py:402-436`; 클리핑 403-407, 인접 정점 동반 이동 423-434). `draw_square` 모드에선 추가로 대각 반대 정점을 고정점으로 목표 위치가 정사각형 좌표로 강제된다(`canvas.py:411-419`). 방향키는 선택 도형을 1픽셀씩 이동한다(`move_one_pixel`, `canvas.py:688-701`).
+정점 이동은 경계 클리핑되고, 인접 두 정점이 축별로 동반 이동해 어느 모드에서든 직사각형이 유지된다(`bounded_move_vertex`, `canvas.py:420-458`; 클리핑 `canvas.py:425-429`, 인접 정점 동반 이동 `canvas.py:445-458`). `draw_square` 모드에선 추가로 대각 반대 정점을 고정점으로 목표 위치가 정사각형 좌표로 강제된다(`canvas.py:431-437`). 방향키는 선택 도형을 1픽셀씩 이동한다(`move_one_pixel`, `canvas.py:688-701`).
 
 > **사각형 가정**: 이동·정점 로직은 `shape[1]`/`shape[3]` 같은 인덱스로 대각 꼭짓점에 접근하고 `(index+2)%4` 산술을 쓴다 — 모두 4꼭짓점 박스를 전제한다. `drawingPolygon`·`finalise`·`set_open/close` 같은 polygon 용어는 과거 다각형 도구의 흔적이며 현재는 사실상 rectangle 전용으로 동작한다. `close_enough` 흡인 분기(`canvas.py:142`, `epsilon=24.0`)는 `len(current) > 1`을 요구하는데, 사각형 플로우에선 그리는 동안 `current`가 항상 점 1개(나머지 3점은 두 번째 `handle_drawing` 호출이 추가한 즉시 `finalise`되어 `current`가 비워짐, `canvas.py:332-335`)라 실행되지 않는다 — `drawingPolygon` 등과 마찬가지로 과거 다각형 도구의 흔적이다.
 
