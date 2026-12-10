@@ -192,6 +192,38 @@ def test_classify_discards_dirty_edits_without_writing_and_leaves_successor_clea
     assert not session.errors
 
 
+@pytest.mark.parametrize('failure_mode', ['missing-source', 'unreadable-image'])
+def test_classify_discarded_edit_stays_clean_after_failed_move(
+        tmp_path, open_session, monkeypatch, failure_mode):
+    root = tmp_path / 'photos'
+    first, _ = _make_images(root, 'a.png', 'b.png')
+    first_label = first.with_suffix('.xml')
+    _voc_file(first_label, first, 'original')
+    original = first_label.read_bytes()
+    session = open_session(root, root)
+    window = session.window
+    _edit(session, ['original'], 'pending')
+    prompts = []
+    _answer_prompt(monkeypatch, prompts, QMessageBox.No)
+
+    def delete_source_then_fail(source, destination):
+        if source == str(first):
+            if failure_mode == 'missing-source':
+                os.remove(source)
+            else:
+                first.write_bytes(b'invalid image')
+            raise OSError('injected move failure after deleting source')
+        return shutil.move(source, destination)
+
+    monkeypatch.setattr(shutil, 'move', delete_source_then_fail)
+    window.classify_current_image('good')
+
+    assert prompts == ['prompt']
+    assert window.dirty is False and window.file_path is None
+    assert first_label.read_bytes() == original
+    assert not list(root.with_name('photos_good').glob('*.xml'))
+
+
 def test_directory_rescan_uses_clamped_index_when_preferred_path_is_absent(
         tmp_path, open_session):
     root = tmp_path / 'photos'
@@ -408,7 +440,7 @@ class TestClassifyWorkflow(unittest.TestCase):
         category = '검수 % 완료'
         self.launch(classify_targets=[('p', category)])
         [action] = self.win.classify_actions
-        self.assertIn(category, action.text())
+        self.assertEqual('Classify %s (p → _%s)' % (category.capitalize(), category), action.text())
         self.assertIn('p', action.shortcut().toString().lower())
 
         self.win.classify_current_image(category)

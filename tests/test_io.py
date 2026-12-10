@@ -40,10 +40,12 @@ def test_create_ml_write_and_read_round_trip(tmp_path):
     data = json.loads(output_file.read_text(encoding='utf-8'))[0]
     assert data['verified'] is True
     assert data['image'] == image_path.name
+    assert len(data['annotations']) == len(shapes)
     assert data['annotations'][1]['coordinates'] == {
         'x': 297.5, 'y': 307.5, 'width': 105, 'height': 115,
     }
     restored = CreateMLReader(str(output_file), str(image_path)).get_shapes()
+    assert len(restored) == len(shapes)
     assert restored[1][0] == 'face'
     assert restored[1][1] == [(245, 250), (350, 250), (350, 365), (245, 365)]
 

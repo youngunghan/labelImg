@@ -150,8 +150,9 @@ def test_failure_delivery_is_deferred_and_restarts_for_each_queued_failure():
     service._emit_failed_deferred('second', 'two')
 
     assert failures == []
-    app.processEvents()
-    app.processEvents()
+    deadline = monotonic() + 2
+    while len(failures) < 2 and monotonic() < deadline:
+        app.processEvents()
     assert failures == [('first', 'one'), ('second', 'two')]
 
 
