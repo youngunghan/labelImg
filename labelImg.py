@@ -984,8 +984,8 @@ class MainWindow(QMainWindow, WindowMixin):
         # Custom context menu for the canvas widget:
         add_actions(self.canvas.menus[0], self.actions.beginnerContext)
         add_actions(self.canvas.menus[1], (
-            action('&Copy here', self.copy_shape),
-            action('&Move here', self.move_shape)))
+            action(self.string_bundle.get_string('str5CopyHere'), self.copy_shape),
+            action(self.string_bundle.get_string('str5MoveHere'), self.move_shape)))
 
         self.tools = self.toolbar('Tools')
         self.actions.beginner = (
@@ -1505,7 +1505,7 @@ class MainWindow(QMainWindow, WindowMixin):
         item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
         item.setCheckState(Qt.Checked)
         if shape.coco_crowd:
-            item.setToolTip('Read-only COCO crowd annotation')
+            item.setToolTip(self.string_bundle.get_string('str5CocoCrowdTooltip'))
         item.setBackground(generate_color_by_text(shape.label))
         self.items_to_shapes[item] = shape
         self.shapes_to_items[shape] = item
@@ -3683,21 +3683,21 @@ class MainWindow(QMainWindow, WindowMixin):
 
     def _choose_annotation(self):
         dialog = QDialog(self)
-        dialog.setWindowTitle('Choose annotation for this image')
+        dialog.setWindowTitle(self.string_bundle.get_string('str5ChooseAnnotationTitle'))
         layout = QVBoxLayout(dialog)
         if self.dirty:
-            layout.addWidget(QLabel('Loading the selected file will replace your unsaved edits.', dialog))
+            layout.addWidget(QLabel(self.string_bundle.get_string('str5ChooseAnnotationUnsaved'), dialog))
         choices = QListWidget(dialog)
         primary = any(choice.location == 'primary' for choice in self._annotation_choices)
         for item in self._annotation_choices:
             state = item.state
             if item.location == 'legacy' and primary:
-                state = 'legacy, masked by primary' + (', ' + state if state != 'not read' else '')
+                state = self.string_bundle.get_string('str5LegacyMaskedByPrimary') + (', ' + state if state != 'not read' else '')
             choices.addItem('%s (%s, %s)' % (item.path, _FORMAT_NAMES[item.format], state))
         choices.setCurrentRow(0)
         layout.addWidget(choices)
         buttons = QDialogButtonBox(QDialogButtonBox.Cancel, parent=dialog)
-        load = buttons.addButton('Load selected', QDialogButtonBox.AcceptRole)
+        load = buttons.addButton(self.string_bundle.get_string('str5LoadSelected'), QDialogButtonBox.AcceptRole)
         load.clicked.connect(dialog.accept)
         buttons.rejected.connect(dialog.reject)
         layout.addWidget(buttons)

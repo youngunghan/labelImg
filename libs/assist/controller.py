@@ -354,7 +354,7 @@ class AssistController(QObject):
             self.restore_original_order()
         self._interactive_generation += 1
         self.clear_suggestions()  # also calls refresh_actions()
-        status = 'Uncertainty scores cleared.'
+        status = _get_string(self.app, 'str5UncertaintyScoresCleared')
         if model_status:
             status = '%s %s' % (model_status, status)
         self.app.status(status)
@@ -728,7 +728,7 @@ class AssistController(QObject):
             return False
         file_path = self.app.file_path
         if not file_path:
-            self.app.status('Open an image before running the model.')
+            self.app.status(_get_string(self.app, 'str5OpenImageBeforeModel'))
             return False
 
         # Re-running replaces the previous round rather than stacking a second
@@ -740,10 +740,10 @@ class AssistController(QObject):
         # thread never touches a Qt object the UI may repaint or free under it.
         image = to_model_image(self.app.image)
         if image is None:
-            self.app.status('No image data to run the model on.')
+            self.app.status(_get_string(self.app, 'str5NoImageDataForModel'))
             return False
 
-        self.app.status('Running the model on %s...' % file_path)
+        self.app.status(_get_string(self.app, 'str5RunningModelOn') % file_path)
         # Tag this dispatch with its new generation so it supersedes any
         # outstanding interactive request, including one for the same image.
         return self._dispatch_request('interactive', file_path, image,
@@ -828,10 +828,10 @@ class AssistController(QObject):
                                    detection.class_id)
             skipped = len(detections) - len(self._detections)
             self._sync_suggestions()
-            message = ('%d suggestion(s) at >=%s (%d found)'
+            message = (_get_string(self.app, 'str5SuggestionsFound')
                        % (len(self._shapes), self._threshold_text(), len(detections)))
             if skipped:
-                message += ', %d skipped: blank class name' % skipped
+                message += _get_string(self.app, 'str5SuggestionsSkippedBlankClass') % skipped
             self.app.status(message)
         self.refresh_actions()
 
@@ -854,7 +854,7 @@ class AssistController(QObject):
             return
         if not (self._request_is_current(generation, token) and self._is_current(image_path)):
             return
-        self.app.status('Model failed: %s' % reason)
+        self.app.status(_get_string(self.app, 'str5ModelFailed') % reason)
         self.refresh_actions()
 
     def _is_current(self, image_path):
@@ -994,7 +994,7 @@ class AssistController(QObject):
         """Promote every suggestion to a real box. This is what makes them saveable."""
         shapes = self.provisional_shapes()
         if not shapes:
-            self.app.status('No suggestions to accept.')
+            self.app.status(_get_string(self.app, 'str5NoSuggestionsToAccept'))
             return 0
 
         self._forget()
@@ -1004,20 +1004,20 @@ class AssistController(QObject):
 
         self.app.set_dirty()  # they are part of the document now
         self.app.canvas.update()
-        self.app.status('Accepted %d suggestion(s).' % len(shapes))
+        self.app.status(_get_string(self.app, 'str5AcceptedSuggestions') % len(shapes))
         self.refresh_actions()
         return len(shapes)
 
     def reject_all(self, _value=False):
         shapes = self.provisional_shapes()
         if not shapes:
-            self.app.status('No suggestions to reject.')
+            self.app.status(_get_string(self.app, 'str5NoSuggestionsToReject'))
             return 0
 
         for shape in shapes:
             self._remove_shape(shape, mark_dirty=True)
         self._forget()
-        self.app.status('Rejected %d suggestion(s).' % len(shapes))
+        self.app.status(_get_string(self.app, 'str5RejectedSuggestions') % len(shapes))
         self.refresh_actions()
         return len(shapes)
 
@@ -1124,7 +1124,7 @@ class AssistController(QObject):
         # as maximally uncertain rather than wedging the run).
         images = list(self.app.m_img_list)
         if not images:
-            self.app.status('Open a directory with images before scoring.')
+            self.app.status(_get_string(self.app, 'str5OpenDirectoryBeforeScoring'))
             return False
 
         self._batch_snapshot = images
@@ -1163,7 +1163,7 @@ class AssistController(QObject):
         # is dropped even if a new run starts (and flips _batch_active back
         # to True) before that result arrives -- see on_prediction_ready.
         self._batch_generation += 1
-        self.app.status('Uncertainty scoring cancelled (%d/%d image(s) scored).'
+        self.app.status(_get_string(self.app, 'str5ScoringCancelled')
                         % (scored, total))
         self.refresh_file_list()
         self.refresh_actions()
@@ -1182,7 +1182,7 @@ class AssistController(QObject):
 
         path = self._batch_snapshot[self._batch_index]
         self._batch_current_path = path
-        self.app.status('Scoring %d/%d...' % (self._batch_index + 1, self._batch_total))
+        self.app.status(_get_string(self.app, 'str5ScoringProgress') % (self._batch_index + 1, self._batch_total))
 
         image = self._load_model_image(path)
         if image is None:
@@ -1263,7 +1263,7 @@ class AssistController(QObject):
         # this keeps the invariant explicit rather than relying on that) is
         # recognised as stale rather than matching a future run by accident.
         self._batch_generation += 1
-        self.app.status('Scored %d image(s) for uncertainty (%d failed).'
+        self.app.status(_get_string(self.app, 'str5ScoredImagesSummary')
                         % (scored - self._batch_failed, self._batch_failed))
         self.refresh_file_list()
         self.refresh_actions()
@@ -1311,20 +1311,20 @@ class AssistController(QObject):
         did reach.
         """
         if self._batch_active:
-            self.app.status('Wait for uncertainty scoring to finish (or cancel it) '
-                            'before sorting.')
+            self.app.status(_get_string(self.app, 'str5WaitBeforeSorting')
+                            )
             return False
         if not self._has_successful_scores():
-            self.app.status('Score the folder first (AI > Score Folder for '
-                            'Active Learning).')
+            self.app.status(_get_string(self.app, 'str5ScoreFolderFirst')
+                            )
             return False
 
         self._reorder(self._sort_key)
         self._sort_active = True
         unscored = sum(1 for p in self.app.m_img_list if p not in self._uncertainty)
-        self.app.status('Sorted %d image(s) by uncertainty, most uncertain first '
-                        '(%d unscored at the end).'
-                        % (len(self.app.m_img_list), unscored))
+        self.app.status(
+            _get_string(self.app, 'str5SortedImagesSummary')
+            % (len(self.app.m_img_list), unscored))
         return True
 
     def _has_successful_scores(self):
@@ -1348,11 +1348,11 @@ class AssistController(QObject):
         by on_directory_scanned at the same moment _uncertainty was cleared.
         """
         if self._batch_active:
-            self.app.status('Wait for uncertainty scoring to finish (or cancel it) '
-                            'before restoring order.')
+            self.app.status(_get_string(self.app, 'str5WaitBeforeRestore')
+                            )
             return False
         if self._original_order is None:
-            self.app.status('Nothing to restore.')
+            self.app.status(_get_string(self.app, 'str5NothingToRestore'))
             return False
 
         order_index = {path: i for i, path in enumerate(self._original_order)}
@@ -1363,7 +1363,7 @@ class AssistController(QObject):
         # MainWindow's).
         self._reorder(lambda path: order_index.get(path, len(order_index)))
         self._sort_active = False
-        self.app.status('Restored filesystem order.')
+        self.app.status(_get_string(self.app, 'str5RestoredFilesystemOrder'))
         return True
 
     def reapply_sort_if_active(self):
@@ -1569,8 +1569,8 @@ class AssistController(QObject):
             return
         ranks = self._ranks()
         rank = ranks.get(path)
-        label = 'unranked' if rank is None else 'rank %d/%d' % (rank, len(ranks))
-        self._score_label.setText('Uncertainty %.2f (%s)' % (score, label))
-        self._score_label.setToolTip(
-            'Active-learning uncertainty score for the open image -- '
-            'higher means the model is less sure, i.e. more worth reviewing.')
+        label = (_get_string(self.app, 'str5Unranked') if rank is None else _get_string(self.app, 'str5RankLabel') % (rank, len(ranks)))
+        self._score_label.setText(_get_string(self.app, 'str5UncertaintyScoreLabel') % (score, label))
+        self._score_label.setToolTip(_get_string(self.app, 'str5UncertaintyScoreTooltip'))
+
+def _get_string(app, key): from libs import resources, stringBundle; return (getattr(app, 'string_bundle', None) or stringBundle.StringBundle.get_bundle('en')).get_string(key)
