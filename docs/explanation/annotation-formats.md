@@ -62,7 +62,7 @@ COCO는 `images[]`·`annotations[]`·`categories[]`에 여러 이미지의 데�
 - 이미지 키는 **basename이 아니라 데이터셋 파일 기준 상대경로**다(`dataset_relative_name`, `libs/coco_io.py:62-97`). labelImg는 폴더를 재귀 스캔하므로 `train/0001.jpg`와 `val/0001.jpg`가 같은 파일명을 가져도 별도 이미지로 식별한다. 다른 도구가 남긴 bare-basename 항목은 후보가 유일할 때만 채택·마이그레이션한다(`libs/coco_io.py:478-526`).
 - 새 박스와 위치·크기를 바꾼 박스는 `[x, y, width, height]`의 `bbox`, `width * height`의 `area`, `iscrowd: 0`으로 쓴다(`libs/coco_io.py:715-718`). 기존에 변경하지 않은 행의 `iscrowd`와 나머지 필드는 유지된다.
 - `category_id ↔ name` 매핑은 병합에도 **안정적**이다 — `sync_categories`(`libs/coco_io.py:639-651`)는 파일에 이미 있는 이름은 기존 id를 재사용하고, 새 이름에만 다음 id를 새로 붙인다. 매 저장마다 카테고리를 다시 번호 매기면 이미 저장된 다른 이미지의 주석이 조용히 재라벨링되기 때문이다.
-- COCO 스키마에는 `difficult`/`verified` 슬롯이 없다 — 둘 다 저장 시 폐기되고(`add_bnd_box`가 difficult를 받아도 버림, `libs/coco_io.py:630-637`; writer에 verified 필드 자체가 없음) 읽을 때는 항상 `False`로 돌아온다(`libs/coco_io.py:864`). `verify_image`가 COCO 포맷일 때 이 사실을 상태바로 알린다(`labelImg.py:2533-2556`).
+- COCO 스키마에는 `difficult`/`verified` 슬롯이 없다 — 둘 다 저장 시 폐기되고(`add_bnd_box`가 difficult를 받아도 버림, `libs/coco_io.py:630-637`; writer에 verified 필드 자체가 없음) 읽을 때는 항상 `False`로 돌아온다(`libs/coco_io.py:864`). `verify_image` / `_verify_coco_image`가 COCO에서 이 사실을 상태바로 알린다(`labelImg.py:2677-2723`; COCO 상태바 알림 `:2721-2722`).
 
 CreateML과 COCO는 `.json` 확장자를 공유한다. 사이드카와 Open Annotation은 최상위 객체에 `images`·`annotations`·`categories` 중 한 키라도 있으면 COCO로 읽고, 그 외에는 CreateML 리스트를 기대한다.
 
@@ -81,9 +81,9 @@ writer 인터페이스는 완전히 대칭이 아니다. `PascalVocWriter`·`YOL
 ## 설계상 함정 / 비대칭 (요약)
 
 - VOC는 difficult를 보존한다. YOLO·CreateML·COCO는 다시 읽을 때 모든 박스의 difficult가 `False`다.
-- **verified 비대칭**: VOC(XML 속성)·CreateML(JSON 필드)만 verified를 저장한다. YOLO는 애초에 슬롯이 없고, COCO는 슬롯이 없어 폐기된다(`verify_image`가 COCO일 때 상태바로 알림, `labelImg.py:2533-2556`).
+- **verified 비대칭**: VOC(XML 속성)·CreateML(JSON 필드)만 verified를 저장한다. YOLO는 애초에 슬롯이 없고, COCO는 슬롯이 없어 폐기된다(`verify_image`와 `_verify_coco_image`, `labelImg.py:2677-2723`; COCO 상태바 알림 `:2721-2722`).
 - **색상은 어떤 포맷에도 안 들어간다**: `format_shape`는 색을 직렬화하지만 어떤 writer도 색을 기록하지 않는다 — 색은 화면 표시용일 뿐 라벨 파일엔 없다.
-- VOC와 CreateML은 파일 전체의 필수 필드를 검증하고, COCO는 데이터셋 섹션과 제공된 `bbox`를 검증한다. 파싱 실패 시 오류를 표시하고 그 파일의 박스는 로드하지 않는다. 현재 이미지에서 읽기에 실패한 경로는 이미지를 다시 열 때까지 저장할 수 없다. YOLO는 파일 수준 오류를 표시하고, 개별 불량 라인(NaN/inf 좌표 포함)은 건너뛰어 상태바에 개수를 표시한다.
+- VOC와 CreateML은 파일 전체의 필수 필드를 검증하고, COCO는 데이터셋 섹션과 제공된 `bbox`를 검증한다. 파싱 실패 시 오류를 표시하고 그 파일의 박스는 로드하지 않는다. 현재 이미지에서 읽기에 실패한 경로는 이미지를 다시 열 때까지 저장할 수 없다. YOLO는 파일 수준 오류를 표시하고, 개별 불량 라인은 건너뛰어 상태바에 개수를 표시한다. NaN, 무한 중심 좌표, 음의 무한 너비·높이는 건너뛰지만, 유한한 중심 좌표와 양의 무한 너비·높이는 경계에 맞게 잘려 박스로 읽힌다(`libs/yolo_io.py:321-348`).
 - VOC·CreateML·COCO 저장은 직렬화한 전체 내용을 대상 폴더의 임시 파일에 기록하고 동기화한 뒤 교체한다. 교체가 성공할 때까지 기존 파일의 바이트가 유지된다. CreateML과 COCO는 기존 파일을 검증한 뒤 병합한다.
 - **CreateML verified는 보존된다**: writer는 `verified=False`로 시작하지만(`libs/create_ml_io.py:51`), 실제 저장 경로가 `writer.verified = self.verified`로 덮어쓴다(`libs/labelFile.py:51`). 따라서 화면의 verified 상태가 그대로 기록된다(COCO만 애초에 필드가 없어 저장에 영향을 주지 못한다). `CreateMLReader.parse_json`은 verified를 현재 이미지와 매칭된 엔트리에서 읽는다(`libs/create_ml_io.py:139-146`).
 

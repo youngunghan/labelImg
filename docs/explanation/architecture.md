@@ -74,8 +74,8 @@ Canvas는 윈도우에 **9개 시그널**로 보고한다(`libs/canvas.py:24-33`
 | `selectionChanged(bool)` | 선택 변경 | `shape_selection_changed` |
 | `shapeMoved(object,object)` | 박스/정점 이동 | 좌표가 달라졌으면 제안을 승격하거나 `set_dirty` 호출 (`labelImg.py:1435-1437`) |
 | `drawingPolygon(bool)` | 그리기 시작/종료 | `toggle_drawing_sensitive` |
-| `drawingFinished()` | 도형 그리기 완료 | MainWindow 연결 없음 |
-| `focusLost()` | 캔버스 포커스 상실 | MainWindow 연결 없음 |
+| `drawingFinished()` | 도형 그리기 완료 | `assist.drain_suggestions` (`labelImg.py:911`) |
+| `focusLost()` | 캔버스 포커스 상실 | `toggle_draw_square` — 정사각형 그리기 설정 복원 (`labelImg.py:903`) |
 
 반대 방향으로 MainWindow는 Canvas의 메서드(`load_pixmap`, `load_shapes`, `set_last_label`, `select_shape`, `delete_selected`, `copy_selected_shape`, `set_editing`, `set_shape_visible` 등)를 직접 호출해 캔버스를 구동한다(예: `load_pixmap` `libs/canvas.py:739`, `load_shapes` `:744`, `set_last_label` `:707`, `select_shape` `:371`, `delete_selected` `:490`, `copy_selected_shape` `:496`, `set_shape_visible` `:749`). 시그널 연결 자체는 `__init__`의 `labelImg.py:605-622`에서 이뤄진다. 즉 **Canvas→Window는 시그널, Window→Canvas는 직접 호출**이라는 단방향성을 가진 MVC 변형이다.
 
