@@ -90,6 +90,6 @@ writer 인터페이스는 완전히 대칭이 아니다. `PascalVocWriter`·`YOL
 
 ## 저장 실패와 화면 전환
 
-저장이 실패하거나 취소되면 변경 상태와 현재 이미지를 유지한다. Open Dir는 폴더 선택 후 현재 이미지의 저장 여부를 확인하고, 동의한 다음 루트를 바꾸고 첫 이미지를 불러온다. 창 닫기가 승인되면 `closeEvent`가 설정을 저장한다. 저장 실패나 취소로 닫기가 거부되면 창과 설정 파일은 그대로 유지된다(`labelImg.py:2330-2387`). 파일 목록의 더블 클릭은 자동 저장 또는 저장·폐기 확인을 거친다. 저장 실패나 취소로 전환이 중단되면 현재 이미지의 행을 다시 선택한다(`labelImg.py:1349-1383`). 수동 Change Save Dir도 선택에 성공하면 어노테이션을 다시 로드한다. Delete Image는 파일명을 확인하고 미저장 편집을 처리한 뒤 이미지 파일만 영구 삭제한다. 라벨 파일은 보존한다(`labelImg.py:2722-2745`). Reset All은 창 닫기 전에 설정을 지운 뒤 재시작을 시도한다(`labelImg.py:3113-3117`).
+저장이 실패하거나 취소되면 변경 상태와 현재 이미지를 유지한다. Open Dir는 폴더 선택 후 현재 이미지의 저장 여부를 확인하고, 동의한 다음 루트를 바꾸고 첫 이미지를 불러온다. 창 닫기가 승인되면 `closeEvent`가 설정을 저장한다. 저장 실패나 취소로 닫기가 거부되면 창과 설정 파일은 그대로 유지된다(`labelImg.py:2433-2502`). 파일 목록의 더블 클릭은 자동 저장 또는 저장·폐기 확인을 거친다. 저장 실패나 취소로 전환이 중단되면 현재 이미지 행을 다시 선택한다(`labelImg.py:1440-1472`). 수동 Change Save Dir도 선택에 성공하면 어노테이션을 다시 로드한다. Delete Image는 파일명을 확인하고 미저장 편집을 처리한 뒤 이미지 파일만 영구 삭제한다. 라벨 파일은 보존한다(`labelImg.py:2846-2864`). Reset All은 저장 확인 후 창을 닫고 설정을 초기화한 뒤 `sys.executable`로 재시작한다(`labelImg.py:3351-3360`).
 
 관련: [../reference/formats.md](../reference/formats.md) · [architecture.md](architecture.md) · [ml-assist-architecture.md](ml-assist-architecture.md) §리스크 7·8 (COCO 데이터셋 레인·`.json` 충돌의 설계 검증 배경)

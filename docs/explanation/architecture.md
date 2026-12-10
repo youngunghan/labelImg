@@ -63,13 +63,13 @@ labelImg는 **단일 윈도우 데스크톱 앱**이다. 외부 서버·DB·네�
 
 `Canvas`(`libs/canvas.py:24`)는 `QWidget`을 상속한 순수 드로잉/편집 위젯이다. GPU·파일을 모르고, 오직 `pixmap` 위에 `Shape`들을 그리고 마우스·키보드로 편집한다. 두 모드 `CREATE`/`EDIT`를 오가며(`libs/canvas.py:34`) 박스를 그리거나 선택·이동·정점편집한다. 자세한 동작은 [canvas-interaction-model.md](canvas-interaction-model.md).
 
-Canvas는 윈도우에 **7개 시그널**로 보고한다(`libs/canvas.py:24-31`):
+Canvas는 윈도우에 **8개 시그널**로 보고한다(`libs/canvas.py:24-33`):
 
 | 시그널 | 언제 | MainWindow 슬롯 |
 |---|---|---|
 | `newShape()` | 박스 1개 완성 | `new_shape` → LabelDialog 팝업 후 라벨 부여 |
 | `selectionChanged(bool)` | 선택 변경 | `shape_selection_changed` |
-| `shapeMoved()` | 박스/정점 이동 | `set_dirty` |
+| `shapeMoved()` | 박스/정점 이동 | 좌표가 달라졌으면 제안을 승격하거나 `set_dirty` 호출 (`labelImg.py:1435-1437`) |
 | `drawingPolygon(bool)` | 그리기 시작/종료 | `toggle_drawing_sensitive` |
 | `zoomRequest(int)` | Ctrl+휠 | `zoom_request` |
 | `lightRequest(int)` | Ctrl+Shift+휠 | `light_request` |

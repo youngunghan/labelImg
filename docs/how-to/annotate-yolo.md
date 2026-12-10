@@ -38,7 +38,7 @@ car
 - 하위 폴더를 직접 열고 대응하는 저장 하위 폴더를 선택하면 같은 인접 사전을 사용한다. 이후 루트에서 저장하면 호환 확장을 채택한다. 순서가 충돌하면 수동으로 조정해야 한다. 한 저장 트리에서 YOLO를 쓰는 세션은 하나만 둔다.
 - 이전 플랫 라벨이 로드돼도 새 저장은 기본 경로를 사용한다. 플랫 파일은 그대로 남으므로 학습 입력에 이전 라벨이 섞일 수 있다.
 - **YOLO 저장 시 `difficult` 플래그는 폐기된다.** 다시 읽으면 모든 박스가 `difficult=False`가 된다.
-- (2026-07-08) `classes.txt`와 라벨 txt는 읽기/쓰기 모두 utf-8로 고정되어 비ASCII(한국어 등) 클래스명이 안전하다.
+- (2026-07-08) `classes.txt`와 라벨 txt는 읽을 때 `utf-8-sig`를 사용해 BOM을 제거하고, 저장할 때 UTF-8을 쓴다. 비ASCII(한국어 등) 클래스명을 읽고 쓸 수 있다(`libs/yolo_io.py:293-294,313-315`).
 - `classes.txt`가 없는 폴더의 txt를 열면 에러 대화상자가 뜨고 이미지는 라벨 없이 표시된다(크래시하지 않음). 형식이 틀린 라인(NaN/inf 좌표 포함)은 건너뛰고 상태바에 `Skipped N malformed line(s)`로 알린다(포크 견고화, `libs/yolo_io.py:279-345`).
 
 정확한 좌표 변환식·역변환은 [../reference/formats.md](../reference/formats.md#2-yolo-txt--classestxt).

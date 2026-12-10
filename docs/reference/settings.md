@@ -53,7 +53,7 @@ labelImg는 UI 상태를 **사용자 홈 디렉터리의 `~/.labelImgSettings.pk
 
 > ℹ️ **기록 조건**: `filename`은 단일 파일 모드에서만 실제 경로가 저장되고 폴더를 연 상태로 종료하면 `''`가 저장된다(`labelImg.py:2330-2339`). `savedir`·`lastOpenDir`도 종료 시점에 해당 경로가 존재하지 않으면 `''`로 기록된다(`labelImg.py:2348-2356`).
 
-> ℹ️ **시작 시 우선순위 (로컬 수정, 2026-07-03)**: `labelImg.py 이미지폴더 [클래스파일] [저장폴더]` 형태로 명령줄 인자를 주고 시작하면, `__init__`(`labelImg.py:1006`)이 `open_dir_dialog(dir_path=이미지폴더, silent=True)`를 호출하고 `open_dir_dialog`(`labelImg.py:2583-2610`)는 **명시된 `dir_path`를 pkl의 `lastOpenDir`보다 우선**한다. 다이얼로그를 취소하면 미저장 확인 전에 반환한다. 폴더를 선택하면 기존 경로에서 한 번 확인하고, 동의를 얻은 뒤 저장 루트와 스캔을 바꾼다(`labelImg.py:2467-2494`). 이때 `default_save_dir`도 설정되는데, 명령줄 저장폴더 인자가 있으면 그것을 유지하고 없으면 연 폴더가 된다(`labelImg.py:2467-2494`). 따라서 pkl의 `savedir`·`lastOpenDir`는 그 세션에서 무시되고, 종료 시 새 값으로 갱신된다. pkl의 `savedir`는 명령줄 저장폴더 인자가 없을 때만 시작 시 적용된다(`labelImg.py:955-958`). (수정 전에는 pkl의 `lastOpenDir`가 명령줄 폴더보다 우선되어 라벨 XML을 찾지 못하는 문제가 있었다.)
+> ℹ️ **시작 시 우선순위:** 명령줄 `image_dir`가 있으면 `open_dir_dialog`는 이를 `lastOpenDir`보다 우선해 연다. 시작 시 명령줄 `save_dir`가 있으면 그대로 유지하고, 없으면 새로 연 이미지 폴더를 저장 루트로 쓴다. 명시된 폴더 선택/미저장 확인이 취소되면 폴더 전환을 중단한다(`labelImg.py:2593-2620`).
 
 ## 기타 상수
 
@@ -61,3 +61,6 @@ labelImg는 UI 상태를 **사용자 홈 디렉터리의 `~/.labelImgSettings.pk
 - `DEFAULT_ENCODING='utf-8'` — `ustr`과 I/O 모듈의 기본 인코딩.
 
 COCO의 데이터셋 파일 자체(`annotations.json` 등)는 이 pkl 설정과 무관하다 — 세션 중 고른 COCO 데이터셋 경로(`MainWindow.coco_dataset_path`)는 종료 시 저장되지 않으며, 다음 세션은 다시 기본 타깃(`<save dir>/annotations.json`)에서 시작한다 → [formats.md](formats.md).
+
+
+> ℹ️ 설정은 임시 파일에 직렬화한 뒤 원자적으로 교체한다. 쓰기 실패 시 창에 오류 대화상자를 띄우고 기존 메모리 설정을 복구한다. 설정 파일이 symlink면 교체 결과는 일반 파일이다. Windows의 read-only 파일은 재시도 뒤 실패할 수 있다(`libs/settings.py:25-31`, `labelImg.py:2497-2502`).

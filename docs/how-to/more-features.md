@@ -51,11 +51,11 @@ g/good·b/bad는 **기본값**일 뿐이다. **File > Edit Classify Categories**
 
 `File → Edit Default Classes`(`Ctrl+Shift+E`, `edit_default_classes`, `labelImg.py:3519`)는 여러 줄 입력창을 띄워 클래스 목록을 받고 **`predefined_classes.txt`를 영구적으로 덮어쓴다**. 저장 후 라벨 히스토리·`w` 라벨 입력창·use-default-label 콤보박스를 즉시 갱신한다. 파일을 직접 편집하지 않고 앱 안에서 클래스를 관리할 수 있다. (메뉴 위치는 File, `labelImg.py:885-888`.)
 
-> **frozen(exe)에서의 클래스 파일**: 빌드된 실행파일에서는 항상 **실행파일 옆의 쓰기 가능한 `predefined_classes.txt`** 를 우선 사용한다(`get_persistent_classes_file`, `labelImg.py:3445-3463`). 이 영속 파일이 한 번 생기면 **CLI 두 번째 인자 `[PRE-DEFINED CLASS FILE]` 는 이후 무시**되고(최초 1회 시드로만 쓰임), 클래스 변경은 Edit Default Classes 또는 그 파일 직접 편집으로 한다. 소스(비 frozen)로 실행할 때는 CLI 인자가 그대로 적용된다.
+**클래스 파일 선택:** 소스 실행은 명시한 파일, 아니면 `data/predefined_classes.txt`를 쓴다. pip 실행은 명시 경로가 없으면 `$XDG_CONFIG_HOME/labelImg/predefined_classes.txt`(기본 `~/.config/labelImg/predefined_classes.txt`) 또는 `%APPDATA%\\labelImg\\predefined_classes.txt`를 쓴다. Frozen exe는 암묵 실행에서 사용자 파일을 먼저, 없으면 exe 옆 파일을 쓴다. 명시 경로를 주면 exe 옆 파일을 읽고 편집하며, 그 파일이 아직 없을 때만 명시 파일을 초기 복사 원본으로 쓴다. 상대 `XDG_CONFIG_HOME`은 무시한다. 소스와 pip에서 빠진 명시 경로는 생성하지 않고 오류 대화상자를 표시하며 클래스 목록을 비운다. 빈 경로 인자는 생략으로 취급한다. Edit Default Classes는 선택된 파일에 원자적으로 쓴다. pip 업데이트는 site-packages의 수정 파일을 덮어쓸 수 있다.
 
 ## 고급 모드 (`Ctrl+Shift+A`)
 
-`View → Advanced Mode`(`toggle_advanced_mode`, `labelImg.py:1242`, 체크형)는 초보/고급 UI를 전환한다. 고급 모드는 **Create RectBox / Edit 모드를 분리된 액션으로 노출**하고 도크 패널을 더 자유롭게 다룰 수 있게 한다. [explanation/canvas-interaction-model.md](../explanation/canvas-interaction-model.md)에서 말하는 CREATE/EDIT 모드가 UI에 드러나는 통로다.
+`View → Advanced Mode`(`toggle_advanced_mode`, `labelImg.py:1242`, 체크형)는 초보/고급 UI를 전환한다. 고급 모드는 **Create RectBox / Edit 모드를 분리된 액션으로 노출**하고 도크 패널을 더 자유롭게 다룰 수 있게 한다. Space의 Verify는 두 모드에서 되고, `Ctrl+Shift+L`은 Advanced Mode에서만 동작한다. [explanation/canvas-interaction-model.md](../explanation/canvas-interaction-model.md)에서 말하는 CREATE/EDIT 모드가 UI에 드러나는 통로다.
 
 ## 밝기 조절 (LightWidget, `Ctrl+Shift++` / `-` / `=`)
 
@@ -71,8 +71,8 @@ g/good·b/bad는 **기본값**일 뿐이다. **File > Edit Classify Categories**
 **AI 메뉴**에 `Auto-label Image`(`Ctrl+I`)·`Accept All Suggestions`(`Ctrl+Return`)·
 `Reject All Suggestions`(`Ctrl+Backspace`)와 신뢰도 임계값 슬라이더가 있다(`AssistController`,
 `libs/assist/controller.py`). 제안은 점선/반투명으로 표시되며 **받아들이기 전까지는 저장되지 않는다**.
-기본 설치는 백엔드가 전혀 설정되지 않은 상태라 **메뉴 자체가 비활성화**돼 있다(설치/설정 안내
-툴팁만 뜬다) — 실제 ONNX 모델로 검출하려면 이 저장소 루트에서 `pip install -e ".[ai]"`(이 포크는
+기본 설치는 백엔드가 전혀 설정되지 않은 상태라 Model Settings... 외의 **AI 액션이 비활성화**돼 있다.
+실제 ONNX 모델로 검출하려면 이 저장소 루트에서 `pip install -e ".[ai]"`(이 포크는
 PyPI 미배포이므로 `pip install labelImg[ai]`는 무관한 업스트림 패키지를 받는다)와 모델 백엔드/경로
 설정이 모두 필요하다. 전체 절차 → [auto-label.md](auto-label.md).
 

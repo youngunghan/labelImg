@@ -46,11 +46,12 @@ alternatives below.
 3. Class names are resolved for you, in this order:
    1. the `names` entry in the ONNX file's own metadata (Ultralytics exports
       write one),
-   2. a `classes.txt` **next to the model file** -- one class name per line, in
-      class-id order, same format as `data/predefined_classes.txt`,
-   3. `class_0`, `class_1`, ... as a last resort.
+   2. a `classes.txt` **next to the model file** -- one line per class slot,
+      read positionally like YOLO classes. Blank lines keep their slot and
+      surrounding whitespace is preserved; detections for blank slots are skipped,
+   3. `class_0`, `class_1`, ... if the file has no non-blank class names.
 
-If the AI actions stay greyed out, the extras are missing. This fork is not
+If the AI actions stay greyed out, the extras or model configuration are missing. This fork is not
 published to PyPI, so install them from this checkout (from the repository
 root, not from `data/models/`):
 `pip install -e ".[ai]"` (onnxruntime + numpy).
@@ -59,8 +60,8 @@ If you are instead running the prebuilt Windows exe from a GitHub Release,
 `labelImg.spec` already bundles onnxruntime + numpy into it (see
 [`docs/how-to/install-and-build.md`](../../docs/how-to/install-and-build.md#onnxruntime-onnx-런타임-번들)),
 so you do **not** need `pip install -e ".[ai]"` for that exe -- the runtime is
-already inside it. The exe still ships **no model weights**, though: the AI
-menu stays greyed out until you point it at your own `.onnx` file via
+already inside it. The exe still ships **no model weights**, though: the model-dependent AI
+actions stay disabled until you point it at your own `.onnx` file via
 **AI menu > Model Settings...** (see "Using your own model" above).
 
 ### Exporting from Ultralytics (AGPL-3.0 -- applies to you)
@@ -77,8 +78,14 @@ repository.
 
 Export **without** the end-to-end / NMS option (`nms=False`, the default): this
 backend does its own decoding and NMS, and an export that already applied NMS has
-a completely different output shape, which the layout autodetection will refuse
-rather than mis-decode.
+a completely different output shape, which the backend will refuse rather than
+mis-decode. If ONNX metadata marks the export as `end2end`/`nms`, or a six-column
+output has a candidate count matching none of the supported raw heads, the model
+run is rejected. The status bar shows `Model failed:` followed by the output
+shape and `Export a raw, non-end-to-end head without NMS.` (`yolo_onnx.py:305-320,
+324-359`; `controller.py:857`). A `max_det` equal to a listed raw-head candidate
+count passes this check; raw head geometries outside the listed stride sets are
+rejected (`yolo_onnx.py:327-341`).
 
 ### Permissively-licensed alternatives
 
@@ -87,7 +94,7 @@ detectors have the same box-detector shape and permissive licences:
 
 | Model | Licence | Notes |
 |---|---|---|
-| **YOLOX** (Megvii) | Apache-2.0 | ONNX export in-repo; decodes as the v5-style layout after its standard export. |
+| **YOLOX** (Megvii) | Apache-2.0 | The backend expects RGB 0..1 centred-letterbox input and decoded YOLOv5-style output. Verify that your export matches both; the standard export may need conversion. |
 | **YOLOv6** (Meituan) | GPL-3.0 | Copyleft, but not AGPL -- still not bundleable here. |
 | **RT-DETR** (PaddlePaddle) | Apache-2.0 | Different output layout -- **not supported by this backend** as of Phase 2. |
 | Your own model | yours | Anything that exports to one of the two layouts below. |
@@ -100,8 +107,8 @@ is what carries them. When in doubt, train with an Apache-2.0 codebase.
 
 **Input:** one tensor, `float32` (or `float16`), NCHW, RGB, `0..1`, letterboxed
 (aspect-preserving resize, centred, grey `114` padding). The input size is read
-from the model's own input shape; if that axis is dynamic, it falls back to the
-`input_size` config key, else 640.
+from the model's own input shape; if that axis is dynamic, the application
+uses 640. Direct callers of `YoloOnnxBackend` may supply `input_size`.
 
 **Output:** one tensor, in one of the two Ultralytics layouts, autodetected from
 its shape:
@@ -121,7 +128,9 @@ signal), and failing that, the anchor axis is never shorter than the channel axi
 detector). An output shape that fits neither reading -- or a square one, which
 fits both with nothing to choose between them -- is **refused with an error**
 rather than guessed at, because a wrong guess silently produces plausible boxes
-in the wrong place. Set the `layout` config key (`v8` / `v5`) to force one.
+in the wrong place. The application always autodetects. Only direct callers of
+`build_backend` or `YoloOnnxBackend` can supply `layout` (`v8` / `v5`),
+`input_size`, or class-name overrides.
 
 Segmentation outputs (the `(1, 32, 160, 160)` mask-prototype head of a `-seg`
 model) are ignored: this backend is a detector. Masks are a later phase.

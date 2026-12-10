@@ -10,13 +10,14 @@
   wheel이 있어 pip는 3.8에서 호환되는 이전 버전을 고른다. CI는 Python 3.8, 3.9, 3.12에서 기본 의존성을
   설치하고 테스트 스위트를 실행하며, `[ai]`는 3.12에서만 검증한다.
 - `pyqt5`, `lxml`.
-- 핀 고정(`requirements/requirements-linux-python3.txt`): `pyqt5==5.14.1`, `lxml==4.9.1`.
-  - (루트 README 본문은 `pyqt5==5.15.2`를 권장한다 — 핀은 재현용, 본문은 일반 권장값.)
+- `requirements/requirements-linux-python3.txt` lists unpinned PyQt5 and lxml dependencies. The old
+  `pyqt5==5.14.1` and `lxml==4.9.1` pins were removed.
 - **선택 extra `[ai]`**: `onnxruntime>=1.15`, `numpy`(`setup.py:28-30`, `EXTRA_DEP`). AI 자동 라벨링의
   실제 ONNX 모델 백엔드(`libs/inference/yolo_onnx.py`)에만 필요하고 기본 설치(`REQUIRED_DEP`)에는
   들어가지 않는다 — 설치 안 해도 `pyqt5`+`lxml`만으로 앱은 완전히 동작한다. 다만 기본 설치는
-  **백엔드가 전혀 설정되지 않은 상태**라 AI 메뉴는 처음부터 비활성화돼 있다(설치/설정 안내 툴팁만
-  뜬다) — extras를 설치하고 모델 백엔드/경로를 명시적으로 설정해야 비로소 켜진다. 자세한 사용법은
+  **백엔드가 전혀 설정되지 않은 상태**라 Model Settings 외의 AI 액션은 비활성화돼 있다.
+  Model Settings는 모델이 없어도 열 수 있다. extras를 설치하고 모델 백엔드/경로를 설정하면
+  다른 AI 액션이 활성화된다. 자세한 사용법은
   [auto-label.md](auto-label.md).
 
 ## A. PyPI 설치(가장 간단)
@@ -44,7 +45,9 @@ editable 설치(`pip install -e .`)는 기존처럼 `make qt5py3`가 필요하�
 
 ```shell
 sudo apt-get install pyqt5-dev-tools
-sudo pip3 install -r requirements/requirements-linux-python3.txt
+python3 -m venv .venv
+. .venv/bin/activate
+pip install .
 make qt5py3                 # = pyrcc5 -o libs/resources.py resources.qrc
 python3 labelImg.py
 python3 labelImg.py [IMAGE_PATH] [PRE-DEFINED CLASS FILE] [SAVE_DIR]
@@ -105,7 +108,7 @@ spec은 `data/`와 onnxruntime 런타임을 번들한다. 릴리스 workflow는 
 
 `LABELIMG_SELF_TEST` 환경 변수에 JSON 보고서 경로를 지정하면 Qt 리소스, 메인 창, 문자열, 번들 `predefined_classes.txt`, ONNX 추론을 검사한다. 보고서의 `bundled_class_file`은 파일이 있고 비어 있지 않을 때 `ok`이며, ONNX 모델은 onnxruntime의 `datasets/mul_1.onnx` 데이터 파일 경로에서 찾는다(없으면 AI 상태를 `error:`로 기록). 종료 코드는 성공 0, 검사 실패 1, 보고서 쓰기 실패 2이며, `LABELIMG_SELF_TEST_REQUIRE_AI=1`이면 ONNX 검사가 필수다.
 
-> 참고(이 포크의 커스텀 동작): frozen exe는 `predefined_classes.txt`를 exe 옆 경로에 만들어 영속화한다(`labelImg.py`의 `get_persistent_classes_file`, 2345-2364행). 파일이 없으면 번들 기본값을 복사하고, 그것도 없으면 `person` 한 줄로 생성한다. Edit Default Classes(Ctrl+Shift+E)로 저장한 클래스 목록은 이 파일에 남는다. `labelImg.spec`은 기본 클래스 파일을 `data/`에서 번들하고 `console=False`로 GUI 전용 exe를 만든다.
+> 참고: frozen exe는 암묵 실행에서 사용자 클래스 파일을 먼저 찾고, 없으면 exe 옆 `predefined_classes.txt`를 사용한다. 명시 클래스 파일 경로를 주면 exe 옆 파일을 읽고 편집하며, exe 옆 파일이 없을 때만 명시 파일을 초기 복사 원본으로 쓴다. 클래스 선택과 저장 경로는 [`more-features.md`](more-features.md#사전-정의-클래스-앱에서-편집-ctrlshifte)에 정리돼 있다(`labelImg.py:3460-3504`).
 
 ### onnxruntime(ONNX 런타임) 번들
 
@@ -144,7 +147,7 @@ code 3). 이 포크는 순수 CPU 추론만 쓰고 학습/양자화/변환기-�
 > 바로 AI 액션이 켜진다(자세한 절차는 [`docs/how-to/auto-label.md`](auto-label.md) 참고). "exe만 받으면
 > AI가 바로 동작한다"는 뜻은 아니다 — 모델 파일은 여전히 사용자가 직접 준비해야 한다.
 
-> ⚠️ 작업 폴더에는 최신 `dist\labelImg.exe`와 구버전이 든 `dist_labelimg.zip`이 있다. `dist\labelImg.exe`는 **2026-07-03에 `pyinstaller labelImg.spec`으로 재빌드**된 최신 빌드로, 같은 날의 소스 수정(`open_dir_dialog` 재작성 등)과 `data/` 번들이 모두 반영돼 있다. 반면 루트의 `dist_labelimg.zip`에 들어 있는 `labelImg.exe`는 **2026-06-26 구버전 빌드**(zip 파일 자체의 최종 수정 시각은 06-29)로 이후 수정이 반영되어 있지 않다 — 특히 구 exe로 이미지 폴더를 명령줄 인자로 열면 설정 pkl의 `lastOpenDir`(이전 세션 폴더)가 우선되어 `default_save_dir`를 덮어쓰고, 연 폴더의 XML 라벨(박스)이 표시되지 않는 버그가 그대로 재현된다(현재 소스는 명령줄로 넘긴 폴더가 우선하도록 수정됨: `labelImg.py:2467-2494`, 시작 시 호출은 `labelImg.py:1006`). 최신 동작이 필요하면 `dist\labelImg.exe`를 쓰거나 `python labelImg.py`로 소스 실행할 것.
+릴리스 실행 파일은 GitHub Releases에서 받아 사용한다. 저장소에는 최신 상태를 보장하는 `dist` 빌드 산출물이 없다. 직접 패키징하려면 현재 체크아웃에서 아래 절차를 따른다.
 
 ## E. 테스트
 
@@ -153,7 +156,7 @@ python -m pytest tests      # 또는 make testpy3
 ```
 pytest를 먼저 설치해야 한다(`pip install pytest`).
 
-테스트 범위: `test_io`(VOC/CreateML 라운드트립)·`test_settings`(설정 영속화)·`test_stringBundle`(i18n 폴백)·`test_utils`(색상/정렬)·`test_qt`(앱 부팅)·`test_classify`(포크 분류의 원자적 이동·실패 주입 롤백·undo — 실제 `MainWindow` 구동)·`test_yolo_reader`(YOLO 견고성: classes.txt 부재·불량 라인)·`test_create_ml_reader`(CreateML 리더: verified 매칭·utf-8). 총 30개(8개 파일).
+테스트는 `tests/`의 전체 스위트를 실행한다. 테스트 파일과 케이스 수는 변경될 수 있으므로 pytest 실행 결과를 기준으로 한다.
 
 > ℹ️ `test_stringBundle`은 로케일 환경변수를 `os.environ.get()`으로 안전 조회하도록 고쳐져, `LC_ALL`/`LANG`이 없는 Windows PowerShell/cmd에서도 그대로 통과한다(`tests/test_stringBundle.py`). 별도 환경변수 설정이 필요 없다.
 > `test_io`는 `tmp_path` 아래에서 VOC XML과 CreateML JSON을 작성·읽으며, 산출물은 작업 트리 밖의 임시 폴더에 작성된다.

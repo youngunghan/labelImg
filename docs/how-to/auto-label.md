@@ -9,8 +9,8 @@
 
 ## 설치
 
-기본 설치(`pyqt5`+`lxml`)만으로는 **AI 메뉴가 비활성화되어 있다** — 백엔드가 아무것도 설정되지
-않았기 때문이다. 아래 [기본 상태: 미설정 시 AI 메뉴는 꺼져 있다](#기본-상태-미설정-시-ai-메뉴는-꺼져-있다)를
+기본 설치(`pyqt5`+`lxml`)에서는 **Model Settings 외의 AI 액션이 비활성화되어 있다** — 백엔드가
+아무것도 설정되지 않았기 때문이다. 아래 [기본 상태](#기본-상태-미설정-시-모델-관련-ai-액션은-비활성화된다)를
 먼저 읽을 것. **실제 모델**로 추론하려면 ONNX 런타임이 필요하다. 이 저장소는 PyPI에 배포되어 있지
 않으므로, 이 저장소 루트에서 로컬 소스로 설치한다:
 
@@ -83,9 +83,8 @@ False로 두고, `_build_backend`도 백엔드 이름이 없으면 아무것도 
 모델을 교체하거나 AI를 끄면 진행 중인 채점이 취소되고 이전 불확실성 점수와 순위가 지워지며, 불확실성순으로 정렬 중인 목록은 원래 순서로 돌아간다.
 
 이 다이얼로그가 하는 일은 전부 `AssistController.apply_model_settings(backend_name, model_path)`라는
-평범한 메서드 하나에 있다 — 다이얼로그 자체는 입력만 모아 그 메서드를 호출하는 얇은 껍데기다. 이전
-버전(설정 파일을 손으로 편집)도 여전히 그대로 동작한다 — `~/.labelImgSettings.pkl`(`libs/settings.py`)에
-직접 쓰고 싶다면:
+메서드 하나에 있다. 설정 pkl을 직접 바꾸는 스크립트도 쓸 수 있지만, 앱이 열린 동안 수정하면 종료 시
+앱 메모리의 `model/path`와 `model/confThreshold` 값으로 덮어쓸 수 있다. 직접 수정은 앱을 닫은 상태에서 한다.
 
 ```python
 from libs.settings import Settings
@@ -114,14 +113,17 @@ settings.save()
 
 두 레이아웃 중 어느 쪽으로도 애매하게 해석될 수 있는 출력 shape(예: 정사각형)를 만나면, 백엔드는
 **추측하지 않고 에러를 던진다** — 잘못된 추측은 그럴듯해 보이는 틀린 박스를 조용히 만들어내기 때문이다.
-필요하면 config의 `layout` 키(`v8`/`v5`)로 강제할 수 있다. 클래스 이름은 ① config 오버라이드 →
-② ONNX 메타데이터의 `names` → ③ 모델 파일 옆 `classes.txt` → ④ `class_0`, `class_1`, ... 순으로
-해석된다(`data/models/README.md`, `libs/inference/yolo_onnx.py:750-753`, `:865-892`).
+앱은 출력 레이아웃을 자동 판별하며 설정 UI에서 `layout`, 입력 크기, 클래스 이름을 덮어쓸 수 없다.
+이 값들은 `build_backend`/`YoloOnnxBackend`를 직접 호출하는 코드에서만 지정할 수 있다.
+앱은 ONNX 메타데이터의 `names`가 없으면 모델 파일 옆 `classes.txt`를 줄 위치대로 읽는다.
+BOM은 허용되고 빈 줄은 클래스 ID 위치로 남으며 이름의 공백은 보존된다. 빈 슬롯의 검출은
+건너뛰며 상태바에 `N skipped: blank class name`이 표시된다. 파일에 비공백 이름이 없으면
+`class_N` 이름을 사용한다(`libs/assist/controller.py:834`).
 
 `[ai]` extra(`pip install -e ".[ai]"`)가 설치돼 있지 않으면(또는 `model_path`가 없거나 파일이
 깨졌으면) `yolo_onnx` 백엔드는 그냥 구성에 실패하고 **AI 액션이 비활성화**된다 — 크래시하지 않는다(아래 참고).
 
-## 기본 상태: 미설정 시 AI 메뉴는 꺼져 있다
+## 기본 상태: 미설정 시 모델 관련 AI 액션은 비활성화된다
 
 여기가 놓치기 쉬운 부분이다(과거에는 반대로 놓치기 쉬웠다 — 아래 참고). 백엔드를 한 번도 설정하지 않은
 **기본 상태**에서 `AssistController`는 **어떤 백엔드도 자동으로 띄우지 않는다**:
@@ -130,10 +132,10 @@ settings.save()
 (`registry.py:140-159`). 즉:
 
 - 기본 설치 상태(`pyqt5`+`lxml`만, `[ai]` extras도 설정도 없음)에서는 `Ctrl+I`를 눌러도 아무 일도
-  일어나지 않는다 — AI 액션 자체가 처음부터 비활성화되어 있고, 메뉴 툴팁에 "No model backend
+  일어나지 않는다 — Model Settings 외의 AI 액션은 처음부터 비활성화되어 있고, 액션 툴팁에 "No model backend
   configured" 안내가 뜬다(`NO_BACKEND_CONFIGURED_HINT`, `libs/assist/controller.py:90-93`,
   `_unavailable_hint`/`refresh_actions`, `libs/assist/controller.py:475-486, 599-679`).
-- **AI 메뉴를 켜려면** [위 절차](#내-onnx-모델을-앱에-연결하기)대로 **AI 메뉴 > Model Settings...**에서
+- **AI 액션을 사용하려면** [위 절차](#내-onnx-모델을-앱에-연결하기)대로 **AI 메뉴 > Model Settings...**에서
   `YOLO (ONNX)`를 고르고 `.onnx` 파일 경로를 지정한다 — `pip install -e ".[ai]"`(onnxruntime+numpy,
   이 저장소 루트에서 실행)도 함께 필요하다. 둘 중 하나라도 빠지면(익스트라 미설치, 경로 미설정, 파일 손상 등)
   다이얼로그가 그 자리에서 원인이 다른 에러 메시지를 보여주고 아무것도 적용하지 않으며, 이미 AI가 켜져
@@ -143,8 +145,8 @@ settings.save()
   (`BACKEND_UNAVAILABLE_HINT`, `libs/assist/controller.py:94-97`)가 뜬다.
 - `libs/inference/stub.py`의 `StubBackend`(numpy/onnxruntime 없이 동작하는 결정론적 가짜 검출기,
   `predict`, `libs/inference/stub.py:105-139`)는 여전히 코드베이스에 있고 테스트 스위트를 구동하지만,
-  더 이상 아무것도 설정하지 않았을 때 자동으로 선택되지 않는다 — 쓰려면 `model/backend`를 명시적으로
-  `'stub'`로 설정해야 한다(레지스트리에는 계속 등록되어 있다, `registry.py:85-88`).
+  더 이상 아무것도 설정하지 않았을 때 자동으로 선택되지 않는다. `'stub'`을 설정 파일에 써도
+  레거시 값으로 간주해 무시한다. 코드 안에서 `AssistController.set_backend`를 호출할 때만 선택할 수 있다.
 
 ## 사용 흐름
 
@@ -155,6 +157,7 @@ settings.save()
    활성화된다. 다시 누르면 이전 라운드의 제안을 지우고 새로 돌린다(`auto_label_image`,
    `libs/assist/controller.py:720-745`).
    더 최근의 Auto-label 요청이 들어오거나 모델이 바뀌면 이미지에 관계없이 이전 대화형 요청의 결과와 실패를 무시한다. 새 제안을 표시하기 전에 캔버스에 남은 제안도 지운다.
+   사용자가 라벨 입력 중이거나 캔버스에서 박스를 그리는 동안 도착한 결과는 대기한다. 편집된 제안은 저장 가능한 일반 박스로 승격된다. 박스를 끌어 원래 위치로 되돌려도 편집으로 처리한다.
 3. 제안 박스는 **점선 + 반투명**으로 그려져 실제 박스와 한눈에 구별된다(`Shape.provisional`,
    `libs/shape.py:62`,`110`,`132`,`159-162`). 각 제안에는 모델이 매긴 신뢰도(`Shape.confidence`)가 함께
    붙는다.

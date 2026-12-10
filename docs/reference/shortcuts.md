@@ -35,7 +35,7 @@
 | `Delete` | 선택한 박스 삭제 |
 | `↑ → ↓ ←` | 선택한 박스를 1픽셀 이동 |
 | `Esc` | 그리던 박스 취소 |
-| `Return` | 그리던 박스 닫기/확정(메인 Enter 키만 해당, 숫자패드 Enter 미지원) |
+| `Return` | 다점 도형 닫기/확정(드래그로 그리는 사각형은 확정하지 않음; 메인 Enter 키만 해당) |
 | `Ctrl`(누른 채 그리기) | 정사각형으로 제약 |
 | `Ctrl+Shift+R` | Draw Squares 모드 토글 |
 | `Ctrl+H` / `Ctrl+A` | 모든 박스 숨기기 / 보이기 |
@@ -58,10 +58,10 @@
 
 | 키 | 동작 |
 |---|---|
-| `Space` | 현재 이미지의 **verified** 상태 토글(연녹색 배경; 다시 누르면 해제). 라벨 파일이 없으면 먼저 저장해 생성 |
+| `Space` | 두 모드에서 현재 이미지의 **verified** 상태 토글(연녹색 배경; 다시 누르면 해제). 라벨 파일이 없으면 먼저 저장해 생성 |
 | `Ctrl+Shift+C` | Single Class Mode 토글(직전 라벨 재사용) |
 | `Ctrl+Shift+P` | 박스 위 라벨 표시 토글(Display Labels) |
-| `Ctrl+Shift+L` | 라벨 패널(Box Labels 도크) 표시/숨김 |
+| `Ctrl+Shift+L` | Advanced Mode에서 라벨 패널(Box Labels 도크) 표시/숨김 |
 | `Ctrl+Shift+A` | 고급 모드(Advanced) 토글 |
 | `Ctrl+L` | 박스 선 색 변경(Box Line Color) |
 | `Ctrl+Shift+E` | 사전 정의 클래스 편집(영구 저장) |

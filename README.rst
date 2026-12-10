@@ -23,10 +23,10 @@ About LabelImg
         :target: https://github.com/tzutalin/labelImg
 
 .. image:: https://img.shields.io/badge/lang-zh-green.svg
-        :target: https://github.com/tzutalin/labelImg/blob/master/readme/README.zh.rst
+        :target: https://github.com/youngunghan/labelImg/blob/master/readme/README.zh.rst
 
 .. image:: https://img.shields.io/badge/lang-jp-green.svg
-        :target: https://github.com/tzutalin/labelImg/blob/master/readme/README.jp.rst
+        :target: https://github.com/youngunghan/labelImg/blob/master/readme/README.jp.rst
 
 LabelImg is a graphical image annotation tool.
 
@@ -70,8 +70,9 @@ What this fork adds on top of upstream ``b33f965``:
   you supply yourself — see `data/models/README.md <data/models/README.md>`__ for
   why no weights ship with this MIT-licensed app (Ultralytics YOLOv5/v8 weights are
   AGPL-3.0) and for permissively-licensed alternatives. Without the extra and a
-  configured model, the AI menu stays greyed out and the rest of the app is
-  unaffected.
+  configured model, AI actions other than **Model Settings...** stay disabled;
+  the rest of the app is unaffected. Choose ``YOLO (ONNX)`` and an ``.onnx``
+  file there. Other AI actions become available when the extra and model are ready.
 - **COCO import/export** (*File > Import COCO...* / *Export COCO...*) — a fourth
   annotation format alongside PASCAL VOC/YOLO/CreateML, selectable through the
   format button or ``Ctrl+Y``. COCO is dataset-level (one JSON describes many
@@ -130,10 +131,8 @@ repository instead.
 Build from source
 ~~~~~~~~~~~~~~~~~
 
-Linux/Ubuntu/Mac requires at least `Python
-2.6 <https://www.python.org/getit/>`__ and has been tested with `PyQt
-4.8 <https://www.riverbankcomputing.com/software/pyqt/intro>`__. However, `Python
-3 or above <https://www.python.org/getit/>`__ and  `PyQt5 <https://pypi.org/project/PyQt5/>`__ are strongly recommended.
+This fork requires Python 3.8 or later and PyQt5. Python 2 and PyQt4 are not
+supported.
 
 The **Python 3.8+** floor comes from ``[ai]``'s ``onnxruntime>=1.15`` (pip selects
 an older compatible wheel on 3.8). CI tests with base dependencies on 3.8, 3.9, and
@@ -150,10 +149,10 @@ Note: this fork is not published to PyPI under the ``labelImg`` name, so
 (which has none of this fork's AI code) instead of these extras — always run
 the command above from a checkout of *this* repository.
 
-No model weights ship with labelImg — point the ``model/path`` setting at your
-own ``.onnx`` file (see `data/models/README.md <data/models/README.md>`__).
-Without this extra and a configured model, labelImg still runs as a normal
-annotation tool; the AI menu is simply greyed out.
+No model weights ship with labelImg. Install the ``[ai]`` extra, then use
+**AI > Model Settings...**, choose ``YOLO (ONNX)`` and select your ``.onnx``
+file. That dialog remains available without a model; other AI actions stay
+disabled until the backend is ready. See `data/models/README.md <data/models/README.md>`__.
 
 
 Ubuntu Linux
@@ -164,7 +163,9 @@ Python 3 + Qt5
 .. code:: shell
 
     sudo apt-get install pyqt5-dev-tools
-    sudo pip3 install -r requirements/requirements-linux-python3.txt
+    python3 -m venv .venv
+    . .venv/bin/activate
+    pip install .
     make qt5py3
     python3 labelImg.py
     python3 labelImg.py [IMAGE_PATH] [PRE-DEFINED CLASS FILE] [SAVE_DIR]
@@ -196,7 +197,7 @@ Virtualenv can avoid a lot of the QT / Python version issues
 
     brew install python3
     pip3 install pipenv
-    pipenv run pip install pyqt5==5.15.2 lxml
+    pipenv run pip install pyqt5 lxml
     pipenv run make qt5py3
     pipenv run python3 labelImg.py
     [Optional] rm -rf build dist; pipenv run python setup.py py2app -A;mv "dist/labelImg.app" /Applications
@@ -265,30 +266,6 @@ Open the Anaconda Prompt and go to the `labelImg <#labelimg>`__ directory
     python labelImg.py
     python labelImg.py [IMAGE_PATH] [PRE-DEFINED CLASS FILE] [SAVE_DIR]
 
-Use Docker
-~~~~~~~~~~~~~~~~~
-.. code:: shell
-
-    docker run -it \
-    --user $(id -u) \
-    -e DISPLAY=unix$DISPLAY \
-    --workdir=$(pwd) \
-    --volume="/home/$USER:/home/$USER" \
-    --volume="/etc/group:/etc/group:ro" \
-    --volume="/etc/passwd:/etc/passwd:ro" \
-    --volume="/etc/shadow:/etc/shadow:ro" \
-    --volume="/etc/sudoers.d:/etc/sudoers.d:ro" \
-    -v /tmp/.X11-unix:/tmp/.X11-unix \
-    tzutalin/py2qt4
-
-    make qt4py2;./labelImg.py
-
-You can pull the image which has all of the installed and required dependencies. `Watch a demo video <https://youtu.be/nw1GexJzbCI>`__
-
-Note: the ``py2qt4`` image runs Python 2 + Qt4; this fork's classify (g/b)
-feature requires Python 3 and is not supported there.
-
-
 Usage
 -----
 
@@ -300,7 +277,7 @@ Steps (PascalVOC)
    Yes로 저장을 마쳐야 새 폴더가 열리고, No를 누르면 편집을 버리고 첫 이미지를 연다.
    폴더 선택이나 저장을 취소했거나 저장이 실패하면 현재 이미지와 편집을 유지한다.
 3. 다른 저장 폴더가 필요하면 'Open Dir' 이후 File 메뉴에서
-   'Change default saved annotation folder'를 선택한다. 폴더 열기에 성공하면
+   'Change Save Dir'를 선택한다. 폴더 열기에 성공하면
    기본 저장 폴더가 새 이미지 루트가 된다. 시작할 때는 명령줄 세 번째 인자로
    지정한 저장 폴더가 우선한다.
 4. Click 'Create RectBox'
@@ -347,7 +324,8 @@ You can refer to the below hotkeys to speed up your workflow.
 Steps (YOLO)
 ~~~~~~~~~~~~
 
-1. In ``data/predefined_classes.txt`` define the list of classes that will be used for your training.
+1. Use File > Edit Default Classes (Ctrl+Shift+E) to change the active class file. Its
+   location depends on install mode; see the note below.
 
 2. Build and launch using the instructions above.
 
@@ -380,16 +358,25 @@ YOLO는 라벨 TXT 바로 옆의 ``classes.txt``를 읽는다. 이미지 루트�
 Create pre-defined classes
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-You can edit the
-`data/predefined\_classes.txt <https://github.com/tzutalin/labelImg/blob/master/data/predefined_classes.txt>`__
-to load pre-defined classes
+The bundled ``data/predefined_classes.txt`` supplies the initial classes for source
+and pip installs. Edit Default Classes writes to the resolved persistent class file.
 
 In this fork you can also edit the class list in-app via File > Edit Default
-Classes (Ctrl+Shift+E); changes are saved permanently. When running from
-source they are written back to ``data/predefined_classes.txt`` (or to the
-class file passed as the 2nd command-line argument, if given); when running
-the packaged exe, the list is stored in ``predefined_classes.txt`` next to the
-executable.
+Classes (Ctrl+Shift+E); changes are saved atomically. Source mode writes the
+explicit class-file argument when supplied, otherwise ``data/predefined_classes.txt``.
+Pip mode uses the explicit argument when supplied, otherwise the per-user file
+``$XDG_CONFIG_HOME/labelImg/predefined_classes.txt`` (default
+``~/.config/labelImg/predefined_classes.txt``) or
+``%APPDATA%\\labelImg\\predefined_classes.txt``. Frozen mode without an explicit
+argument prefers the per-user file, then the exe-adjacent file. With an explicit
+argument it reads and edits the exe-adjacent file; the argument seeds that file
+only when it is missing. Relative
+``XDG_CONFIG_HOME`` is ignored. In source and pip mode, a missing explicit path
+is not created; the app shows an error and loads no classes from it. An empty class-file argument is
+treated as omitted. A frozen exe with an explicit path only seeds a missing
+exe-adjacent file. A pip upgrade replaces edits made in site-packages; only the
+per-user file survives upgrades. The per-user file is shared by pip and all
+frozen exes on the machine and takes precedence over an exe-adjacent file.
 
 Annotation visualization
 ~~~~~~~~~~~~~~~~~~~~~~~~
@@ -422,7 +409,7 @@ Hotkeys
 +--------------------+--------------------------------------------+
 | Ctrl + Shift + d   | Delete the current image                   |
 +--------------------+--------------------------------------------+
-| Space              | Flag the current image as verified         |
+| Space              | Toggle verified (both modes)               |
 +--------------------+--------------------------------------------+
 | w                  | Create a rect box                          |
 +--------------------+--------------------------------------------+
@@ -467,7 +454,7 @@ model.
 
 **Verify Image:**
 
-When pressing space, the user can flag the image as verified, a green background will appear.
+Press Space in either mode to toggle verified. The canvas background is green while verified.
 This is used when creating a dataset automatically, the user can then through all the pictures and flag them instead of annotate them.
 
 **Difficult:**
@@ -478,11 +465,11 @@ According to your deep neural network implementation, you can include or exclude
 How to reset the settings
 ~~~~~~~~~~~~~~~~~~~~~~~~~
 
-In case there are issues with loading the classes, you can either:
+Reset All and deleting `.labelImgSettings.pkl` reset UI settings only. They do not
+change the class list. Edit it with File > Edit Default Classes (Ctrl+Shift+E).
 
-1. From the top menu of the labelimg click on Menu/File/Reset All
-2. Remove the `.labelImgSettings.pkl` from your home directory. In Linux and Mac you can do:
-    `rm ~/.labelImgSettings.pkl`
+These actions do not change classes. Use File > Edit Default Classes (Ctrl+Shift+E)
+to edit the active class file.
 
 
 How to contribute
@@ -508,7 +495,7 @@ Related and additional tools
 1. `Label Studio <https://github.com/heartexlabs/label-studio>`__ to label images, text, audio, video and time-series data for machine learning and AI
 2. `ImageNet Utils <https://github.com/tzutalin/ImageNet_Utils>`__ to
    download image, create a label text for machine learning, etc
-3. `Use Docker to run labelImg <https://hub.docker.com/r/tzutalin/py2qt4>`__
+3. The upstream Python 2 / Qt4 Docker image cannot run this fork.
 4. `Generating the PASCAL VOC TFRecord files <https://github.com/tensorflow/models/blob/4f32535fe7040bb1e429ad0e3c948a492a89482d/research/object_detection/g3doc/preparing_inputs.md#generating-the-pascal-voc-tfrecord-files>`__
 5. `App Icon based on Icon by Nick Roach (GPL) <https://www.elegantthemes.com/>`__
 6. `Setup python development in vscode <https://tzutalin.blogspot.com/2019/04/set-up-visual-studio-code-for-python-in.html>`__

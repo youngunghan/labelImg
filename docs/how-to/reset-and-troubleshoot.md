@@ -15,7 +15,7 @@
    del %USERPROFILE%\.labelImgSettings.pkl   # Windows
    ```
 
-`make clean`도 이 파일을 지운다. 내부적으로 `Reset All`은 `Settings.reset()`(파일 삭제 + 메모리 초기화) 후 창을 닫고 `QProcess.startDetached`로 앱을 재시작한다(`labelImg.py:3113-3117`). 단, 재시작은 `os.path.abspath(__file__)`(파이썬 스크립트 경로)를 직접 실행하는 방식이라 Windows나 빌드된 exe에서는 자동 재시작이 안 될 수 있다 — 그 경우 창이 닫힌 뒤 수동으로 다시 실행하면 된다(설정 초기화 자체는 완료된 상태).
+`Reset All`은 미저장 편집이 있으면 저장·폐기·취소를 묻는다. 취소하면 설정을 바꾸지 않는다. 계속하면 창을 닫고 설정 파일을 초기화한 뒤 앱을 다시 연다(`labelImg.py:3351-3360`).
 
 > 설정 로더(`Settings.load`)는 손상된 pkl을 무시하고 빈 설정으로 동작한다(GUI에는 에러가 뜨지 않고, 콘솔 실행 시에만 `Loading setting failed`가 출력된다 — `libs/settings.py:37`). "왜 설정이 안 먹지" 싶으면 파일 삭제가 가장 확실하다.
 
@@ -23,7 +23,15 @@
 
 ### 클래스 목록이 안 뜨거나 이상하다
 
-클래스 목록은 설정 pkl이 아니라 `predefined_classes.txt`에서 읽는다(소스 실행: `data/predefined_classes.txt`, exe 실행: exe 옆 `predefined_classes.txt` — `get_persistent_classes_file`, `labelImg.py:3460`). pkl을 지우거나 `Reset All`을 해도 클래스는 바뀌지 않는다. 메뉴 `File → Edit Default Classes`(Ctrl+Shift+E)로 수정하거나 해당 txt 파일을 직접 편집하라(한 줄에 한 클래스).
+클래스 목록은 설정 pkl이 아니라 클래스 파일에서 읽는다. 선택 우선순위는 다음과 같다.
+
+| 실행 형태 | 명시 경로가 있을 때 | 경로를 생략했을 때 | Edit Default Classes 저장 위치 |
+|---|---|---|---|
+| 소스 | 명시 파일 | `data/predefined_classes.txt` | 선택 파일 |
+| pip | 명시 파일 | 사용자 파일이 있으면 사용, 아니면 패키지 기본 파일 | 사용자 파일 |
+| frozen exe | exe 옆 파일을 읽고 편집한다. 명시 파일은 exe 옆 파일이 없을 때 초기 복사 원본으로만 쓴다 | 사용자 파일 → exe 옆 파일; 둘 다 없으면 exe 옆에 생성 | 암묵 모드에서는 사용자 파일; 명시 모드에서는 exe 옆 파일 |
+
+사용자 파일은 `$XDG_CONFIG_HOME/labelImg/predefined_classes.txt`(기본 `~/.config/labelImg/predefined_classes.txt`) 또는 `%APPDATA%\\labelImg\\predefined_classes.txt`다. 상대 `XDG_CONFIG_HOME`은 무시한다. frozen exe에서 명시 경로를 주면 빠진 exe 옆 파일을 그 경로의 내용으로 한 번 시드한다. 소스와 pip에서 빠진 명시 경로는 생성하지 않고 오류 대화상자를 표시하며 클래스 목록을 비운다. 빈 클래스 파일 인자는 생략으로 처리된다. pkl을 지우거나 `Reset All`을 해도 클래스는 바뀌지 않는다. Edit Default Classes는 원자적으로 쓴다. pip 업데이트는 site-packages 안에서 직접 편집한 기본 파일을 덮어쓸 수 있으므로 사용자 파일을 유지한다.
 
 ### 아이콘/문자열이 안 보이거나 import 에러
 
@@ -53,6 +61,6 @@ YOLO와 CreateML은 difficult를 저장하지 않으며, 읽을 때 모든 박�
 
 ### 한글(비ASCII) 클래스명이 깨진다
 
-(2026-07-08 해결) YOLO 라벨 txt·`classes.txt`·CreateML JSON 모두 읽기/쓰기가 UTF-8로 고정되어 비ASCII 클래스명이 플랫폼과 무관하게 라운드트립된다. 이전 버전으로 저장한 사전이 cp949 같은 인코딩이면 읽기와 저장에 실패할 수 있다. 기존 클래스 순서를 보존한 채 UTF-8로 변환한다. YOLO 사전은 읽을 때 UTF-8 BOM을 제거하고 개행을 정규화한다.
+(2026-07-08 해결) YOLO 라벨 txt와 `classes.txt`는 읽을 때 `utf-8-sig`를 사용해 BOM을 제거하고, 저장할 때 UTF-8을 쓴다. CreateML JSON은 UTF-8로 읽고 쓴다. 이전 버전에서 cp949 같은 인코딩으로 저장한 파일은 읽기 오류가 날 수 있다. 기존 클래스 순서를 보존한 채 UTF-8로 변환한다(`libs/yolo_io.py:293-294,313-315`).
 
 관련: [../reference/settings.md](../reference/settings.md) · [../reference/modules.md](../reference/modules.md)

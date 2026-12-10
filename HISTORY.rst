@@ -1,6 +1,10 @@
 History
 =======
 
+Fork maintenance continues from the 1.8.6 upstream base. Current changes and
+release state are tracked in ``FORK_CHANGES.md``; this note does not indicate
+that an unreleased fork version has been published.
+
 1.8.6 (2021-10-10)
 ------------------
 

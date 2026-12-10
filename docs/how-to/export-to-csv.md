@@ -25,6 +25,10 @@ python label_to_csv.py -p <bucket_prefix> -l <labels_root> -m <txt|xml> [-c <cla
 | `-c` / `--classes` | | 클래스 파일(기본 `../data/predefined_classes.txt`) — txt 모드의 인덱스→이름 매핑 |
 | `-o` / `--output` | | 출력 CSV 경로(기본값: `res.csv`) |
 
+`-c`를 생략하면 저장소 루트의 `data/predefined_classes.txt`를 사용한다.
+클래스 파일과 라벨 TXT는 `utf-8-sig`로 읽으므로 BOM을 허용한다. YOLO 행은
+공백 기준으로 나누며, 사전 범위 밖의 class ID는 변환 오류로 거부한다.
+
 GUI는 각 YOLO 라벨 TXT 옆의 `classes.txt`를 읽는다. CSV 도구의 `-c`는 전체 변환에 사용할 매핑 파일 하나를 명시한다. 변환할 라벨들의 인덱스에 맞는 사전을 지정한다. GUI에서 미러링 경로에 새로 저장한 뒤에도 예전 플랫 파일이 남기 때문에, 저장 트리를 glob하거나 해당 경로를 직접 넘기는 도구에는 이전 라벨과 새 라벨이 함께 보일 수 있다. [저장 경로와 자동 탐색](../reference/formats.md#저장-경로와-자동-탐색)
 
 예:
@@ -53,5 +57,6 @@ python label_to_csv.py -p test -l /User/test/labels -m txt
 - 클래스 파일은 **xml 모드에서도 존재해야 한다** — 파일이 없으면 모드와 무관하게 `File: ... not exists`를 출력하고 종료한다(`tools/label_to_csv.py:187-194`). `cd tools` 없이 실행하면 기본 상대경로가 어긋난다.
 - set 폴더 바로 아래에 **폴더가 아닌 파일**이 섞여 있으면 그 파일은 건너뛴다(각 항목의 자식 경로를 `isdir`로 검사, `tools/label_to_csv.py:206-210`). 그래도 set 폴더 아래에는 클래스 폴더만 두는 것을 권장한다.
 - `-m` 값 검증은 첫 클래스 폴더 처리 시점에야 일어난다(`tools/label_to_csv.py:223-227`). `location` 아래에 순회할 폴더가 없으면 잘못된 모드라도 에러 없이 빈 `res.csv`가 만들어진다.
+- YOLO 클래스 ID가 클래스 목록 범위 밖이면 변환을 거부한다. 클래스 이름은 root classes 파일에서 읽는다.
 
 소스 인벤토리 → [../reference/modules.md](../reference/modules.md). YOLO 포맷 → [../reference/formats.md](../reference/formats.md).

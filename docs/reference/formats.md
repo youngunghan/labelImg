@@ -8,6 +8,8 @@
 
 VOC와 YOLO의 모든 박스, COCO의 새 박스와 위치·크기를 편집한 박스는 `LabelFile.convert_points_to_bnd_box`로 절대 픽셀 정수 `(x_min, y_min, x_max, y_max)`로 변환한다. `x_min`과 `y_min`은 최소 1로 클램프한다. CreateML은 캔버스 좌표에서 중심과 크기를 계산하므로 소수 좌표가 저장될 수 있다(`labelFile.py:41-53`, `create_ml_io.py:42-47, 73-93`). 이미지 크기는 `[height, width, depth]` 순서이며 흑백 이미지의 `depth`는 1, 그 외에는 3이다.
 
+저장 시 새로 추가했거나 편집한 박스만 포맷별 좌표로 검사한다. 결과 폭이나 높이가 1픽셀 미만이면 저장을 거부하고, 대화상자에 박스 이름과 좌표, 이미지 가장자리 클램프가 원인인지 표시한다. 불러온 뒤 편집하지 않은 작은 박스는 이 검사에서 건너뛴다(`labelImg.py:1896-1914`).
+
 ## 저장 경로와 자동 탐색
 
 `R`은 Open Dir로 스캔한 이미지 루트, `S`는 저장 루트다. 기본값 `S = R`이면 VOC·YOLO·CreateML 사이드카는 이미지 옆에 생긴다.
@@ -78,7 +80,7 @@ Windows에서는 더 깊게 미러링된 경로가 `MAX_PATH` 한도를 넘기 �
 - `truncated` = 1 if `ymax==height or ymin==1 or xmax==width or xmin==1` else 0 (`pascal_voc_io.py:93-99`).
 - `difficult` = `str(bool(difficult) & 1)` → `'0'`/`'1'` (`pascal_voc_io.py:100-101`).
 - 좌표는 **절대 픽셀, 정규화 없음**.
-- Reader는 `<object>`의 `name`/`difficult`/`bndbox`와 루트 `verified` 속성만 결과에 반영한다. 단 `<filename>`도 파싱하므로(`pascal_voc_io.py:155`) 이 요소가 없으면 예외가 발생해 (아래 예외 삼킴 규칙에 따라) 파일 전체가 빈 결과가 된다 — `<filename>`은 사실상 필수다. `size`/`pose`/`truncated`/`source`는 읽지 않으므로 라운드트립 시 writer 쪽 현재 상태에서 재생성된다.
+- Reader는 `<object>`의 `name`/`difficult`/`bndbox`와 루트 `verified` 속성만 결과에 반영한다. `<filename>`은 이미지 식별에 쓰지 않는다. `size`/`pose`/`truncated`/`source`도 읽지 않으므로 라운드트립 시 writer 쪽 현재 상태에서 재생성된다.
 - Reader는 루트가 `<annotation>`인지 확인하고 모든 객체의 이름과 박스 좌표를 검증한다. XML 문법이나 필수 객체 필드에 문제가 있으면 파일 전체를 거부한다. `<filename>`은 생략하거나 비워 둘 수 있다.
 
 ---
@@ -129,7 +131,7 @@ dog
 
 주의:
 - **difficult는 저장되지 않으며 읽을 때 항상 `False`** (`yolo_io.py:340-341`).
-- (2026-07-08 통일) 저장(`yolo_io.py:235,256`)은 라벨 txt와 `classes.txt` 모두 `DEFAULT_ENCODING`(utf-8)으로 고정됐다 — 비ASCII 클래스명이 플랫폼과 무관하게 라운드트립된다. (이전에는 `classes.txt`와 읽기 경로가 OS 로케일을 따라 한국어 Windows(cp949)에서 mojibake/크래시 위험이 있었다.) 읽기는 둘로 나뉜다: 라벨 txt는 `ENCODE_METHOD`(=`DEFAULT_ENCODING`)으로 읽고(`yolo_io.py:318`), `classes.txt`는 하드코딩된 `utf-8-sig`로 읽어(`yolo_io.py:293`) 첫 클래스명 앞의 Windows/Notepad BOM을 제거한다.
+- 읽기(`yolo_io.py:293-294,313-315`)는 `utf-8-sig`로 수행해 BOM을 제거한다. 저장은 UTF-8을 사용한다. 라벨은 공백 구분 필드를 허용한다.
 - `parse_yolo_format`은 공백 분리 5필드를 검증하고 **불량 라인(필드 수·숫자 변환·NaN/inf·클래스 인덱스 범위 오류)은 건너뛰며** `skipped_lines`로 집계한다(`yolo_io.py:321-345`, 포크 견고화 2026-07-07 — 상류는 단일 공백 5필드 강제 언패킹이라 한 줄만 틀려도 크래시). 디코딩 가능한 빈 TXT와 공백뿐인 TXT는 사전이 없거나 읽히지 않아도 박스 0개로 읽는다. 공백 외 내용이 있으면 읽을 수 있는 사전이 필요하다(`yolo_io.py:279-290`, `labelImg.py:2200-2214`). 저장 시에는 사전을 검증하며, 다른 사이드카와 함께 발견된 TXT의 불량 행을 버리는 저장에는 확인이 필요하다.
 
 ---
@@ -164,8 +166,8 @@ dog
 - Reader는 현재 이미지와 **매칭되는 항목**의 `verified`를 읽는다(`create_ml_io.py:119-123`; 2026-07-08 수정 — 이전에는 첫 항목에서 읽어 다중 이미지 파일에서 오표시).
 - CreateML은 difficult를 저장하지 않으며, 읽을 때 모든 박스의 difficult는 `False`다.
 - writer `__init__`은 `verified=False`지만(`create_ml_io.py:21`) 저장 경로 `LabelFile.save_create_ml_format`이 `writer.verified=self.verified`로 덮어쓴다(`labelFile.py:51`) → verified는 보존됨.
-- Reader는 `ValueError`만 잡아 출력하고(빈 결과) 그 외 예외는 전파한다(`create_ml_io.py:102-105`) — VOC reader의 전부-삼킴과 다름.
-- (2026-07-08 통일) 저장(`create_ml_io.py:71`)·병합 읽기(`create_ml_io.py:27`)·Reader 파싱(`create_ml_io.py:108`) 모두 utf-8로 고정 — 비ASCII 라벨이 안전하게 라운드트립된다.
+- 잘못된 JSON이나 항목은 빈 결과로 숨기지 않고 읽기 오류로 전파한다(`create_ml_io.py:14-40`).
+- CreateML JSON은 UTF-8로 읽고 쓴다(`create_ml_io.py:14-40`). 잘못된 JSON이나 항목은 빈 결과로 숨기지 않고 읽기 오류로 전파한다.
 
 ---
 

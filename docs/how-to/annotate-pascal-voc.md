@@ -10,7 +10,7 @@ PASCAL VOC는 labelImg의 **기본 포맷**이다(ImageNet에서 쓰는 형식).
 
 1. 앱을 실행한다 → [install-and-build.md](install-and-build.md).
 2. `File → Open Dir`(`Ctrl+u`)로 이미지 폴더를 연다. 폴더 선택 후 미저장 편집을 확인한다. 열기가 완료되면 저장 루트가 연 폴더로 설정되어 XML이 이미지 옆에 생긴다.
-3. 다른 루트에 저장하려면 **폴더를 연 뒤에** `File → Change Save Dir`(`Ctrl+r`)로 지정한다. Open Dir가 완료되면 저장 폴더가 새 이미지 루트로 설정된다(`labelImg.py:2467-2494`). 앱을 시작할 때는 명령줄 세 번째 인자로 준 `save_dir`가 유지된다.
+3. 다른 루트에 저장하려면 **폴더를 연 뒤에** `File → Change Save Dir`(`Ctrl+r`)로 지정한다. 미저장 편집이 있으면 먼저 저장할지 묻는다. Yes는 저장한 뒤 새 위치에서 현재 이미지 라벨을 다시 읽는다. No는 편집을 버리고 새 위치에서 현재 이미지를 다시 읽는다. 앱을 시작할 때는 명령줄 세 번째 인자로 준 `save_dir`가 유지된다.
 4. `Create RectBox`(`w`)로 박스를 그리고 라벨을 입력한다.
 5. 마우스 우드래그로 박스를 복사·이동할 수 있다.
 6. `Ctrl+s`로 저장한다.

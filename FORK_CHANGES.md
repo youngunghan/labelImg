@@ -3,6 +3,39 @@
 - **Upstream**: [HumanSignal/labelImg](https://github.com/HumanSignal/labelImg) @ `b33f965` — archived February 2024 (read-only), so these changes cannot be merged back.
 - **This fork**: [youngunghan/labelImg](https://github.com/youngunghan/labelImg) — maintained independently. Latest snapshot: [`v1.8.6-fork.8`](https://github.com/youngunghan/labelImg/releases/tag/v1.8.6-fork.8) — AI-assist work first shipped in [`v1.8.6-fork.3`](https://github.com/youngunghan/labelImg/releases/tag/v1.8.6-fork.3) (Phase 1–4 + COCO). Master is versioned `1.8.6+fork.9` (unreleased).
 
+## 2026-12-10 — re-audit fixes (bundles 5-8)
+
+- **B1 — ONNX output checks.** End-to-end/NMS exports are rejected when ONNX metadata marks `end2end`/`nms`, or a six-column output has a candidate count that matches none of the supported raw heads. The error names the output shape and asks for a raw export without NMS (`libs/inference/yolo_onnx.py:296-359`). A configured `max_det` equal to a listed head count can pass the candidate-count check; raw head geometries absent from the supported stride sets are rejected.
+- **B2 — CSV class inputs.** `label_to_csv` reads the dataset-root `classes.txt` when present, otherwise the bundled root class list; it accepts BOMs and whitespace-separated YOLO rows, and rejects out-of-range class IDs (`tools/label_to_csv.py:34-52, 175-194`).
+- **B3 — COCO image binding.** Dataset rows use paths relative to the dataset JSON, bind to the named image, and read annotations by image ID. Ambiguous owners, unresolved identities, and collisions refuse the save with the affected row names. Bare-name rows migrate on first save when uniquely bindable; generated names that are unbindable or collide are refused. Same-file checks use real file identity; network probes stay within the dataset share/remote drive (`libs/coco_io.py:62-93, 212-217, 324-338, 372-386, 478-525, 676-707`).
+- **B4 — release and notices.** CI separates install, test, AI test, and lint jobs; the release workflow uses a fresh pinned build environment, runs tests before packaging, and only publishes for a `v*` tag. Actions are SHA-pinned and jobs have limited permissions (`.github/workflows/ci.yml:9-19, 78-114, 121-163`; `.github/workflows/release.yml:3-35`). The release archive includes the third-party notices and licence texts; the completeness gate checks the manifest. The universal wheel flag was removed. The Linux requirements file now leaves `pyqt5` and `lxml` unpinned.
+- **B5 — sidecar ownership.** A same-stem sidecar that belongs to another image is not loaded or overwritten. Ownership checks account for case-insensitive paths and aliases; zero file IDs are treated as unknown. Dialogs name sharing images. Moving unreadable or empty shared CreateML asks first (`labelImg.py:345-357, 360-416, 2869-2919`).
+- **B6 — Change Save Dir and text files.** Change Save Dir asks before discarding edits. Yes saves; No discards edits and reloads the current image from the selected folder. YOLO labels and class files are read as `utf-8-sig`. Staged YOLO writes fsync and retry (`labelImg.py:2521-2552`; `libs/yolo_io.py:15, 102-123, 281-294, 313-324`).
+- **B7 — list navigation.** List mutations reload the intended image after classify, delete, and undo; classify refuses a destination inside the open tree. Empty lists and failed loads leave the list state consistent. Reset All confirms once and restarts through `sys.executable` (`labelImg.py:2631-2675, 3031-3033, 3351-3360`).
+- **B8 — AI suggestions and names.** Results wait while a label dialog or drawing blocks suggestion updates. Stale results are dropped. Editing a suggestion promotes it to a committed box; this includes a drag that returns to its starting coordinates when the points changed during the gesture. A sibling `classes.txt` supplies positional class names when model metadata is absent; blank slots are skipped and the status bar reports `N skipped: blank class name` (`libs/assist/controller.py:815-835, 981-1009`).
+- **B9 — shutdown and settings.** Closing waits for inference for a bounded time. Settings are written atomically and restored in memory after a failed write. List changes invalidate cached ranks. A rejected close does not save settings (`labelImg.py:2433-2440, 2497-2502`; `libs/settings.py:25-31`; `libs/inference/service.py:310-321`).
+- **B10 — canvas input.** Verify is present in both beginner and advanced toolbar action lists. Canvas rejects drawn boxes smaller than one canvas pixel. Saving checks only new or edited boxes; if format conversion or edge clamping would leave one smaller than one pixel, the error names the box and coordinates and says to resize it. Return only finalises a closable multi-point shape. Key, wheel, selection, coordinate, and square-drawing focus handling were updated (`labelImg.py:990-999, 1896-1914`; `libs/canvas.py:597-614, 658-676`).
+- **B11 — predefined class file.** Source, pip, and frozen installs resolve the default class file differently. Missing explicit paths are not created; the app reports the missing file and loads no classes. Empty class arguments are treated as omitted. Edit Default Classes writes atomically (`labelImg.py:3440-3458, 3460-3517`).
+- **B12 — strings.** Fork menu and action text is in the English string bundle. Translations have not yet been supplied.
+- **B13 — citation corrections.** Module references now describe the list-change hooks, rank cache, deferred failure timer, and eight Canvas signals at their current code locations. Verify and navigation citations were re-anchored where the code moved.
+
+### Residual risks / disclosures
+
+- COCO identity checks cannot detect POSIX network mounts. DFS referrals and reparse points can route a same-share path elsewhere. CIFS `noserverino`, distinct `st_dev` mounts of one export, overlapping Samba shares, and overlayfs copy-up can make the same file look different. Same-file-by-stat with a different real path remains unresolved and refuses saving. With a symlinked dataset folder, the raw dataset-relative join can be absent while its lexical path exists; binding then follows the lexical path. Windows writer round trips in per-directory case-sensitive folders may merge `A.jpg` and `a.jpg`.
+- COCO's legacy bare-name migration still has a cross-drive/share boundary: when the JSON and image are on different drives or shares (or inputs are relative), a bare-name row can be adopted by a second same-basename image on another drive/share. A successful migration rewrites the row; if that new name would be unbindable or collide, saving is refused. `max_det` equal to a listed raw-head candidate count passes the ONNX postprocessed-count heuristic; unlisted raw head geometries are rejected.
+- COCO binding adds cost. On one Windows machine, the ordinary 100,000-row dataset took about 2.1 times the previous cost; a 2,000-row repeated name with `..` components took about 538 ms and repeated names without `..` took about 158 ms. WSL measurements were about 1.35 times, 58 ms, and 10 ms. These are measurements from one machine, not guarantees.
+- Sidecar ownership scans take about 21–35 ms per call for 20,000 NTFS entries on the measured machine and can be slower on NAS; UNC scans can stall. A `scandir` failure can miss owners. A same-stem hard-link pair counts as one image. Zero-ID volumes refuse an owner when its path spells itself through an alias. The legacy-flat load tier folds case on POSIX; YOLO loading is not ownership-gated. CreateML's legacy-flat veto can cover more paths than the currently selected image. A portable dataset root and a `sub/` folder with the same basename may be reported as unknown. Existing Windows per-directory case-sensitive folders merge `A.jpg`/`a.jpg` during scanning. A junction inside the opened tree pointing to a category folder is not refused. Partial undo failure can load a partly restored image without labels; saving then can strand the moved label, which must be resolved by hand.
+- Change Save Dir has two visible edge cases. After No, the status bar can still say `Loaded <file>` rather than naming the new folder. Yes with an empty destination keeps the just-saved boxes on a clean canvas pointed at that folder. If COCO boxes snap on load and the window becomes dirty immediately, use Export COCO / COCO Save As to carry the displayed boxes to another destination; Change Save Dir is not the transfer path. A legacy classes file with a BOM in the middle of a later line keeps that line distinct (for example `﻿car`), so plain `car` receives a new class ID.
+- In Pascal VOC, a class name containing two consecutive spaces is written with a tab (`'  bus  '` becomes `<name>\tbus\t</name>`). This existing writer behavior is now reachable from AI suggestions because class-name whitespace is preserved.
+- The size refusal at save time can name an accepted AI box; the user may need to resize that committed suggestion before saving.
+- Settings save failures show an error dialog instead of terminating. A symlinked settings file is replaced by a regular file. A read-only settings file saves on POSIX with its mode preserved; on Windows it can fail after retries. A crash between temporary write and replace can leave `~/.labelImg-<id>.tmp`, which can be deleted safely.
+- Predefined class edits inside pip `site-packages` are overwritten by a pip upgrade before the new code can migrate them; the per-user class file is the persistent location. That per-user file is shared by pip and every frozen exe and outranks an exe-adjacent file in implicit frozen mode. In frozen mode, an explicit class path seeds only a missing exe-adjacent file. Writable explicit files in read-only folders now report an error; symlinked class files are replaced by regular files.
+- Release notices identify bundled Qt LGPL terms. A recipient of the exe may replace or relink the LGPL Qt libraries with a compatible modified version; the corresponding licence texts are in the release notices archive and `third_party_licenses/`. MSVC/UCRT redistributable files appear as notice-only rows. The bundled MSVC/UCRT set mixes `msvcp140` 14.40, `vcruntime140` 14.42, and `MSVCP140_1` 14.51; the source of `msvcp140`, `MSVCP140_1`, and UCRT was not established. LLVM 3.6.2 sub-licences remain a known low-risk gap. A tag push builds and publishes a fresh artifact; it does not publish previously reviewed dispatch bytes. No release tag was created for this work.
+- Excluded or unresolved visible items: the translated Japanese and Chinese READMEs remain upstream copies; in-app Help still opens upstream shortcuts/tutorial links. POSIX network detection and the Windows case-sensitive writer round trip remain as described above. The AI menu and action strings have no translations yet. Flat save-dir/stem sharing can still collide with an unscanned same-stem image outside `image_root`. `label_to_csv` tests are skipped by the release job when pandas is unavailable (CI's AI job installs pandas). The frozen exe's explicit class-file path only seeds a missing exe-adjacent file. `--require-hashes`/`--only-binary` and protected tag rules are not configured. No release tag is part of this change.
+- Codex-authored tests over Codex-authored code are same-engine regression tests, not an independent oracle.
+- The supplied prompt says there are 62 commits in `b290b43..HEAD`; `git rev-list --count b290b43..HEAD` returns 65 at this checkout.
+- The supplied plan describes `requirements-linux-python3.txt` as having range constraints. At HEAD it lists unpinned `pyqt5` and `lxml`; the docs follow the file contents.
+
 ## 2026-12-05 — file operations, model switching, version
 
 - `tools/label_to_csv.py` skips empty or whitespace-only `.txt` files and honours
@@ -14,7 +47,7 @@
   A non-string persisted `model/backend` is ignored with a warning and removed
   when the app closes (`libs/assist/controller.py:323-344, 184-202`, `labelImg.py:2363-2386`).
 - If closing is refused (Cancel or a failed save), settings are no longer written
-  (`labelImg.py:2330-2333`).
+  (`labelImg.py:2433-2440`).
 - Delete Image (`Ctrl+Shift+D`) asks for confirmation (default No) and names the
   file, then shows the unsaved-changes prompt. It removes only the image; label
   files stay. Folder refresh does not prompt a second time (`labelImg.py:2722-2745`).
@@ -146,13 +179,13 @@
 
 | Metric | Value |
 |---|---|
-| Diff vs upstream | 65 files, **+14,103 / −114** |
-| Core app (`labelImg.py`) | +754 / −34 |
-| New documentation | `docs/` tree: 21 files, ~2,050 lines (Diátaxis: tutorials / how-to / reference / explanation) |
+| Diff vs upstream | Not measured: the local checkout does not contain the `b33f965` base object |
+| Core app (`labelImg.py`) | Not measured: the local checkout does not contain the `b33f965` base object |
+| New documentation | `docs/` tree: 20 files, 2,336 lines (Diátaxis: tutorials / how-to / reference / explanation) |
 | Packaging | reproducible PyInstaller `labelImg.spec` (SPECPATH-anchored, bundles `data/`, surgically bundles onnxruntime + numpy into the exe when `[ai]` is installed at build time — no model weights, but the in-app **Model Settings...** dialog picks the `.onnx` path); optional `ai` extra (`pip install -e ".[ai]"` from this checkout — not published to PyPI under the `labelImg` name) |
-| Tests | **316/316 passing**, 15 files (up from 30/8) — dependency-requiring tests SKIP on the base install rather than erroring |
+| Tests | 37 `tests/test_*.py` files; full-suite case count unavailable (`python` is not installed; Python 3 lacks pytest and PyQt5) |
 | Upstream bugs fixed | 6 crash / silent-failure / data-integrity defects (see table) |
-| CI | GitHub Actions: 3 jobs — core test matrix (Linux/Windows × Py3.9/3.12, headless Qt, base install only), `test-ai` (base + `[ai]` extra, exercises the ONNX-dependent tests), ruff critical-rules lint |
+| CI | GitHub Actions: 5 jobs — `pip-install`, `pip-install-ai-windows`, `test`, `test-ai`, `lint` |
 
 ## Features added
 
@@ -202,8 +235,8 @@ plus capability flags):
   this checkout — this fork is not on PyPI, so `pip install labelImg[ai]` would fetch
   the unrelated upstream package) pulls in
   `onnxruntime>=1.15` + `numpy`; the base install stays `pyqt5`+`lxml` and ships with
-  no backend configured at all, so the AI menu stays disabled (with an install/configure
-  hint) until both the extra is installed and a model backend/path are set — installing
+  no backend configured at all, so AI actions other than Model Settings stay disabled
+  (with an install/configure hint) until both the extra is installed and a model backend/path are set — installing
   the extra by itself is not enough.
 
 ### COCO import/export (dataset-level lane)
@@ -228,9 +261,9 @@ fourth `<stem>.json` writer:
 - Both COCO and CreateML use the `.json` extension, so every load site content-sniffs
   before picking a reader: a top-level dict with `images`/`annotations`/`categories`
   is COCO, a top-level list is CreateML.
-- COCO has no schema slot for `difficult` or `verified` — both are dropped on write
-  and read back `False`; the app posts a status-bar note when this happens rather than
-  losing the flag silently.
+- COCO has no schema slot for `difficult` or `verified`. Both are dropped on write
+  and read back `False`; `difficult` is dropped silently. Verify alone posts the
+  status-bar note (`labelImg.py:2702-2723`).
 - COCO is **not** wired into per-image autosave in the sense of writing a
   `<stem>.json` sidecar — it never does that — but `Ctrl+S`/Save As/next-prev
   autosave/verify all merge into the same dataset file, so "I saved but the box isn't
@@ -291,13 +324,13 @@ Single Class Mode moved from `Ctrl+Shift+S` — which upstream double-bound to
 
 ### U-A — 저장 무결성 및 사이드카 경로
 
-- VOC·YOLO·CreateML은 이미지 루트 기준 상대 경로를 저장 폴더에서 보존한다. Save As는 지정한 경로를 사용하며, COCO는 계속 데이터셋 JSON으로 저장한다. 저장이 실패하거나 취소되면 편집을 유지하고, 저장에 동의했던 화면 전환이나 창 닫기를 중단한다. 닫기 요청이 거부돼도 창 설정은 기록한다.
+- VOC·YOLO·CreateML은 이미지 루트 기준 상대 경로를 저장 폴더에서 보존한다. Save As는 지정한 경로를 사용하며, COCO는 계속 데이터셋 JSON으로 저장한다. 저장이 실패하거나 취소되면 편집을 유지하고, 저장에 동의했던 화면 전환이나 창 닫기를 중단한다. 닫기가 거부되면 설정은 기록되지 않는다.
 - YOLO는 라벨 TXT 옆의 사전을 읽고, 루트에서 연 데이터셋은 저장 루트 사전에서 ID를 함께 할당한다. 매 저장 시 호환 접두사를 확인해 새 이름만 추가하고, 사전 교체를 TXT보다 먼저 수행한다. 같은 클래스 목록의 사전은 원래 바이트를 보존한다. 호환되지 않는 사전은 수동 조정이 필요하며 하위 폴더를 직접 열어 그 사전으로 작업할 수 있다. 저장 트리당 YOLO 쓰기 세션 하나를 전제로 한다.
 - 새 사전을 만들 때, 대응하는 기존 TXT에 공백 이외의 내용이 있거나 읽기 또는 UTF-8 디코딩에 실패하면 고아 어노테이션 오류로 저장을 거부한다. 비어 있거나 공백뿐인 TXT가 있어도 사전을 만들 수 있다. 루트 사전이 없으면 하위 폴더의 `notes.png`와 stem이 같은 루트의 무관한 문서 `R/notes.txt`도 검사한다(`S = R` 예시).
 - 자동 로드는 기본 위치를 먼저 검사한다. 별도 플랫 위치의 VOC는 일치하는 절대 경로 또는 경로가 없을 때 유일한 스캔 stem으로 식별한다. YOLO·CreateML도 유일한 스캔 stem이 필요하다. 재스캔하면 유일성이 달라질 수 있다. 일반 저장 후에도 기존 플랫 파일이 남아 해당 경로 또는 glob을 사용하는 학습 파이프라인에 보인다. 분류 시 선택된 경로 일치 VOC는 옮길 수 있고, 남은 플랫 파일은 경로를 표시한다. 플랫 위치와 기본 위치가 같은 최상위 파일은 일반 기본 사이드카 규칙을 따른다. `classes.txt`는 사전 전용이며, `classes.png`를 열거나 분류할 때도 라벨로 사용하지 않는다.
 - 플랫 VOC의 기록된 경로가 현재 시스템에서 절대 경로가 아니거나, 데이터셋을 이동하거나 복사해 현재 이미지 경로와 달라지면 해당 XML은 자동 로드에서 제외된다. 다른 라벨이 없으면 빈 캔버스를 열고 상태바에 `Flat label <file> not loaded: …`로 사유를 표시한다. 현재 시스템에서 절대 경로가 아니면 기록된 값과 함께 다른 컴퓨터나 OS에서 작성했을 가능성을 알린다.
 - 클래스와 박스가 모두 없는 YOLO 저장은 사전 없이 빈 TXT를 쓴다. YOLO를 저장할 때 교체 대상이 심볼릭 링크라면 `os.replace`는 링크 자체를 일반 파일로 바꾼다. Windows에서는 더 깊은 미러링 경로가 `MAX_PATH` 한도를 넘기 쉽다. 경로 길이로 저장이 실패하면 오류를 표시하고 편집을 유지한다.
-- 기존 동작으로 파일 목록의 더블 클릭은 현재 편집의 저장 여부를 묻지 않고 선택한 이미지를 연다.
+- 파일 목록 더블 클릭은 autosave를 하거나 미저장 확인을 먼저 한다. 취소하면 현재 이미지, 편집, 선택을 유지한다(`labelImg.py:1440-1472`).
 
 ## Defects caught by cross-engine review before merge
 
@@ -349,8 +382,7 @@ Effort: **S** small / **M** medium / **L** large.
    (regression-tested with Korean labels).
 3. ~~**[S] CreateML `verified` read from the wrong entry**~~ — **done (2026-07-08)**:
    read from the matching entry (`create_ml_io.py:121`), with multi-image tests.
-4. **[S] Surface CreateML read errors** — decode failures are swallowed (`ValueError`
-   catch) and the image loads as if it had no annotations.
+4. ~~**[S] Surface CreateML read errors**~~ — **already fixed before this re-audit**: malformed JSON and invalid entries raise a read error rather than appearing as an empty annotation (`libs/create_ml_io.py:14-40`).
 5. **[S] Working *Reset All* restart** — `QProcess.startDetached(__file__)` can't work on
    Windows or in the frozen exe; use `sys.executable`.
 6. **[S] Revisit the 1-px minimum-coordinate clamp** — boxes drawn at the image edge are
