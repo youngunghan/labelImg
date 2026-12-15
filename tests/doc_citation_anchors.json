@@ -246,6 +246,7 @@
     "labelImg.py:763-766": [["# The caller indexes [0] while building the action, so returning None", "return '&PascalVOC', 'format_voc'"]],
     "labelImg.py:768-770": [["save_format = action(get_format_meta(self.label_file_format)[0],", "get_format_meta(self.label_file_format)[1],"]],
     "labelImg.py:909": [["self.inference_service = InferenceService(self)", "self.inference_service = InferenceService(self)"]],
+    "labelImg.py:909-910, 912": [["self.inference_service = InferenceService(self)", "self.assist = AssistController(self, self.inference_service)"], ["self.assist_actions = self.assist.create_actions()", "self.assist_actions = self.assist.create_actions()"]],
     "labelImg.py:909-912": [["self.inference_service = InferenceService(self)", "self.assist_actions = self.assist.create_actions()"]],
     "labelImg.py:910-912": [["self.assist = AssistController(self, self.inference_service)", "self.assist_actions = self.assist.create_actions()"]],
     "labelImg.py:933-937": [["assistActions=self.assist_actions,", "+ tuple(self.assist.load_active_actions()),"]],

@@ -10,7 +10,7 @@
 
 포크가 이미 붙인 이미지 분류 기능은 **`MainWindow`에 직접 용접된 약 400줄**이다(`classify_current_image` `labelImg.py:2955`부터 `rebuild_classify_actions` 끝 `labelImg.py:3349`까지). 동작은 하지만, 이것이 **반복하면 안 되는 성장 패턴**이다. `MainWindow` 클래스는 이미 `labelImg.py:535`부터 파일 끝 직전까지 약 3,000줄이다. 추론 서비스·어시스트 컨트롤러·능동학습·SAM을 같은 방식으로 얹으면 600~1,000줄이 더 붙는다.
 
-> **이 예측은 Phase 1에서 검증됐다.** 추론 서비스 + 어시스트 컨트롤러 + provisional 도형 + COCO 레인이 다 들어왔는데도 `MainWindow`가 얻은 것은 **배선뿐**이다: import 2줄(`labelImg.py:64-65`), 생성 3줄(`labelImg.py:909-912`), 액션 등록(`labelImg.py:970`·`labelImg.py:934-937`), `toggle_actions`의 후처리(`labelImg.py:1286-1297`), 저장 초크포인트의 **필터 1줄**(`labelImg.py:1891`). AI 행위 자체는 `MainWindow` 안에 **한 줄도 없다.**
+> **이 예측은 Phase 1에서 검증됐다.** 추론 서비스 + 어시스트 컨트롤러 + provisional 도형 + COCO 레인이 다 들어왔는데도 `MainWindow`가 얻은 것은 **배선뿐**이다: import 2줄(`labelImg.py:64-65`), 생성 3줄(`labelImg.py:909-910, 912`), 액션 등록(`labelImg.py:970`·`labelImg.py:934-937`), `toggle_actions`의 후처리(`labelImg.py:1286-1297`), 저장 초크포인트의 **필터 1줄**(`labelImg.py:1891`). AI 행위 자체는 `MainWindow` 안에 **한 줄도 없다.**
 
 동시에, 분류 기능은 **따라 해야 할 좋은 패턴**도 남겼다: 액션을 **동적으로 만들어 등록**하는 방식이다.
 
