@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 # -*- coding: utf8 -*-
-"""Doc-citation lint: keeps docs/**/*.md (+ README.rst, FORK_CHANGES.md) honest
-against the Python source they cite.
+"""Doc-citation lint: keeps the documentation surface honest against cited
+source files, with line-boundary text anchors for every citation.
 
 Plain unittest, no third-party dependencies, and (like tests/test_io.py /
 tests/test_inference_core.py) no numpy/onnxruntime either -- this module only
@@ -11,9 +11,9 @@ so it can never accidentally acquire a heavy dependency.
 
 WHAT THIS CHECKS
 ----------------
-The doc surface is every ``docs/**/*.md`` file plus ``README.rst`` and
-``FORK_CHANGES.md``. Within that surface it looks for citations of the shape
-``path/to/file.py:NNN`` or ``path/to/file.py:NNN-MMM`` (bare filename or a
+The doc surface is every ``docs/**/*.md`` file, ``data/models/README.md``,
+``README.rst``, and ``FORK_CHANGES.md``. It looks for citations of the shape
+``path/to/file:NNN`` or ``path/to/file:NNN-MMM`` (bare filename or a
 relative path), including the variants actually used in this repo:
 
 * fully-qualified, backtick- or paren-wrapped: `` `libs/assist/controller.py:454-473` ``,
@@ -119,87 +119,37 @@ Separately, every ``(NNN줄)`` claim in docs/reference/modules.md is checked
 against the file's real Python line count (``len(f.readlines())``, matching
 how the fork itself defines "line count" elsewhere in that doc).
 
-KNOWN LIMITATION: ``TestModulesLineCounts`` only compares a file's TOTAL
-line count against its ``(NNN줄)`` claim. A "compensating" edit -- N lines
-inserted above a cited symbol and N lines deleted below it, elsewhere in the
-SAME file -- leaves the total unchanged, so this tripwire stays silent even
-though every citation past the insertion point has now drifted by N lines.
-This is a deliberate, disclosed gap, not an oversight: closing it properly
-would mean either (a) a per-citation content/identity check tight enough to
-catch an N-line drift without also false-failing on ordinary, harmless
-diffs -- a decorator added above a ``def``, a multi-line signature reflowed,
-a comment inserted above a cited symbol -- all of which are exactly the
-things ``_symbol_defined_near``'s ``slack=2`` window and
-``_symbol_body_contains``'s body-span fallback exist to tolerate, or (b)
-git-history-aware drift detection, which this lint deliberately has none of
-(it only ever compares docs against the CURRENT checked-out source, per
-"WHAT THIS CHECKS" above). Either would need meaningfully more machinery
-than a doc-citation lint should carry, and (a) more precisely trades this
-gap for tighter thresholds that would newly false-fail on the common,
-harmless edits above; the risk/benefit did not favor closing it here. In
-practice this whole-file-count check is not this lint's only defence
-against drift either: any citation with a confidently-extracted symbol (see
-SYMBOL-EXTRACTION HEURISTIC above) is independently range/body-checked by
-``TestDocCitationSymbolsMatch`` regardless of whether the file's total line
-count moved at all, so a compensating edit only slips past BOTH checks for a
-citation that is simultaneously symbol-less (range-only) and lucky enough to
-still land in-bounds after drifting.
+ANCHOR LIMITATIONS
+------------------
+Recorded first/last-line anchors catch shifts when the cited boundary text
+moves uniquely. They do not notice a shift that lands on identical text, edits
+strictly inside a range that preserve its first and last lines, or a citation
+that was already wrong when it was recorded. Recording therefore requires
+checking that the current lines are correct.
 
 NON-VACUOUSNESS
 ----------------
-As of this writing, this lint extracts and range-checks 833 citation groups
-across the whole doc surface, 306 of which also get a real symbol-location
-check (computed by walking the extractor over every doc file -- not a guess).
-``test_citation_extraction_is_non_vacuous`` asserts a lower bound on the
-833 figure and prints it when run with ``-v``; ``TestDocCitationSymbolsMatch
-.test_symbol_is_reachable_at_its_cited_location`` separately asserts a lower
-bound on the 306 figure and prints IT when run with ``-v`` (two different
-test methods, each printing its own count -- not one method printing both).
-
-This was verified empirically, twice, with different-sized mutations of
-``libs/assist/controller.py`` (each reverted afterwards and diffed back to
-byte-identical against a pre-edit copy):
-
-* **A single throwaway line** near the top (shifting every later line down by
-  one) reliably trips exactly one assertion:
-  ``TestModulesLineCounts.test_line_count_claims_match_reality`` (the
-  ``libs/assist/controller.py`` line count in modules.md goes stale by
-  exactly 1, e.g. ``542`` claimed vs ``543`` actual). It does NOT trip
-  ``test_symbol_is_reachable_at_its_cited_location``: that check's tolerance
-  (``_symbol_defined_near``'s ``slack=2`` window, and ``_symbol_body_contains``
-  falling back to a symbol's current -- already-shifted-by-one -- body span)
-  absorbs a 1-line drift for essentially every symbol citation in this repo's
-  docs. A single line is simply too small a perturbation for the symbol-level
-  checks to notice; the line-count check is what actually catches it, and it
-  does so reliably.
-* **A 6-line insertion** in the same spot additionally trips
-  ``test_symbol_is_reachable_at_its_cited_location`` outright, with 14 named
-  failures, each showing the doc file:line, the raw citation text, the
-  expected symbol, and the actual current content at the (now-wrong) cited
-  location -- e.g. ``docs/reference/modules.md:108: citation '`:454`' claims
-  `accept_all` is defined in/reachable from ... at 454, but it is not``.
-
-Both experiments are genuine evidence of non-vacuousness (the suite is not
-merely "always green" against small tampering), but they catch drift through
-different assertions at different magnitudes: line-count claims are exact and
-therefore maximally sensitive (any drift at all is wrong by definition),
-while the symbol/range checks carry deliberate slack for legitimate citation
-styles (see above) and so need a larger, multi-line drift to trip reliably.
+Extraction and symbol checks retain lower-bound assertions so an empty or
+substantially regressed scan cannot pass silently. Anchors check the recorded
+boundary text for every citation group on the doc surface.
 """
 
+import argparse
 import glob
+import json
 import os
 import re
 import shutil
+import sys
 import tempfile
 import unittest
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
 
-DOC_GLOB_PATTERNS = ['docs/**/*.md', 'README.rst', 'FORK_CHANGES.md']
+DOC_GLOB_PATTERNS = ['docs/**/*.md', 'data/models/README.md', 'README.rst', 'FORK_CHANGES.md']
 
 # A citation's cited file, e.g. "libs/assist/controller.py" or "controller.py".
-FILE_TOKEN = r'[A-Za-z0-9_][A-Za-z0-9_./\\-]*\.py'
+FILE_TOKEN = r'[A-Za-z0-9_.][A-Za-z0-9_./\\-]*\.(?:py|yml|toml|spec|cfg|properties|sh|in)'
 NUM_LIST = r'\d+(?:-\d+)?(?:\s*,\s*\d+(?:-\d+)?)*'
 IDENT = r'[A-Za-z_][A-Za-z0-9_]*'
 
@@ -299,23 +249,24 @@ def _doc_paths():
     return sorted(set(paths))
 
 
-def _repo_relative(path):
-    return os.path.relpath(path, REPO_ROOT).replace(os.sep, '/')
+def _repo_relative(path, root=REPO_ROOT):
+    return os.path.relpath(path, root).replace(os.sep, '/')
 
 
 _PATH_CACHE = {}
 
 
-def _resolve_path(cited):
+def _resolve_path(cited, root=REPO_ROOT):
     """Resolve a citation's file text (bare basename or relative path) to an
     absolute path in this repo, or None if it cannot be found."""
     cited = cited.strip().replace('\\', '/')
-    if cited in _PATH_CACHE:
-        return _PATH_CACHE[cited]
+    cache_key = (os.path.abspath(root), cited)
+    if cache_key in _PATH_CACHE:
+        return _PATH_CACHE[cache_key]
 
-    direct = os.path.join(REPO_ROOT, cited)
-    if os.path.isfile(direct):
-        _PATH_CACHE[cited] = direct
+    direct = os.path.join(root, cited)
+    if os.path.isfile(direct) and not _excluded_path(direct, root):
+        _PATH_CACHE[cache_key] = direct
         return direct
 
     resolved = None
@@ -323,15 +274,20 @@ def _resolve_path(cited):
         # Bare basename: search the repo tree for it (excluding vcs/build
         # noise), the way a human would.
         matches = []
-        for root, dirnames, filenames in os.walk(REPO_ROOT):
+        for walk_root, dirnames, filenames in os.walk(root):
             dirnames[:] = [d for d in dirnames if d not in _EXCLUDED_DIR_PARTS]
             if cited in filenames:
-                matches.append(os.path.join(root, cited))
+                matches.append(os.path.join(walk_root, cited))
         if len(matches) == 1:
             resolved = matches[0]
 
-    _PATH_CACHE[cited] = resolved
+    _PATH_CACHE[cache_key] = resolved
     return resolved
+
+
+def _excluded_path(path, root):
+    return any(part in _EXCLUDED_DIR_PARTS
+               for part in os.path.relpath(path, root).split(os.sep))
 
 
 _FILE_LINES_CACHE = {}
@@ -619,13 +575,17 @@ class Citation(object):
     """One citation: a file, one-or-more (start, end) line ranges sharing a
     single raw match, and (maybe) a confidently-extracted symbol name."""
 
-    def __init__(self, doc_path, doc_lineno, raw_text, file_text, ranges, symbol):
+    def __init__(self, doc_path, doc_lineno, raw_text, file_text, ranges, symbol,
+                 num_start=0, num_end=0, start=0):
         self.doc_path = doc_path
         self.doc_lineno = doc_lineno
         self.raw_text = raw_text
         self.file_text = file_text
         self.ranges = ranges
         self.symbol = symbol
+        self.num_start = num_start
+        self.num_end = num_end
+        self.start = start
 
     def where(self):
         return '%s:%d' % (_repo_relative(self.doc_path), self.doc_lineno)
@@ -635,13 +595,13 @@ def _split_top_level(text, delimiter):
     return [piece.strip() for piece in text.split(delimiter)]
 
 
-def _extract_citations_from_doc(doc_path):
+def _extract_citations_from_doc(doc_path, root=REPO_ROOT):
     """Scan one doc file top-to-bottom, tracking a running "current file" for
     bare `:NNN` citations, and return a list of Citation objects."""
     citations = []
     current_file = None
 
-    with open(doc_path, 'r', encoding='utf-8') as handle:
+    with open(doc_path, 'r', encoding='utf-8', newline='') as handle:
         doc_lines = handle.readlines()
 
     for lineno, line in enumerate(doc_lines, start=1):
@@ -661,7 +621,9 @@ def _extract_citations_from_doc(doc_path):
                 if nums:
                     claimed_spans.append(match.span())
                     pending.append({'file': current_file, 'ranges': _parse_num_list(nums),
-                                    'start': match.start(), 'end': match.end(), 'symbol': None})
+                                    'start': match.start(), 'end': match.end(),
+                                    'num_start': match.start('nums'), 'num_end': match.end('nums'),
+                                    'symbol': None})
             else:
                 span = match.span()
                 if any(a <= span[0] < b for a, b in claimed_spans):
@@ -669,7 +631,9 @@ def _extract_citations_from_doc(doc_path):
                 if current_file is None:
                     continue  # no context established yet on this doc -- skip
                 pending.append({'file': current_file, 'ranges': _parse_num_list(match.group('nums')),
-                                'start': match.start(), 'end': match.end(), 'symbol': None})
+                                'start': match.start(), 'end': match.end(),
+                                'num_start': match.start('nums'), 'num_end': match.end('nums'),
+                                'symbol': None})
 
         # Mechanism 1: positional list pairing, e.g.
         # "`accept_all`/`reject_all`(`:454`/`:475`)".
@@ -698,9 +662,412 @@ def _extract_citations_from_doc(doc_path):
         for cite in pending:
             citations.append(Citation(
                 doc_path, lineno, line[cite['start']:cite['end']],
-                cite['file'], cite['ranges'], cite['symbol']))
+                cite['file'], cite['ranges'], cite['symbol'],
+                cite['num_start'], cite['num_end'], cite['start']))
 
     return citations
+
+
+def _fmt_citation_key(file_text, ranges, root=REPO_ROOT):
+    chunks = [str(a) if a == b else '%d-%d' % (a, b) for a, b in ranges]
+    resolved = _resolve_path(file_text, root)
+    path = _repo_relative(resolved, root) if resolved else file_text.replace('\\', '/')
+    return path + ':' + ', '.join(chunks)
+
+
+def _read_json(path):
+    try:
+        with open(path, 'r', encoding='utf-8') as handle:
+            return json.load(handle)
+    except IOError:
+        return {}
+
+
+def _citation_groups(doc_paths, root):
+    groups = {}
+    for doc_path in doc_paths:
+        doc_rel = _repo_relative(doc_path, root)
+        for citation in _extract_citations_from_doc(doc_path, root):
+            key = _fmt_citation_key(citation.file_text, citation.ranges, root)
+            groups.setdefault(doc_rel, {}).setdefault(key, citation)
+    return groups
+
+
+def _anchor_lines(root, citation):
+    path = _resolve_path(citation.file_text, root)
+    if path is None:
+        return None, 'cited file does not resolve'
+    with open(path, 'r', encoding='utf-8', newline='') as handle:
+        lines = handle.readlines()
+    result = []
+    for start, end in citation.ranges:
+        if start < 1 or end > len(lines):
+            return None, 'range %s is out of bounds (%d source lines)' % (
+                _fmt_range(start, end), len(lines))
+        result.append([lines[start - 1].strip(), lines[end - 1].strip()])
+    return result, None
+
+
+def _locate_anchor(root, citation, recorded):
+    path = _resolve_path(citation.file_text, root)
+    if path is None:
+        return None
+    with open(path, 'r', encoding='utf-8', newline='') as handle:
+        lines = [line.strip() for line in handle.readlines()]
+    locations = []
+    for (start, end), (first, last) in zip(citation.ranges, recorded):
+        length = end - start + 1
+        candidates = [n for n in range(1, len(lines) - length + 2)
+                      if lines[n - 1] == first and lines[n + length - 2] == last]
+        if len(candidates) != 1:
+            return None
+        locations.append((candidates[0], candidates[0] + length - 1))
+    return locations
+
+
+def _anchor_diagnostics(root, doc_paths, anchors):
+    groups = _citation_groups(doc_paths, root)
+    failures, movable = [], []
+    for doc_rel, citations in groups.items():
+        recorded_doc = anchors.get(doc_rel, {})
+        for key, citation in citations.items():
+            place = '%s:%d' % (doc_rel, citation.doc_lineno)
+            if key not in recorded_doc:
+                failures.append((place, 'new or changed citation %r: check it, then run --record' % key, False))
+                continue
+            current, error = _anchor_lines(root, citation)
+            recorded = recorded_doc[key]
+            if error:
+                failures.append((place, '%s: recorded %r; current unavailable (%s)' % (key, recorded, error), False))
+            elif current != recorded:
+                locations = _locate_anchor(root, citation, recorded)
+                if locations:
+                    failures.append((place, '%s: recorded %r; current %r; now at %s, run --fix' %
+                                     (key, recorded, current, ', '.join(_fmt_range(*r) for r in locations)), True))
+                    movable.append((doc_rel, citation, key, recorded, locations))
+                else:
+                    failures.append((place, '%s: could not locate recorded lines; check by hand. recorded %r; current %r' %
+                                     (key, recorded, current), False))
+    for doc_rel, entries in anchors.items():
+        for key in entries:
+            if key not in groups.get(doc_rel, {}):
+                failures.append(('%s:1' % doc_rel, 'orphan anchor entry %r has no citation in this document' % key, False))
+    return failures, movable, groups
+
+
+def _replace_citation_ranges(movable, root):
+    by_doc_line = {}
+    for doc_rel, citation, _old_key, _recorded, locations in movable:
+        by_doc_line.setdefault((os.path.join(root, doc_rel), citation.doc_lineno), []).append(
+            (citation, locations))
+    for (doc_path, lineno), edits in by_doc_line.items():
+        with open(doc_path, 'r', encoding='utf-8', newline='') as handle:
+            lines = handle.readlines()
+        original_line = lines[lineno - 1]
+        line = lines[lineno - 1]
+        for citation, locations in sorted(edits, key=lambda item: item[0].num_start, reverse=True):
+            old_list = line[citation.num_start:citation.num_end]
+            pieces = list(re.finditer(r'\d+(?:-\d+)?', old_list))
+            updated = old_list
+            for match, (start, end) in reversed(list(zip(pieces, locations))):
+                old_range = match.group(0)
+                replacement = str(start) if '-' not in old_range else '%d-%d' % (start, end)
+                updated = updated[:match.start()] + replacement + updated[match.end():]
+            line = line[:citation.num_start] + updated + line[citation.num_end:]
+        lines[lineno - 1] = line
+        if line != original_line:
+            with open(doc_path, 'w', encoding='utf-8', newline='') as handle:
+                handle.writelines(lines)
+
+
+def _write_json(path, data):
+    documents = []
+    for doc_rel in sorted(data):
+        entries = data[doc_rel]
+        citations = ',\n'.join('    %s: %s' % (
+            json.dumps(key, ensure_ascii=False),
+            json.dumps(entries[key], ensure_ascii=False, separators=(', ', ': ')))
+            for key in sorted(entries))
+        documents.append('  %s: {\n%s\n  }' % (
+            json.dumps(doc_rel, ensure_ascii=False), citations))
+    rendered = '{\n' + ',\n'.join(documents) + '\n}\n'
+    try:
+        with open(path, 'r', encoding='utf-8', newline='') as handle:
+            if handle.read() == rendered:
+                return False
+    except IOError:
+        pass
+    with open(path, 'w', encoding='utf-8', newline='') as handle:
+        handle.write(rendered)
+    return True
+
+
+def _record_anchors(root, doc_paths, anchor_path):
+    fresh = {}
+    failures = []
+    groups = _citation_groups(doc_paths, root)
+    for doc_rel, citations in groups.items():
+        fresh[doc_rel] = {}
+        for key, citation in citations.items():
+            content, error = _anchor_lines(root, citation)
+            if error:
+                failures.append('%s:%d: %s (%s)' % (doc_rel, citation.doc_lineno, key, error))
+            else:
+                fresh[doc_rel][key] = content
+    if failures:
+        return 1, failures
+    old = _read_json(anchor_path)
+    for doc_rel in sorted(set(old) | set(fresh)):
+        for key in sorted(set(old.get(doc_rel, {})) | set(fresh.get(doc_rel, {}))):
+            before, after = old.get(doc_rel, {}).get(key), fresh.get(doc_rel, {}).get(key)
+            if before is None:
+                print('added %s: %s' % (doc_rel, key))
+            elif after is None:
+                print('removed %s: %s' % (doc_rel, key))
+            elif before != after:
+                print('re-recorded %s: %s' % (doc_rel, key))
+    _write_json(anchor_path, fresh)
+    print('Recording approves the current lines; check them first.')
+    return 0, []
+
+
+def _run_anchor_fix(root, doc_paths, anchor_path):
+    anchors = _read_json(anchor_path)
+    failures, movable, groups = _anchor_diagnostics(root, doc_paths, anchors)
+    moves = []
+    for doc_rel, citation, old_key, recorded, locations in movable:
+        new_key = _fmt_citation_key(citation.file_text, locations, root)
+        moves.append((doc_rel, citation, old_key, new_key, recorded, locations))
+
+    # A move can only take a key that is vacated by another move. If one move
+    # is blocked, that key becomes occupied and may block moves targeting it.
+    active = set(range(len(moves)))
+    blocked = set()
+    while True:
+        newly_blocked = set()
+        for index in active:
+            doc_rel, _citation, _old_key, new_key, _recorded, _locations = moves[index]
+            active_old_keys = {moves[i][2] for i in active if moves[i][0] == doc_rel}
+            occupants = groups.get(doc_rel, {})
+            if new_key in occupants and new_key not in active_old_keys:
+                newly_blocked.add(index)
+        if not newly_blocked:
+            break
+        active.difference_update(newly_blocked)
+        blocked.update(newly_blocked)
+
+    fix_moves = []
+    for index in active:
+        doc_rel, _citation, old_key, _new_key, recorded, locations = moves[index]
+        for occurrence in _extract_citations_from_doc(os.path.join(root, doc_rel), root):
+            if _fmt_citation_key(occurrence.file_text, occurrence.ranges, root) == old_key:
+                fix_moves.append((doc_rel, occurrence, old_key, recorded, locations))
+    _replace_citation_ranges(fix_moves, root)
+    if active:
+        active_moves = [moves[index] for index in active]
+        destinations = {(doc_rel, new_key) for doc_rel, _citation, _old, new_key, _content, _loc in active_moves}
+        for doc_rel, _citation, old_key, _newkey, _content, _loc in active_moves:
+            if (doc_rel, old_key) not in destinations:
+                anchors.get(doc_rel, {}).pop(old_key, None)
+        for doc_rel, _citation, _old_key, new_key, recorded, _loc in active_moves:
+            anchors.setdefault(doc_rel, {})[new_key] = recorded
+        _write_json(anchor_path, anchors)
+        for doc_rel, citation, old_key, _recorded, locations in fix_moves:
+            new_key = _fmt_citation_key(citation.file_text, locations, root)
+            print('fixed %s:%d %s -> %s' %
+                  (doc_rel, citation.doc_lineno, old_key, new_key))
+    for index in sorted(blocked):
+        doc_rel, citation, old_key, new_key, _recorded, _locations = moves[index]
+        print('hand check %s:%d: cannot move %s to occupied destination %s' %
+              (doc_rel, citation.doc_lineno, old_key, new_key))
+    for place, message, can_fix in failures:
+        if not can_fix:
+            print('hand check %s: %s' % (place, message))
+    return 1 if blocked or any(not can_fix for _place, _message, can_fix in failures) else 0
+
+
+class TestDocCitationAnchors(unittest.TestCase):
+    def test_every_citation_still_points_at_its_recorded_lines(self):
+        anchor_path = os.path.join(REPO_ROOT, 'tests', 'doc_citation_anchors.json')
+        failures, _movable, _groups = _anchor_diagnostics(
+            REPO_ROOT, _doc_paths(), _read_json(anchor_path))
+        self.assertFalse(failures, '\n'.join('%s: %s' % item[:2] for item in failures))
+
+    def test_anchor_json_has_one_citation_per_line_and_round_trips(self):
+        anchors = {
+            'docs/guide.md': {
+                'code.py:2': [['b', 'b']],
+                'code.py:3-4, 6': [['c', 'd'], ['f', 'f']],
+            },
+            'docs/한글.md': {
+                'code.py:1': [['시작', '시작']],
+            },
+        }
+        with tempfile.TemporaryDirectory(prefix='doc_citation_json_') as root:
+            anchor_path = os.path.join(root, 'anchors.json')
+            _write_json(anchor_path, anchors)
+            with open(anchor_path, 'r', encoding='utf-8', newline='') as handle:
+                rendered = handle.read()
+            expected = (
+                '{\n'
+                '  "docs/guide.md": {\n'
+                '    "code.py:2": [["b", "b"]],\n'
+                '    "code.py:3-4, 6": [["c", "d"], ["f", "f"]]\n'
+                '  },\n'
+                '  "docs/한글.md": {\n'
+                '    "code.py:1": [["시작", "시작"]]\n'
+                '  }\n'
+                '}\n'
+            )
+            self.assertEqual(rendered, expected)
+            self.assertEqual(_read_json(anchor_path), anchors)
+
+    def test_fix_does_not_overwrite_a_citation_at_the_destination(self):
+        root, doc, source, anchor_path, _anchors = self._fixture(
+            '`code.py:2` and `code.py:4`\n', 'a\nb\nc\nd\n')
+        with open(source, 'w', encoding='utf-8') as handle:
+            handle.write('a\nc\nx\nb\n')
+        with open(doc, 'rb') as handle:
+            doc_before = handle.read()
+        with open(anchor_path, 'rb') as handle:
+            anchors_before = handle.read()
+        self.assertEqual(_run_anchor_fix(root, [doc], anchor_path), 1)
+        with open(doc, 'rb') as handle:
+            self.assertEqual(handle.read(), doc_before)
+        with open(anchor_path, 'rb') as handle:
+            self.assertEqual(handle.read(), anchors_before)
+
+    def test_fix_moves_a_chain_of_citations(self):
+        root, doc, source, anchor_path, _anchors = self._fixture(
+            '`code.py:2` and `code.py:4`\n', 'a\nb\nc\nd\ne\nf\n')
+        with open(source, 'w', encoding='utf-8') as handle:
+            handle.write('x\ny\na\nb\nc\nd\ne\nf\n')
+        self.assertEqual(_run_anchor_fix(root, [doc], anchor_path), 0)
+        with open(doc, 'r', encoding='utf-8') as handle:
+            self.assertEqual(handle.read(), '`code.py:4` and `code.py:6`\n')
+        entries = _read_json(anchor_path)['guide.md']
+        self.assertEqual(set(entries), {'code.py:4', 'code.py:6'})
+
+    def test_fix_does_not_record_a_new_citation(self):
+        root, doc, source, anchor_path, _anchors = self._fixture(
+            '`code.py:2`\n', 'a\nb\nc\nd\ne\n')
+        with open(doc, 'w', encoding='utf-8') as handle:
+            handle.write('`code.py:2` and `code.py:5`\n')
+        with open(source, 'w', encoding='utf-8') as handle:
+            handle.write('x\na\nb\nc\nd\ne\n')
+        self.assertEqual(_run_anchor_fix(root, [doc], anchor_path), 1)
+        with open(doc, 'r', encoding='utf-8') as handle:
+            self.assertEqual(handle.read(), '`code.py:3` and `code.py:5`\n')
+        entries = _read_json(anchor_path)['guide.md']
+        self.assertEqual(set(entries), {'code.py:3'})
+
+    def _fixture(self, doc_text, source_lines, doc_name='guide.md', source_name='code.py'):
+        root = tempfile.mkdtemp(prefix='doc_citation_anchor_')
+        self.addCleanup(shutil.rmtree, root)
+        doc_path = os.path.join(root, doc_name)
+        source_path = os.path.join(root, source_name)
+        os.makedirs(os.path.dirname(doc_path), exist_ok=True)
+        os.makedirs(os.path.dirname(source_path), exist_ok=True)
+        with open(doc_path, 'w', encoding='utf-8', newline='') as handle:
+            handle.write(doc_text)
+        with open(source_path, 'w', encoding='utf-8', newline='') as handle:
+            handle.write(source_lines)
+        anchors = {}
+        citations = _citation_groups([doc_path], root)
+        for doc_rel, entries in citations.items():
+            anchors[doc_rel] = {}
+            for key, citation in entries.items():
+                current, error = _anchor_lines(root, citation)
+                if not error:
+                    anchors[doc_rel][key] = current
+        anchor_path = os.path.join(root, 'tests', 'doc_citation_anchors.json')
+        os.makedirs(os.path.dirname(anchor_path), exist_ok=True)
+        _write_json(anchor_path, anchors)
+        return root, doc_path, source_path, anchor_path, anchors
+
+    def test_shifted_by_n_is_detected_and_message_names_new_lines(self):
+        root, doc, source, _anchor, anchors = self._fixture('`code.py:2-3`\n', 'a\nb\nc\nd\n')
+        with open(source, 'w', encoding='utf-8') as handle:
+            handle.write('x\nx\na\nb\nc\nd\n')
+        failures, movable, _ = _anchor_diagnostics(root, [doc], anchors)
+        self.assertEqual(len(movable), 1)
+        self.assertIn('now at 4-5', failures[0][1])
+
+    def test_fix_rewrites_full_bare_comma_list_and_same_line_citations(self):
+        text = 'code.py:2-3 and `:5, 7-8`; code.py:10; code.py:2-3\n'
+        source = 'x\na\nb\nx\nc\nx\nd\ne\nx\nf\n'
+        root, doc, src, anchor_path, anchors = self._fixture(text, source)
+        # Shift the three anchors independently by distinct amounts.
+        with open(src, 'w', encoding='utf-8') as handle:
+            handle.write('p\nx\na\nb\nx\nc\nx\nd\ne\nx\nf\n')
+        self.assertEqual(_run_anchor_fix(root, [doc], anchor_path), 0)
+        with open(doc, 'r', encoding='utf-8') as handle:
+            result = handle.read()
+        self.assertEqual(result, 'code.py:3-4 and `:6, 8-9`; code.py:11; code.py:3-4\n')
+
+    def test_fix_leaves_ambiguous_anchor_and_returns_one(self):
+        root, doc, source, anchor_path, _anchors = self._fixture('code.py:2\n', 'a\nb\n')
+        with open(source, 'w', encoding='utf-8') as handle:
+            handle.write('a\nx\nb\nx\nb\n')
+        self.assertEqual(_run_anchor_fix(root, [doc], anchor_path), 1)
+        with open(doc, 'r', encoding='utf-8') as handle:
+            self.assertEqual(handle.read(), 'code.py:2\n')
+
+    def test_changed_text_in_place_is_reported_not_rewritten(self):
+        root, doc, source, anchor_path, anchors = self._fixture('code.py:2\n', 'a\nb\n')
+        with open(source, 'w', encoding='utf-8') as handle:
+            handle.write('a\nchanged\n')
+        failures, movable, _ = _anchor_diagnostics(root, [doc], anchors)
+        self.assertFalse(movable)
+        self.assertIn('could not locate', failures[0][1])
+        self.assertIn('recorded', failures[0][1])
+        self.assertEqual(_run_anchor_fix(root, [doc], anchor_path), 1)
+        with open(doc, 'r', encoding='utf-8') as handle:
+            self.assertEqual(handle.read(), 'code.py:2\n')
+
+    def test_missing_entry_is_reported(self):
+        root, doc, _src, _anchor, _anchors = self._fixture('code.py:2\n', 'a\nb\n')
+        failures, _, _ = _anchor_diagnostics(root, [doc], {})
+        self.assertIn('new or changed citation', failures[0][1])
+
+    def test_orphan_entry_is_reported(self):
+        root, doc, _src, _anchor, _anchors = self._fixture('code.py:2\n', 'a\nb\n')
+        failures, _, _ = _anchor_diagnostics(root, [doc], {'guide.md': {'code.py:4': [['z', 'z']]}})
+        self.assertTrue(any('orphan anchor entry' in message for _, message, _ in failures))
+
+    def test_crlf_and_lf_docs_keep_their_newline_styles(self):
+        for suffix, newline in (('crlf', '\r\n'), ('lf', '\n')):
+            root, doc, source, anchor_path, _ = self._fixture(
+                'code.py:2' + newline, 'a\nb\n', doc_name=suffix + '.md')
+            with open(source, 'w', encoding='utf-8') as handle:
+                handle.write('x\na\nb\n')
+            self.assertEqual(_run_anchor_fix(root, [doc], anchor_path), 0)
+            with open(doc, 'rb') as handle:
+                self.assertEqual(handle.read(), ('code.py:3' + newline).encode('utf-8'))
+
+    def test_record_refuses_out_of_bounds_and_leaves_anchor_file_alone(self):
+        root, doc, _src, anchor_path, _ = self._fixture('code.py:20\n', 'a\nb\n')
+        with open(anchor_path, 'wb') as handle:
+            handle.write(b'unchanged\n')
+        status, failures = _record_anchors(root, [doc], anchor_path)
+        self.assertEqual(status, 1)
+        self.assertTrue(failures)
+        with open(anchor_path, 'rb') as handle:
+            self.assertEqual(handle.read(), b'unchanged\n')
+
+    def test_github_yml_citation_resolves_and_is_checked(self):
+        root, doc, src, _anchor, anchors = self._fixture(
+            '.github/workflows/ci.yml:2\n', 'a\nb\n',
+            source_name='.github/workflows/ci.yml')
+        failures, _, _ = _anchor_diagnostics(root, [doc], anchors)
+        self.assertFalse(failures)
+        resolved = _resolve_path('.github/workflows/ci.yml', root)
+        self.assertEqual(resolved, os.path.join(root, '.github', 'workflows', 'ci.yml'))
+        with open(src, 'w', encoding='utf-8') as handle:
+            handle.write('inserted\na\nb\n')
+        failures, movable, _ = _anchor_diagnostics(root, [doc], anchors)
+        self.assertEqual(len(movable), 1)
+        self.assertIn('now at 3', failures[0][1])
 
 
 class TestDocCitationsExist(unittest.TestCase):
@@ -970,6 +1337,8 @@ class TestDocCitationSymbolsMatch(unittest.TestCase):
         for citation in self.all_citations:
             if not citation.symbol:
                 continue
+            if not citation.file_text.lower().endswith('.py'):
+                continue
             resolved = _resolve_path(citation.file_text)
             if resolved is None:
                 continue  # already reported by the other test class
@@ -1055,4 +1424,18 @@ class TestModulesLineCounts(unittest.TestCase):
 
 
 if __name__ == '__main__':
+    if '--fix' in sys.argv[1:] or '--record' in sys.argv[1:]:
+        parser = argparse.ArgumentParser()
+        mode = parser.add_mutually_exclusive_group()
+        mode.add_argument('--fix', action='store_true')
+        mode.add_argument('--record', action='store_true')
+        options = parser.parse_args()
+        docs = _doc_paths()
+        anchors_path = os.path.join(REPO_ROOT, 'tests', 'doc_citation_anchors.json')
+        if options.record:
+            status, problems = _record_anchors(REPO_ROOT, docs, anchors_path)
+            for problem in problems:
+                print(problem)
+            sys.exit(status)
+        sys.exit(_run_anchor_fix(REPO_ROOT, docs, anchors_path))
     unittest.main()

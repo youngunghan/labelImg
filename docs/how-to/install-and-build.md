@@ -157,6 +157,8 @@ pytest를 먼저 설치해야 한다(`pip install pytest`).
 
 테스트는 `tests/`의 전체 스위트를 실행한다. 테스트 파일과 케이스 수는 변경될 수 있으므로 pytest 실행 결과를 기준으로 한다.
 
+소스 줄이 밀려 인용 검사가 실패하면 `python tests/test_doc_citations.py --fix`를 실행한다. 남은 인용은 직접 확인해 고친 뒤 `--record`로 기록한다. `--record`는 현재 줄을 맞다고 기록하므로 먼저 확인한다.
+
 > ℹ️ `test_stringBundle`은 로케일 환경변수를 `os.environ.get()`으로 안전 조회하도록 고쳐져, `LC_ALL`/`LANG`이 없는 Windows PowerShell/cmd에서도 그대로 통과한다(`tests/test_stringBundle.py`). 별도 환경변수 설정이 필요 없다.
 > `test_io`는 `tmp_path` 아래에서 VOC XML과 CreateML JSON을 작성·읽으며, 산출물은 작업 트리 밖의 임시 폴더에 작성된다.
 

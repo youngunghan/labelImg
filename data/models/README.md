@@ -82,9 +82,9 @@ a completely different output shape, which the backend will refuse rather than
 mis-decode. If ONNX metadata marks the export as `end2end`/`nms`, or a six-column
 output has a candidate count matching none of the supported raw heads, the model
 run is rejected. The status bar shows `Model failed:` followed by the output
-shape and `Export a raw, non-end-to-end head without NMS.` (`yolo_onnx.py:305-320,
-324-359`; `controller.py:857`). A `max_det` equal to a listed raw-head candidate
-count passes this check; raw head geometries outside the listed stride sets are
+shape and `Export a raw, non-end-to-end head without NMS.` (`yolo_onnx.py:305-320, 324-359`;
+`controller.py:857`). A `max_det` equal to a listed raw-head candidate count passes
+this check; raw head geometries outside the listed stride sets are
 rejected (`yolo_onnx.py:324-341`).
 
 ### Permissively-licensed alternatives
