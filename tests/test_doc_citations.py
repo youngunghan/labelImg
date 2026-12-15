@@ -792,13 +792,16 @@ def _write_json(path, data):
             json.dumps(doc_rel, ensure_ascii=False), citations))
     rendered = '{\n' + ',\n'.join(documents) + '\n}\n'
     try:
-        with open(path, 'r', encoding='utf-8', newline='') as handle:
-            if handle.read() == rendered:
-                return False
+        with open(path, 'rb') as handle:
+            existing = handle.read()
+        newline = '\r\n' if b'\r\n' in existing else '\n'
+        rendered_bytes = rendered.replace('\n', newline).encode('utf-8')
+        if existing == rendered_bytes:
+            return False
     except IOError:
-        pass
-    with open(path, 'w', encoding='utf-8', newline='') as handle:
-        handle.write(rendered)
+        rendered_bytes = rendered.encode('utf-8')
+    with open(path, 'wb') as handle:
+        handle.write(rendered_bytes)
     return True
 
 
@@ -845,6 +848,15 @@ def _run_anchor_fix(root, doc_paths, anchor_path):
     blocked = set()
     while True:
         newly_blocked = set()
+        destination_counts = {}
+        for index in active:
+            doc_rel, _citation, _old_key, new_key, _recorded, _locations = moves[index]
+            destination = (doc_rel, new_key)
+            destination_counts[destination] = destination_counts.get(destination, 0) + 1
+        for index in active:
+            doc_rel, _citation, _old_key, new_key, _recorded, _locations = moves[index]
+            if destination_counts[(doc_rel, new_key)] > 1:
+                newly_blocked.add(index)
         for index in active:
             doc_rel, _citation, _old_key, new_key, _recorded, _locations = moves[index]
             active_old_keys = {moves[i][2] for i in active if moves[i][0] == doc_rel}
@@ -927,6 +939,21 @@ class TestDocCitationAnchors(unittest.TestCase):
             '`code.py:2` and `code.py:4`\n', 'a\nb\nc\nd\n')
         with open(source, 'w', encoding='utf-8') as handle:
             handle.write('a\nc\nx\nb\n')
+        with open(doc, 'rb') as handle:
+            doc_before = handle.read()
+        with open(anchor_path, 'rb') as handle:
+            anchors_before = handle.read()
+        self.assertEqual(_run_anchor_fix(root, [doc], anchor_path), 1)
+        with open(doc, 'rb') as handle:
+            self.assertEqual(handle.read(), doc_before)
+        with open(anchor_path, 'rb') as handle:
+            self.assertEqual(handle.read(), anchors_before)
+
+    def test_fix_does_not_merge_two_citations(self):
+        root, doc, source, anchor_path, _anchors = self._fixture(
+            '`code.py:2` and `code.py:4`\n', 'a\nb\nx\nb\ny\n')
+        with open(source, 'w', encoding='utf-8') as handle:
+            handle.write('a\nx\nb\ny\n')
         with open(doc, 'rb') as handle:
             doc_before = handle.read()
         with open(anchor_path, 'rb') as handle:
@@ -1045,6 +1072,52 @@ class TestDocCitationAnchors(unittest.TestCase):
             with open(doc, 'rb') as handle:
                 self.assertEqual(handle.read(), ('code.py:3' + newline).encode('utf-8'))
 
+    def test_anchor_file_keeps_its_newline_style(self):
+        for suffix, newline in (('crlf', '\r\n'), ('lf', '\n')):
+            with self.subTest(newline=suffix):
+                root, doc, source, anchor_path, anchors = self._fixture(
+                    '`code.py:2`\n', 'a\nb\n', doc_name=suffix + '.md')
+                with open(anchor_path, 'rb') as handle:
+                    original = handle.read()
+                newline_bytes = newline.encode('ascii')
+                original = original.replace(b'\n', newline_bytes)
+                with open(anchor_path, 'wb') as handle:
+                    handle.write(original)
+                status, failures = _record_anchors(root, [doc], anchor_path)
+                self.assertEqual((status, failures), (0, []))
+                with open(anchor_path, 'rb') as handle:
+                    self.assertEqual(handle.read(), original)
+
+                with open(source, 'w', encoding='utf-8') as handle:
+                    handle.write('a\nchanged\n')
+                status, failures = _record_anchors(root, [doc], anchor_path)
+                self.assertEqual((status, failures), (0, []))
+                with open(anchor_path, 'rb') as handle:
+                    actual = handle.read()
+                self.assertIn(newline_bytes, actual)
+                if newline == '\r\n':
+                    self.assertNotIn(b'\n', actual.replace(b'\r\n', b''))
+                else:
+                    self.assertNotIn(b'\r', actual)
+                self.assertEqual(_read_json(anchor_path),
+                                 {suffix + '.md': {'code.py:2': [['changed', 'changed']]}})
+
+    def test_github_yml_citation_resolves_and_is_checked(self):
+        root, doc, src, _anchor, anchors = self._fixture(
+            '.github/workflows/ci.yml:2\n', 'a\nb\n',
+            source_name='.github/workflows/ci.yml')
+        failures, _, _ = _anchor_diagnostics(root, [doc], anchors)
+        self.assertFalse(failures)
+        resolved = _resolve_path('.github/workflows/ci.yml', root)
+        expected = os.path.join(root, '.github', 'workflows', 'ci.yml')
+        self.assertEqual(os.path.normcase(os.path.normpath(resolved)),
+                         os.path.normcase(os.path.normpath(expected)))
+        with open(src, 'w', encoding='utf-8') as handle:
+            handle.write('inserted\na\nb\n')
+        failures, movable, _ = _anchor_diagnostics(root, [doc], anchors)
+        self.assertEqual(len(movable), 1)
+        self.assertIn('now at 3', failures[0][1])
+
     def test_record_refuses_out_of_bounds_and_leaves_anchor_file_alone(self):
         root, doc, _src, anchor_path, _ = self._fixture('code.py:20\n', 'a\nb\n')
         with open(anchor_path, 'wb') as handle:
@@ -1054,21 +1127,6 @@ class TestDocCitationAnchors(unittest.TestCase):
         self.assertTrue(failures)
         with open(anchor_path, 'rb') as handle:
             self.assertEqual(handle.read(), b'unchanged\n')
-
-    def test_github_yml_citation_resolves_and_is_checked(self):
-        root, doc, src, _anchor, anchors = self._fixture(
-            '.github/workflows/ci.yml:2\n', 'a\nb\n',
-            source_name='.github/workflows/ci.yml')
-        failures, _, _ = _anchor_diagnostics(root, [doc], anchors)
-        self.assertFalse(failures)
-        resolved = _resolve_path('.github/workflows/ci.yml', root)
-        self.assertEqual(resolved, os.path.join(root, '.github', 'workflows', 'ci.yml'))
-        with open(src, 'w', encoding='utf-8') as handle:
-            handle.write('inserted\na\nb\n')
-        failures, movable, _ = _anchor_diagnostics(root, [doc], anchors)
-        self.assertEqual(len(movable), 1)
-        self.assertIn('now at 3', failures[0][1])
-
 
 class TestDocCitationsExist(unittest.TestCase):
     """Every file.py:NNN[-MMM] citation must point at a real, in-bounds
