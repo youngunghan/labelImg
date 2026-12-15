@@ -31,7 +31,7 @@
 | `shape_selection_changed` / `label_selection_changed` / `label_item_changed` | `:1486` / `:1998` / `:2007` | 선택/체크 상태 상호 동기화 |
 | `zoom_request` / `light_request` / `scroll_request` / `paint_canvas` | `:2080` / `:2132` / `:2064` / `:2399` | 줌·밝기·스크롤·스케일·페인트 |
 | `load_file` | `:2160` | 이미지/라벨파일 판별·로드, `canvas.load_pixmap`, 어노테이션 자동 로드 |
-| `show_bounding_box_from_annotation_file` | `:2352` | `resolve_annotation_sidecar`(`:436-500`)가 기본 위치 → 소유권이 확인된 플랫 위치 순으로 후보를 찾고, `_annotation_source`가 가장 최신의 읽을 수 있는 파일을 고른다. 동률이면 XML → TXT → CreateML JSON 순서다. 읽을 수 없는 후보가 있거나 시각을 확인할 수 없어 선택이 모호하면 해당 위치의 사이드카를 거부한다. 대상 사이드카가 없으면 COCO 데이터셋을 확인한다. |
+| `show_bounding_box_from_annotation_file` | `:2352` | `resolve_annotation_sidecar`(`:437-501`)가 기본 위치 → 소유권이 확인된 플랫 위치 순으로 후보를 찾고, `_annotation_source`가 가장 최신의 읽을 수 있는 파일을 고른다. 동률이면 XML → TXT → CreateML JSON 순서다. 읽을 수 없는 후보가 있거나 시각을 확인할 수 없어 선택이 모호하면 해당 위치의 사이드카를 거부한다. 대상 사이드카가 없으면 COCO 데이터셋을 확인한다. |
 | `is_same_path` / `coco_dataset_target` | `:1143` / `:1220` | (포크, COCO) 대소문자 무시 경로 비교(staticmethod) · 이 세션이 병합해 쓸 COCO 데이터셋 json 경로 결정 — 명시적으로 고른 `coco_dataset_path` 우선, 없으면 `<save dir>/annotations.json`(save dir도 없으면 이미지 폴더), 그마저 없으면 `None`(`:1220-1237`) → [formats.md](formats.md) |
 | `open_dir_dialog` | `:2593` | 폴더 선택 후 기존 상태에서 한 번만 저장 여부를 확인. 동의하면 새 저장 루트를 정하고 이미 확인된 상태로 import. 시작 시의 명령줄 `save_dir`가 우선 |
 | `import_dir_images` / `scan_all_images` / `open_next_image` / `open_prev_image` | `:2631` / `:2508` / `:2750` / `:2725` | 디렉터리를 스캔한 뒤 첫 이미지를 직접 로드. 탐색은 미저장 자동 저장이 실패하면 중단하고 기본 저장 폴더가 없으면 선택 창만 연다 |
@@ -50,20 +50,20 @@
 
 드로잉/편집 캔버스. 시그널 9종: `zoomRequest(int)`,`lightRequest(int)`,`scrollRequest(int,int)`,`newShape(object)`,`selectionChanged(bool)`,`shapeMoved(object,object)`,`drawingPolygon(bool)`,`drawingFinished()`,`focusLost()`(`:24-33`). 모드 `CREATE,EDIT`(`:35`), `epsilon=24.0`(정점 근접).
 
-주요 메서드: `mouseMoveEvent`(`:116`)·`mousePressEvent`(`:272`)·`mouseReleaseEvent`(`:292`)·`handle_drawing`(`:338`)·`finalise`(`:595`)·`bounded_move_vertex`(`:419`)·`bounded_move_shape`(`:460`)·`select_shape`/`select_shape_point`(`:371`/`:382`)·`paintEvent`(`:516`)·`transform_pos`(`:578`)·`wheelEvent`(`:632`)·`keyPressEvent`(`:667`)·`load_pixmap`(`:739`)·`load_shapes`(`:744`).
+주요 메서드: `mouseMoveEvent`(`:118`)·`mousePressEvent`(`:273`)·`mouseReleaseEvent`(`:293`)·`handle_drawing`(`:339`)·`finalise`(`:597`)·`bounded_move_vertex`(`:420`)·`bounded_move_shape`(`:460`)·`select_shape`/`select_shape_point`(`:372`/`:383`)·`paintEvent`(`:518`)·`transform_pos`(`:580`)·`wheelEvent`(`:632`)·`keyPressEvent`(`:667`)·`load_pixmap`(`:739`)·`load_shapes`(`:744`).
 
 ## `libs/shape.py` (247줄) — `Shape`
 
 박스 1개. 상수 `P_SQUARE/P_ROUND`(`:24`), `MOVE_VERTEX/NEAR_VERTEX`(`:26`). 지오메트리 종류 `RECT/POLYGON/POINT/LINE`(포크, ML-assist 대비, `:31-34` — Phase 1은 사각형만 그리지만 나중 단계가 도형 종류를 재정의하지 않고 추가할 수 있게 상수만 미리 마련해둠). 클래스 변수 색상·`point_size=16`·`scale`·`label_font_size=8`(`:38-47`).
 
-`__init__`(`:49-79`)이 받는 `shape_type` 인자와, 생성자에서 설정하는 두 AI 관련 필드(포크, ML-assist, `:57-64`):
-- `provisional`(bool, 기본 `False`) — 모델이 제안한 도형(사용자 데이터 아님) 표시. `Shape.paint`가 점선 윤곽+반투명 채움으로 그리고(`:110-113, 132-138, 159-164`), `MainWindow.save_labels`가 저장 직전 이 값이 `True`인 도형을 걸러낸다(`labelImg.py:1891`) — Accept로 `False`가 되기 전까지는 어떤 어노테이션 파일에도 절대 기록되지 않는다.
+`__init__`(`:49-80`)이 받는 `shape_type` 인자와, 생성자에서 설정하는 두 AI 관련 필드(포크, ML-assist, `:57-65`):
+- `provisional`(bool, 기본 `False`) — 모델이 제안한 도형(사용자 데이터 아님) 표시. `Shape.paint`가 점선 윤곽+반투명 채움으로 그리고(`:105-164`), `MainWindow.save_labels`가 저장 직전 이 값이 `True`인 도형을 걸러낸다(`labelImg.py:1891`) — Accept로 `False`가 되기 전까지는 어떤 어노테이션 파일에도 절대 기록되지 않는다.
 - `confidence`(float|None, 기본 `None`) — 모델 신뢰도 점수. AI 메뉴의 임계값 슬라이더가 재추론 없이 이 값으로만 화면 표시를 다시 필터링한다(`libs/assist/controller.py`).
 - `shape_type`(기본 `Shape.RECT`) — 도형 종류.
 
-`copy()`(`:218-237`)는 필드 화이트리스트 방식이라 `provisional`/`confidence`/`shape_type`도 명시적으로 복제한다(`:234-236`) — 빠뜨리면 Ctrl+D로 복제된 제안이 조용히 "확정된" 박스가 되어 저장되는 버그가 된다는 주석이 코드에 달려 있다.
+`copy()`(`libs/shape.py:218-238`)는 필드 화이트리스트 방식이라 `provisional`/`confidence`/`shape_type`도 명시적으로 복제한다(`:234-237`) — 빠뜨리면 Ctrl+D로 복제된 제안이 조용히 "확정된" 박스가 되어 저장되는 버그가 된다는 주석이 코드에 달려 있다.
 
-메서드: `add_point`(`:89`)·`pop_point`(`:93`)·`close`(`:81`)·`is_closed`(`:98`)·`set_open`(`:101`)·`reach_max_points`(`:84`, `len>=4`)·`paint`(`:104`)·`draw_vertex`(`:166`)·`nearest_vertex`(`:184`)·`contains_point`(`:193`)·`make_path`(`:196`)·`bounding_rect`(`:202`)·`move_by`(`:205`)·`move_vertex_by`(`:208`)·`highlight_vertex`/`highlight_clear`(`:211`)·`copy`(`:218`)·`__len__/__getitem__/__setitem__`(`:239`).
+메서드: `add_point`(`libs/shape.py:90`)·`pop_point`(`:94`)·`close`(`:82`)·`is_closed`(`:99`)·`set_open`(`:102`)·`reach_max_points`(`:85`, `len>=4`)·`paint`(`:105`)·`draw_vertex`(`:166`)·`nearest_vertex`(`:184`)·`contains_point`(`:193`)·`make_path`(`:196`)·`bounding_rect`(`:202`)·`move_by`(`:205`)·`move_vertex_by`(`:208`)·`highlight_vertex`/`highlight_clear`(`:211, 215`)·`copy`(`:218`)·`__len__/__getitem__/__setitem__`(`:240`).
 
 ## `libs/labelFile.py` (218줄)
 
@@ -73,20 +73,20 @@
 | `LabelFileError(Exception)` | `:26` | 라벨 파일 오류 |
 | `LabelFile` | `:30` | 포맷별 writer 위임 파사드. `suffix`(클래스변수, 기본 `.xml`) |
 | `LabelFile.save_create_ml_format` | `:41` | `CreateMLWriter` 위임(+`class_list`). `convert_points_to_bnd_box`를 거치지 **않음**(float 좌표 그대로) |
-| `LabelFile.save_coco_format` | `:56` | (포크) `COCOWriter` 위임 — `filename`은 **데이터셋 json**(이미지별 사이드카 아님). `convert_points_to_bnd_box`로 정수 클램프 후 `writer.save(target_file=filename, class_list=class_list)`로 read-modify-write 병합(`:82`) → [formats.md](formats.md) |
-| `LabelFile.save_pascal_voc_format` | `:85` | `PascalVocWriter` 위임 |
-| `LabelFile.save_yolo_format` | `:115` | `YOLOWriter` 위임(+`class_list`) |
-| `LabelFile.toggle_verify` | `:150` | `verified` 반전 |
-| `LabelFile.is_label_file` | `:183` | 확장자 == `suffix` 판별(staticmethod) |
-| `LabelFile.convert_points_to_bnd_box` | `:188` | points → `(xmin,ymin,xmax,ymax)` 정수, min좌표 1 클램프(staticmethod). 호출부: COCO(`:79`)·VOC(`:109`)·YOLO(`:140`) — CreateML만 호출하지 않는다 |
+| `LabelFile.save_coco_format` | `:58` | (포크) `COCOWriter` 위임 — `filename`은 **데이터셋 json**(이미지별 사이드카 아님). `convert_points_to_bnd_box`로 정수 클램프 후 `writer.save(target_file=filename, class_list=class_list)`로 read-modify-write 병합(`:87`) → [formats.md](formats.md) |
+| `LabelFile.save_pascal_voc_format` | `:91` | `PascalVocWriter` 위임 |
+| `LabelFile.save_yolo_format` | `:123` | `YOLOWriter` 위임(+`class_list`) |
+| `LabelFile.toggle_verify` | `:158` | `verified` 반전 |
+| `LabelFile.is_label_file` | `:191` | 확장자 == `suffix` 판별(staticmethod) |
+| `LabelFile.convert_points_to_bnd_box` | `:196` | points → `(xmin,ymin,xmax,ymax)` 정수, min좌표 1 클램프(staticmethod). 호출부: COCO(`:81`)·VOC(`:115`)·YOLO(`:146`) — CreateML만 호출하지 않는다 |
 
 ## I/O 모듈
 
 | 파일 | 클래스 | 위치 |
 |---|---|---|
-| `libs/pascal_voc_io.py` (180줄) | `PascalVocWriter` / `PascalVocReader` | `:15` / `:127` |
+| `libs/pascal_voc_io.py` (180줄) | `PascalVocWriter` / `PascalVocReader` | `:14` / `:123` |
 | `libs/yolo_io.py` (348줄) | `YoloParseError` / `YoloSaveError` / `parse_yolo_classes` / `YOLOWriter` / `YoloReader` | `:20` / `:24` / `:28` / `:155` / `:260` |
-| `libs/create_ml_io.py` (160줄) | `CreateMLWriter` / `CreateMLReader` | `:13` / `:96` |
+| `libs/create_ml_io.py` (160줄) | `CreateMLWriter` / `CreateMLReader` | `:43` / `:128` |
 | `libs/coco_io.py` (868줄, 포크) | `COCOParseError` / `COCOWriter` / `COCOReader` | `:44` / `:618` / `:822` |
 
 상세 포맷 → [formats.md](formats.md).
@@ -110,8 +110,8 @@
 |---|---|---|
 | `libs/assist/__init__.py` (20줄) | (문서만) | `libs.inference.Detection` → (`suggestion.py`) → `libs.shape.Shape(provisional)` 흐름 설명 |
 | `libs/assist/suggestion.py` (77줄) | `detection_to_shape`(`:42`) / `detections_to_shapes`(`:61`) / `style_as_committed`(`:65`) / `PROVISIONAL_LINE_COLOR`/`PROVISIONAL_FILL_COLOR`(호박색, `:38-39`) | `Detection`↔`Shape` 순수 어댑터(MainWindow·캔버스·설정 몰라도 됨). 좌표는 그대로 캔버스에 옮겨진다 — 스케일 계산이 이 파일에 등장하면 버그(`:9-14`) |
-| `libs/assist/controller.py` (1576줄) | `AssistController`(QObject, `:177`) | MainWindow가 AI를 위임하는 유일한 객체. 액션: **Auto-label Image=Ctrl+I**(`:508-511`)·**Accept All=Ctrl+Return**(`:512-515`)·**Reject All=Ctrl+Backspace**(`:516-519`)+신뢰도 슬라이더(`_create_threshold_action`, `:551-583`). `on_prediction_ready`(`:804`)가 `_is_current`(`:860`)로 **stale 결과를 드롭**(이미지 전환 후 늦게 도착한 예측이 엉뚱한 이미지에 박히는 것 방지) · `provisional_shapes()`(`:899`)는 `_shapes` 캐시가 아니라 **캔버스를 직접 읽음**(Ctrl+D 복제나 수동 삭제로 캔버스와 내부 상태가 어긋날 수 있다는 주석, `:899-919`) · `accept_all`/`reject_all`(`:993`/`:1011`). **설정 읽기 시 레거시 `'stub'` 무시**: `__init__`(`:179-202`)이 `SETTING_MODEL_BACKEND`가 `'stub'`이면(구 `DEFAULT_BACKEND`가 `'stub'`이던 시절 저장된 값) 미설정으로 취급한다(`_LEGACY_IMPLICIT_DEFAULT_BACKEND`, `:99-114`) → [settings.md](settings.md). **모델 스왑 시 이전 상태 정리**: `set_backend`(`:323-344`)가 백엔드를 바꿀 때마다 `clear_suggestions()`를 호출해 이전 모델의 provisional 박스·`_dismissed` 추적을 지우고, `_interactive_generation`을 태깅해 스왑 전에 디스패치된 대화형(Ctrl+I) 요청이 스왑 후에 응답해도 드롭한다(`auto_label_image`, `:720-745`; `on_prediction_ready`, `:786-815`; `on_prediction_failed`, `:838-858` — 교차엔진 리뷰로 발견, 배치가 이미 쓰던 `_batch_generation` 태깅과 같은 원칙). **AI를 껐다가 다시 켤 때 모델 경로를 다시 고를 필요가 없다**: `apply_model_settings`의 비활성화 분기는 백엔드만 지우고 `self.model_path`/`SETTING_MODEL_PATH`는 그대로 둔다(`:381-410`) — 백엔드 이름 없이는 경로 혼자 아무것도 만들지 않으므로(`__init__`/`_build_backend`) 무해하고, 다음에 다시 켤 때는 백엔드만 다시 고르면 된다. **능동학습 (Phase 4)**: `score_folder`/`cancel_batch_scoring`(`:1093-1170`)가 `m_img_list`를 한 번에 한 이미지씩 배치 채점하고(로드 실패가 연속될 때 재귀로 스택이 자라지 않도록 `_batch_step`의 실패 분기는 `_advance_batch(..., synchronous=False)`로 다음 스텝을 이벤트 루프에 미룬다, `_advance_batch`의 `synchronous`, `:1196-1251` — 백엔드가 배치 도중 사라지는 동형 재귀는 `InferenceService._emit_failed_deferred`(위 InferenceService 행 참고)가 emit 쪽에서 막는다), `on_prediction_ready`/`on_prediction_failed`가 각 요청을 디스패치 순서로 태깅해(`_dispatch_request`/`_pop_request_kind`, `:747-802`) 그 결과를 대화형 stale-drop과 분리해서 처리한다(경로 일치만으로 구분하던 이전 방식은 배치 시작 시점에 아직 안 끝난 대화형 요청과 경로가 겹치면 뒤바뀌는 레이스가 있었다 — 교차엔진 리뷰로 발견, 수정됨) · Score Folder 액션은 배치 실행 중이면 `m_img_list`가 비거나 `available`이 `False`가 돼도(예: 배치 도중 Model Settings에서 AI를 꺼도) 켜져 있다(취소 가능하도록, `refresh_actions`의 `batch_running`, `:642-652` — `apply_model_settings`의 비활성화 분기도 `cancel_batch_scoring()`을 먼저 호출해 이중으로 막는다) · `sort_by_uncertainty`/`restore_original_order`/`_reorder`(`:1305-1399`)가 `m_img_list`를 재정렬하고 현재 선택을 보존한다 · Open Directory 직후에도 열린 이미지의 행이 계속 선택 표시되도록 위젯을 다시 채운 뒤 재선택한다(`refresh_file_list`, `:1445-1492`) · `_ranks()`/표시되는 "채점 N" 총계는 `m_img_list`에 아직 있는 이미지만 센다(분류로 폴더를 떠난 이미지의 점수는 undo를 위해 `_uncertainty`엔 남지만 순위엔서 제외, `:1526-1550`) |
-| `libs/assist/settings_dialog.py` (128줄) | `ModelSettingsDialog`(QDialog, `:31`) | "Model Settings..." 메뉴 액션(`AssistController.open_model_settings_dialog`, `controller.py:462-475`)이 여는 다이얼로그. 백엔드 선택(`BACKEND_CHOICES`, `사용 안 함`/`YOLO (ONNX)` -- `stub`은 의도적으로 미노출, `:43-46`)과 `.onnx` 경로 입력 + Browse(`QFileDialog.getOpenFileName`, `:103-104`; PyQt4 폴백의 bare-string 반환은 `isinstance` 가드가 튜플 언패킹보다 먼저 실행돼야 한다 -- 교차엔진 리뷰로 발견, `_browse`, `:103-118`)만 모으는 얇은 셸 -- 검증·영속화·백엔드 재구성은 전부 `AssistController.apply_model_settings`(`controller.py:362-455`)에 있고, 그 메서드는 `exec_()` 없이 직접 호출해 테스트한다(`tests/test_model_settings.py`) |
+| `libs/assist/controller.py` (1576줄) | `AssistController`(QObject, `:176`) | MainWindow가 AI를 위임하는 유일한 객체. 액션: **Auto-label Image=Ctrl+I**(`:513-516`)·**Accept All=Ctrl+Return**(`:517-520`)·**Reject All=Ctrl+Backspace**(`:521-524`)+신뢰도 슬라이더(`_create_threshold_action`, `:554-586`). `on_prediction_ready`(`:796`)가 `_is_current`(`:860`)로 **stale 결과를 드롭**(이미지 전환 후 늦게 도착한 예측이 엉뚱한 이미지에 박히는 것 방지) · `provisional_shapes()`(`:899`)는 `_shapes` 캐시가 아니라 **캔버스를 직접 읽음**(Ctrl+D 복제나 수동 삭제로 캔버스와 내부 상태가 어긋날 수 있다는 주석, `:899-919`) · `accept_all`/`reject_all`(`:993`/`:1011`). **설정 읽기 시 레거시 `'stub'` 무시**: `__init__`(`:178-202`)이 `SETTING_MODEL_BACKEND`가 `'stub'`이면(구 `DEFAULT_BACKEND`가 `'stub'`이던 시절 저장된 값) 미설정으로 취급한다(`_LEGACY_IMPLICIT_DEFAULT_BACKEND`, `:98-113`) → [settings.md](settings.md). **모델 스왑 시 이전 상태 정리**: `set_backend`(`:338-360`)가 백엔드를 바꿀 때마다 `clear_suggestions()`를 호출해 이전 모델의 provisional 박스·`_dismissed` 추적을 지우고, `_interactive_generation`을 태깅해 스왑 전에 디스패치된 대화형(Ctrl+I) 요청이 스왑 후에 응답해도 드롭한다(`auto_label_image`, `:723-750`; `on_prediction_ready`, `:796-815`; `on_prediction_failed`, `:839-858` — 교차엔진 리뷰로 발견, 배치가 이미 쓰던 `_batch_generation` 태깅과 같은 원칙). **AI를 껐다가 다시 켤 때 모델 경로를 다시 고를 필요가 없다**: `apply_model_settings`의 비활성화 분기는 백엔드만 지우고 `self.model_path`/`SETTING_MODEL_PATH`는 그대로 둔다(`:362-404`) — 백엔드 이름 없이는 경로 혼자 아무것도 만들지 않으므로(`__init__`/`_build_backend`) 무해하고, 다음에 다시 켤 때는 백엔드만 다시 고르면 된다. **능동학습 (Phase 4)**: `score_folder`/`cancel_batch_scoring`(`:1093-1170`)가 `m_img_list`를 한 번에 한 이미지씩 배치 채점하고(로드 실패가 연속될 때 재귀로 스택이 자라지 않도록 `_batch_step`의 실패 분기는 `_advance_batch(..., synchronous=False)`로 다음 스텝을 이벤트 루프에 미룬다, `_advance_batch`의 `synchronous`, `:1172-1251` — 백엔드가 배치 도중 사라지는 동형 재귀는 `InferenceService._emit_failed_deferred`(위 InferenceService 행 참고)가 emit 쪽에서 막는다), `on_prediction_ready`/`on_prediction_failed`가 각 요청을 디스패치 순서로 태깅해(`_dispatch_request`/`_pop_request_kind`, `:752-793`) 그 결과를 대화형 stale-drop과 분리해서 처리한다(경로 일치만으로 구분하던 이전 방식은 배치 시작 시점에 아직 안 끝난 대화형 요청과 경로가 겹치면 뒤바뀌는 레이스가 있었다 — 교차엔진 리뷰로 발견, 수정됨) · Score Folder 액션은 배치 실행 중이면 `m_img_list`가 비거나 `available`이 `False`가 돼도(예: 배치 도중 Model Settings에서 AI를 꺼도) 켜져 있다(취소 가능하도록, `refresh_actions`의 `batch_running`, `:635-655` — `apply_model_settings`의 비활성화 분기도 `cancel_batch_scoring()`을 먼저 호출해 이중으로 막는다) · `sort_by_uncertainty`/`restore_original_order`/`_reorder`(`:1305-1399`)가 `m_img_list`를 재정렬하고 현재 선택을 보존한다 · Open Directory 직후에도 열린 이미지의 행이 계속 선택 표시되도록 위젯을 다시 채운 뒤 재선택한다(`refresh_file_list`, `:1445-1492`) · `_ranks()`/표시되는 "채점 N" 총계는 `m_img_list`에 아직 있는 이미지만 센다(분류로 폴더를 떠난 이미지의 점수는 undo를 위해 `_uncertainty`엔 남지만 순위엔서 제외, `:1526-1550`) |
+| `libs/assist/settings_dialog.py` (128줄) | `ModelSettingsDialog`(QDialog, `:31`) | "Model Settings..." 메뉴 액션(`AssistController.open_model_settings_dialog`, `controller.py:462-475`)이 여는 다이얼로그. 백엔드 선택(`BACKEND_CHOICES`, `사용 안 함`/`YOLO (ONNX)` -- `stub`은 의도적으로 미노출, `settings_dialog.py:43-46`)과 `.onnx` 경로 입력 + Browse(`QFileDialog.getOpenFileName`, `:103-104`; PyQt4 폴백의 bare-string 반환은 `isinstance` 가드가 튜플 언패킹보다 먼저 실행돼야 한다 -- 교차엔진 리뷰로 발견, `_browse`, `:103-118`)만 모으는 얇은 셸 -- 검증·영속화·백엔드 재구성은 전부 `AssistController.apply_model_settings`(`controller.py:362-450`)에 있고, 그 메서드는 `exec_()` 없이 직접 호출해 테스트한다(`tests/test_model_settings.py`) |
 
 관련 → [shortcuts.md](shortcuts.md) · [settings.md](settings.md).
 
@@ -119,7 +119,7 @@
 
 | 파일 | 심볼 | 역할 |
 |---|---|---|
-| `libs/settings.py` (48줄) | `Settings` (`:5`) | dict → `~/.labelImgSettings.pkl` pickle 영속화. `save`/`load`/`get`/`reset` |
+| `libs/settings.py` (48줄) | `Settings` (`:7`) | dict → `~/.labelImgSettings.pkl` pickle 영속화. `save`/`load`/`get`/`reset` |
 | `libs/stringBundle.py` (78줄) | `StringBundle` (`:23`) | 로케일별 i18n 문자열. `get_bundle()` 팩토리, `get_string(id)` |
 | `libs/ustr.py` (17줄) | `ustr(x)` (`:4`) | py2/py3 유니코드 강제(py3는 no-op) |
 | `libs/msvc_runtime.py` (85줄) | `preload()` (`:54`) | Windows 소스 실행에서 PyQt5보다 먼저 System32의 현재 MSVC 런타임을 로드해 onnxruntime과의 DLL 버전 충돌을 방지 |

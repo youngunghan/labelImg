@@ -6,7 +6,7 @@
 
 네 출력 포맷의 **정확한 구조**다. 배경·설계 의도는 [../explanation/annotation-formats.md](../explanation/annotation-formats.md).
 
-VOC와 YOLO의 모든 박스, COCO의 새 박스와 위치·크기를 편집한 박스는 `LabelFile.convert_points_to_bnd_box`로 절대 픽셀 정수 `(x_min, y_min, x_max, y_max)`로 변환한다. `x_min`과 `y_min`은 최소 1로 클램프한다. CreateML은 캔버스 좌표에서 중심과 크기를 계산하므로 소수 좌표가 저장될 수 있다(`labelFile.py:41-53`, `create_ml_io.py:42-47, 73-93`). 이미지 크기는 `[height, width, depth]` 순서이며 흑백 이미지의 `depth`는 1, 그 외에는 3이다.
+VOC와 YOLO의 모든 박스, COCO의 새 박스와 위치·크기를 편집한 박스는 `LabelFile.convert_points_to_bnd_box`로 절대 픽셀 정수 `(x_min, y_min, x_max, y_max)`로 변환한다. `x_min`과 `y_min`은 최소 1로 클램프한다. CreateML은 캔버스 좌표에서 중심과 크기를 계산하므로 소수 좌표가 저장될 수 있다(`labelFile.py:41-55`, `create_ml_io.py:43-53, 105-125`). 이미지 크기는 `[height, width, depth]` 순서이며 흑백 이미지의 `depth`는 1, 그 외에는 3이다.
 
 저장 시 새로 추가했거나 편집한 박스만 포맷별 좌표로 검사한다. 결과 폭이나 높이가 1픽셀 미만이면 저장을 거부하고, 대화상자에 박스 이름과 좌표, 이미지 가장자리 클램프가 원인인지 표시한다. 불러온 뒤 편집하지 않은 작은 박스는 이 검사에서 건너뛴다(`labelImg.py:1896-1914`).
 
@@ -20,9 +20,9 @@ VOC와 YOLO의 모든 박스, COCO의 새 박스와 위치·크기를 편집한 
 | `R/val/0001.png` | `S/val/0001.xml` | `S/val/0001.txt` | `S/val/0001.json` |
 | `R/0001.png` | `S/0001.xml` | `S/0001.txt` | `S/0001.json` |
 
-- 일반 Save는 이미지의 마지막 확장자를 포맷 확장자로 바꾼다. 예를 들어 `report.xml.png`는 VOC에서 `report.xml.xml`이 된다. 루트 밖 이미지나 상대 경로를 구할 수 없는 경우는 저장 폴더의 플랫 경로를 쓴다. 루트 판정은 절대 경로 문자열을 기준으로 하고 심볼릭 링크는 해석하지 않는다(`annotation_stems`, `labelImg.py:179-195`).
+- 일반 Save는 이미지의 마지막 확장자를 포맷 확장자로 바꾼다. 예를 들어 `report.xml.png`는 VOC에서 `report.xml.xml`이 된다. 루트 밖 이미지나 상대 경로를 구할 수 없는 경우는 저장 폴더의 플랫 경로를 쓴다. 루트 판정은 절대 경로 문자열을 기준으로 하고 심볼릭 링크는 해석하지 않는다(`annotation_stems`, `labelImg.py:181-197`).
 - 저장 폴더 없이 연 단일 이미지의 첫 Save는 경로를 묻는다. 첫 저장에 성공한 뒤 일반 Save는 이미지 옆에 쓴다. Save As는 지정한 경로를 사용한다. COCO는 아래 데이터셋 대상을 사용한다.
-- 자동 탐색은 기본 위치부터 확인하고, 그곳에 대상 사이드카가 없으면 소유권이 확인된 별도 플랫 위치를 확인한다. 각 위치에서는 읽을 수 있는 사이드카 중 수정 시각(나노초)이 가장 최신인 파일을 연다. 수정 시각이 같으면 XML → TXT → CreateML JSON 순서로 고른다. 읽을 수 없는 후보가 있거나 읽을 수 있는 후보의 수정 시각을 확인할 수 없어 선택이 모호하면 그 위치의 사이드카를 열지 않고 사용자의 선택을 기다린다(`resolve_annotation_sidecar`, `labelImg.py:436-500`, `_annotation_source`, `labelImg.py:2250-2278`).
+- 자동 탐색은 기본 위치부터 확인하고, 그곳에 대상 사이드카가 없으면 소유권이 확인된 별도 플랫 위치를 확인한다. 각 위치에서는 읽을 수 있는 사이드카 중 수정 시각(나노초)이 가장 최신인 파일을 연다. 수정 시각이 같으면 XML → TXT → CreateML JSON 순서로 고른다. 읽을 수 없는 후보가 있거나 읽을 수 있는 후보의 수정 시각을 확인할 수 없어 선택이 모호하면 그 위치의 사이드카를 열지 않고 사용자의 선택을 기다린다(`resolve_annotation_sidecar`, `labelImg.py:437-501`, `_annotation_source`, `labelImg.py:2250-2278`).
 - 해당 위치의 유일한 사이드카를 읽을 수 없으면 로드 오류를 표시하고 그 파일을 저장 대상으로 거부한다. 여러 후보 중 읽을 수 없는 파일이 있으면 충돌로 표시하고 사용자가 File → Open Annotation으로 선택할 때까지 해당 이미지의 사이드카 덮어쓰기를 막는다. 0바이트 VOC·CreateML은 읽을 수 없으며, 유효한 문서에 객체가 0개인 경우와 빈 TXT는 수정 시각 비교에 참여한다. COCO로 판별된 같은 stem의 JSON은 시각 비교에서 제외하며, 해당 위치에 다른 사이드카가 없으면 COCO로 읽는다. 대상 위치가 없으면 고정된 COCO 경로나 COCO 형식의 기본 데이터셋을 확인한다.
 - 별도 플랫 위치의 VOC는 루트 `annotation` 바로 아래 `<path>` 하나의 절대 경로가 일치할 때 로드한다. `<path>`가 없는 VOC와 YOLO·CreateML은 현재 이미지가 스캔 목록에 있고 확장자를 뺀 이름의 소유자가 그 목록에서 유일해야 로드한다. 비어 있거나 현재 시스템에서 절대 경로가 아닌 `<path>`, 복수 `<path>`, 잘못된 XML, 다른 이미지 경로의 VOC는 제외한 뒤 다음 포맷을 확인한다. 제외한 플랫 파일의 경로와 사유를 상태바에 표시한다. 기록된 경로가 현재 시스템에서 절대 경로가 아니면 `its recorded image path (<recorded>) is not a path on this system (written on another computer or OS?)`로 기록된 값을 함께 표시한다. 다른 OS나 컴퓨터에서 작성했거나 데이터셋을 이동·복사해 절대 경로가 달라진 플랫 VOC는 File → Open Annotation에서 직접 열 수 있다.
 - 스캔에서 원래 이미지가 빠지면 플랫 YOLO·CreateML·경로 없는 VOC가 남은 이미지의 유일한 stem으로 보일 수 있다. 최상위 이미지처럼 기본 경로와 플랫 경로가 겹치면 기본 사이드카로 읽고 쓰고 분류한다. 같은 폴더의 서로 다른 확장자가 같은 stem을 공유하면 출력 경로도 겹친다.
@@ -45,7 +45,7 @@ Windows에서는 더 깊게 미러링된 경로가 `MAX_PATH` 한도를 넘기 �
 
 구현: `libs/pascal_voc_io.py` (`PascalVocWriter` / `PascalVocReader`).
 
-`lxml`로 pretty-print하며 들여쓰기는 **탭**이다(`pascal_voc_io.py:30-32`). 인코딩 `utf-8`(`DEFAULT_ENCODING`).
+`lxml`로 pretty-print하며 들여쓰기는 **탭**이다(`pascal_voc_io.py:29-31`). 인코딩 `utf-8`(`DEFAULT_ENCODING`).
 
 ```xml
 <annotation>                      <!-- verified면 <annotation verified="yes"> -->
@@ -77,8 +77,8 @@ Windows에서는 더 깊게 미러링된 경로가 `MAX_PATH` 한도를 넘기 �
 ```
 
 규칙:
-- `truncated` = 1 if `ymax==height or ymin==1 or xmax==width or xmin==1` else 0 (`pascal_voc_io.py:93-99`).
-- `difficult` = `str(bool(difficult) & 1)` → `'0'`/`'1'` (`pascal_voc_io.py:100-101`).
+- `truncated` = 1 if `ymax==height or ymin==1 or xmax==width or xmin==1` else 0 (`pascal_voc_io.py:92-98`).
+- `difficult` = `str(bool(difficult) & 1)` → `'0'`/`'1'` (`pascal_voc_io.py:99-100`).
 - 좌표는 **절대 픽셀, 정규화 없음**.
 - Reader는 `<object>`의 `name`/`difficult`/`bndbox`와 루트 `verified` 속성만 결과에 반영한다. `<filename>`은 이미지 식별에 쓰지 않는다. `size`/`pose`/`truncated`/`source`도 읽지 않으므로 라운드트립 시 writer 쪽 현재 상태에서 재생성된다.
 - Reader는 루트가 `<annotation>`인지 확인하고 모든 객체의 이름과 박스 좌표를 검증한다. XML 문법이나 필수 객체 필드에 문제가 있으면 파일 전체를 거부한다. `<filename>`은 생략하거나 비워 둘 수 있다.
@@ -101,7 +101,7 @@ Windows에서는 더 깊게 미러링된 경로가 `MAX_PATH` 한도를 넘기 �
   - `y_center = (y_min + y_max) / 2 / img_size[0]`
   - `w = (x_max - x_min) / img_size[1]`
   - `h = (y_max - y_min) / img_size[0]` (`yolo_io.py:178-182`)
-- 역변환(읽기): `cx ± w/2`, `cy ± h/2`를 `[0,1]`로 클램프 후 너비·높이를 곱하고 `round` (`yolo_io.py:307-315`).
+- 역변환(읽기): `cx ± w/2`, `cy ± h/2`를 `[0,1]`로 클램프 후 너비·높이를 곱하고 `round` (`yolo_io.py:306-310`).
 
 사이드카 `classes.txt` — 라벨 txt와 **같은 디렉터리**에 저장:
 
@@ -112,7 +112,7 @@ dog
 ```
 
 - 한 줄당 클래스명, **줄 번호(0부터) = `class_index`**.
-- 기존 인덱스는 중복과 내부 빈 줄까지 보존한다. 새 이름은 클래스 목록 순서, 박스 순서로 사본 끝에 추가한다. 새 박스는 같은 이름의 첫 번째 ID를 사용한다(`yolo_io.py:185-187, 217-222`).
+- 기존 인덱스는 중복과 내부 빈 줄까지 보존한다. 새 이름은 클래스 목록 순서, 박스 순서로 사본 끝에 추가한다. 새 박스는 같은 이름의 첫 번째 ID를 사용한다(`yolo_io.py:172-186, 217-222`).
 - 기본 Reader는 어노테이션의 실제 경로 옆 사전을 읽는다(`yolo_io.py:268-270`). `classes.txt`를 `strip('\n').split('\n')`로 로드해 `self.classes[int(class_index)]`로 라벨 조회(`yolo_io.py:29,294,307`).
 
 | 저장 조건 | 동작 |
@@ -127,12 +127,12 @@ dog
 
 루트 `classes.txt`를 새로 만들 때, 하위 폴더에 `notes.png`가 있으면 루트의 무관한 문서 `R/notes.txt`도 검사한다(`S = R` 예시). 공백 이외의 내용이 있거나 읽기 또는 UTF-8 디코딩에 실패하면 고아 어노테이션 오류를 표시하고 저장을 거부한다. 어노테이션과 클래스 사전은 쓰지 않는다.
 
-모든 출력은 먼저 각 대상 폴더의 임시 파일에 준비한다. 교체 순서는 루트 사전 → 인접 사전 → 라벨 TXT다. 나중 교체가 실패해도 이미 반영된 사전의 접두사는 이전에 유효했던 ID를 보존한다. 저장 트리 하나에 YOLO 쓰기 세션 하나를 사용한다. 동시 쓰기나 전원 장애에 대한 파일 간 트랜잭션은 제공하지 않는다. 스캔에서 얻은 경로 목록을 재사용하고 사전은 저장할 때마다 읽는다. `os.replace`로 교체할 `classes.txt`나 어노테이션이 심볼릭 링크라면 링크 자체가 일반 파일로 바뀌며 링크 대상의 내용은 유지된다(`YOLOWriter.save`, `yolo_io.py:194-257`).
+모든 출력은 먼저 각 대상 폴더의 임시 파일에 준비한다. 교체 순서는 루트 사전 → 인접 사전 → 라벨 TXT다. 나중 교체가 실패해도 이미 반영된 사전의 접두사는 이전에 유효했던 ID를 보존한다. 저장 트리 하나에 YOLO 쓰기 세션 하나를 사용한다. 동시 쓰기나 전원 장애에 대한 파일 간 트랜잭션은 제공하지 않는다. 스캔에서 얻은 경로 목록을 재사용하고 사전은 저장할 때마다 읽는다. `os.replace`로 교체할 `classes.txt`나 어노테이션이 심볼릭 링크라면 링크 자체가 일반 파일로 바뀌며 링크 대상의 내용은 유지된다(`YOLOWriter.save`, `yolo_io.py:188-257`).
 
 주의:
-- **difficult는 저장되지 않으며 읽을 때 항상 `False`** (`yolo_io.py:340-341`).
+- **difficult는 저장되지 않으며 읽을 때 항상 `False`** (`yolo_io.py:327-328`).
 - 읽기(`yolo_io.py:293-294,313-315`)는 `utf-8-sig`로 수행해 BOM을 제거한다. 저장은 UTF-8을 사용한다. 라벨은 공백 구분 필드를 허용한다.
-- `parse_yolo_format`은 공백 분리 5필드를 검증하고 **불량 라인(필드 수·숫자 변환·사용할 수 없는 좌표·클래스 인덱스 범위 오류)은 건너뛰며** `skipped_lines`로 집계한다. 유한한 중심 좌표와 양의 무한 너비·높이는 경계에 맞게 잘려 박스로 유지된다. 음의 무한 너비·높이, 무한 중심 좌표, NaN은 비유한 끝점을 만들어 `round()` 변환 오류로 해당 행을 건너뛴다(`yolo_io.py:321-348`, 포크 견고화 2026-07-07 — 상류는 단일 공백 5필드 강제 언패킹이라 한 줄만 틀려도 크래시). 디코딩 가능한 빈 TXT와 공백뿐인 TXT는 사전이 없거나 읽히지 않아도 박스 0개로 읽는다. 공백 외 내용이 있으면 읽을 수 있는 사전이 필요하다(`yolo_io.py:279-290`, `labelImg.py:3581-3601`). 저장 시에는 사전을 검증하며, 다른 사이드카와 함께 발견된 TXT의 불량 행을 버리는 저장에는 확인이 필요하다.
+- `parse_yolo_format`은 공백 분리 5필드를 검증하고 **불량 라인(필드 수·숫자 변환·사용할 수 없는 좌표·클래스 인덱스 범위 오류)은 건너뛰며** `skipped_lines`로 집계한다. 유한한 중심 좌표와 양의 무한 너비·높이는 경계에 맞게 잘려 박스로 유지된다. 음의 무한 너비·높이, 무한 중심 좌표, NaN은 비유한 끝점을 만들어 `round()` 변환 오류로 해당 행을 건너뛴다(`yolo_io.py:312-348`, 포크 견고화 2026-07-07 — 상류는 단일 공백 5필드 강제 언패킹이라 한 줄만 틀려도 크래시). 디코딩 가능한 빈 TXT와 공백뿐인 TXT는 사전이 없거나 읽히지 않아도 박스 0개로 읽는다. 공백 외 내용이 있으면 읽을 수 있는 사전이 필요하다(`yolo_io.py:279-290`, `labelImg.py:3581-3601`). 저장 시에는 사전을 검증하며, 다른 사이드카와 함께 발견된 TXT의 불량 행을 버리는 저장에는 확인이 필요하다.
 
 ---
 
@@ -140,7 +140,7 @@ dog
 
 구현: `libs/create_ml_io.py` (`CreateMLWriter` / `CreateMLReader`).
 
-최상위가 **이미지 객체들의 리스트**다. `indent` 없이 한 줄로 직렬화된다(`create_ml_io.py:71`). 앱 기본 저장은 이미지 상대 경로를 반영한 `<stem>.json`(리스트에 항목 1개)이다. 같은 출력 파일을 재사용하면 여러 이미지를 누적할 수 있다.
+최상위가 **이미지 객체들의 리스트**다. `indent` 없이 한 줄로 직렬화된다(`create_ml_io.py:100-103`). 앱 기본 저장은 이미지 상대 경로를 반영한 `<stem>.json`(리스트에 항목 1개)이다. 같은 출력 파일을 재사용하면 여러 이미지를 누적할 수 있다.
 
 ```json
 [
@@ -158,14 +158,14 @@ dog
 ```
 
 - `coordinates.x`/`y`는 박스 **중심**(절대 픽셀), `width`/`height`는 크기.
-  - 저장: `width = x_max-x_min`, `height = y_max-y_min`, `x = x_min + width/2`, `y = y_min + height/2` (`create_ml_io.py:73-93`).
-  - 복원: `x_min = x - width/2`, `y_min = y - height/2`, `x_max = x + width/2`, `y_max = y + height/2` (`create_ml_io.py:126-130`).
-- writer는 기존 파일을 읽어 같은 `image`가 있으면 **그 항목을 통째로 교체**, 없으면 append한다(병합 아님; `create_ml_io.py:60-69`). 단 기본 저장은 이미지별 파일이라 보통 항목 1개.
+  - 저장: `width = x_max-x_min`, `height = y_max-y_min`, `x = x_min + width/2`, `y = y_min + height/2` (`create_ml_io.py:105-125`).
+  - 복원: `x_min = x - width/2`, `y_min = y - height/2`, `x_max = x + width/2`, `y_max = y + height/2` (`create_ml_io.py:149-157`).
+- writer는 기존 파일을 읽어 같은 `image`가 있으면 **그 항목을 통째로 교체**, 없으면 append한다(병합 아님; `create_ml_io.py:88-103`). 단 기본 저장은 이미지별 파일이라 보통 항목 1개.
 
 주의:
-- Reader는 현재 이미지와 **매칭되는 항목**의 `verified`를 읽는다(`create_ml_io.py:119-123`; 2026-07-08 수정 — 이전에는 첫 항목에서 읽어 다중 이미지 파일에서 오표시).
+- Reader는 현재 이미지와 **매칭되는 항목**의 `verified`를 읽는다(`create_ml_io.py:139-147`; 2026-07-08 수정 — 이전에는 첫 항목에서 읽어 다중 이미지 파일에서 오표시).
 - CreateML은 difficult를 저장하지 않으며, 읽을 때 모든 박스의 difficult는 `False`다.
-- writer `__init__`은 `verified=False`지만(`create_ml_io.py:21`) 저장 경로 `LabelFile.save_create_ml_format`이 `writer.verified=self.verified`로 덮어쓴다(`labelFile.py:51`) → verified는 보존됨.
+- writer `__init__`은 `verified=False`지만(`create_ml_io.py:51`) 저장 경로 `LabelFile.save_create_ml_format`이 `writer.verified=self.verified`로 덮어쓴다(`labelFile.py:51`) → verified는 보존됨.
 - CreateML JSON은 UTF-8로 읽고 쓴다(`create_ml_io.py:14-40`). 잘못된 JSON이나 항목은 빈 결과로 숨기지 않고 읽기 오류로 전파한다.
 
 ---
