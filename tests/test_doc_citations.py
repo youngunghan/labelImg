@@ -140,6 +140,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -149,7 +150,7 @@ REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
 DOC_GLOB_PATTERNS = ['docs/**/*.md', 'data/models/README.md', 'README.rst', 'FORK_CHANGES.md']
 
 # A citation's cited file, e.g. "libs/assist/controller.py" or "controller.py".
-FILE_TOKEN = r'[A-Za-z0-9_.][A-Za-z0-9_./\\-]*\.(?:py|yml|toml|spec|cfg|properties|sh|in)'
+FILE_TOKEN = r'[A-Za-z0-9_.][A-Za-z0-9_./\\-]*\.(?:py|yml|toml|spec|cfg|properties|sh|in)(?![A-Za-z0-9_])'
 NUM_LIST = r'\d+(?:-\d+)?(?:\s*,\s*\d+(?:-\d+)?)*'
 IDENT = r'[A-Za-z_][A-Za-z0-9_]*'
 
@@ -1325,6 +1326,42 @@ class TestMalformedCitationDetectorItself(unittest.TestCase):
         self.assertEqual([], failures)
 
 
+class TestFileTokenExtensionBoundary(unittest.TestCase):
+    def test_bare_citation_keeps_the_py_file_after_attribute_text(self):
+        fixture_dir = tempfile.mkdtemp(prefix='doc_citation_file_token_', dir=REPO_ROOT)
+        try:
+            doc = os.path.join(fixture_dir, 'guide.md')
+            source = os.path.join(fixture_dir, 'src.py')
+            with open(source, 'w', encoding='utf-8') as handle:
+                handle.write('\n' * 57)
+            with open(doc, 'w', encoding='utf-8') as handle:
+                handle.write('`src.py` and `self.canvas.shapes`, then `:57`.\n')
+
+            citations = _extract_citations_from_doc(doc)
+            self.assertEqual(1, len(citations))
+            self.assertEqual('src.py', citations[0].file_text)
+            self.assertEqual([(57, 57)], citations[0].ranges)
+        finally:
+            shutil.rmtree(fixture_dir)
+
+
+class TestConsoleEncodingFallback(unittest.TestCase):
+    def test_non_ascii_output_does_not_change_stream_encoding(self):
+        script = (
+            "import runpy, sys; "
+            "sys.stdout.reconfigure(encoding='ascii', errors='strict'); "
+            "sys.stderr.reconfigure(encoding='ascii', errors='strict'); "
+            "runpy.run_path('tests/test_doc_citations.py')"
+            "['_configure_console_streams'](); "
+            "print('é'); print('é', file=sys.stderr)"
+        )
+        result = subprocess.run([sys.executable, '-c', script], cwd=REPO_ROOT,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(b'\\xe9\n', result.stdout.replace(b'\r\n', b'\n'))
+        self.assertIn(b'\\xe9', result.stderr)
+
+
 class TestSymbolGroupRegexAgreesOnDottedNames(unittest.TestCase):
     """Regression test for SYMBOL_GROUP_RE: it must agree with
     SYMBOL_TOKEN_RE/TIGHT_PRECEDING_RE about what a symbol token looks like,
@@ -1481,8 +1518,16 @@ class TestModulesLineCounts(unittest.TestCase):
                            'the real markup' % checked)
 
 
+def _configure_console_streams():
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, 'reconfigure', None)
+        if reconfigure is not None:
+            reconfigure(errors='backslashreplace')
+
+
 if __name__ == '__main__':
     if '--fix' in sys.argv[1:] or '--record' in sys.argv[1:]:
+        _configure_console_streams()
         parser = argparse.ArgumentParser()
         mode = parser.add_mutually_exclusive_group()
         mode.add_argument('--fix', action='store_true')
