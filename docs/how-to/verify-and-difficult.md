@@ -15,7 +15,7 @@
 포맷별 저장:
 - **PASCAL VOC**: 루트에 `verified="yes"` 속성.
 - **CreateML**: 이미지 항목의 `"verified": true`.
-  - (2026-07-08 수정) CreateML은 다시 열 때 verified를 **현재 이미지와 매칭되는 항목**에서 읽는다(`create_ml_io.py:139-146`) — 이전에는 JSON 첫 항목에서 읽어 다중 이미지 파일에서 다른 이미지의 verified가 표시되는 버그가 있었다.
+  - (2026-07-08 수정) CreateML은 다시 열 때 verified를 **현재 이미지와 매칭되는 항목**에서 읽는다(`create_ml_io.py:139-145`) — 이전에는 JSON 첫 항목에서 읽어 다중 이미지 파일에서 다른 이미지의 verified가 표시되는 버그가 있었다.
 - **YOLO**: verify 개념을 저장하지 않는다.
 
 ## Difficult 플래그
@@ -32,7 +32,7 @@
 매번 라벨 입력창을 띄우지 않고 새 박스에 라벨을 자동 부여하는 길은 **두 가지**이며, 코드상 별개의 상태로 동작한다(`new_shape`, `labelImg.py:2021-2057`):
 
 - **Single Class Mode** (`View → Single Class Mode`, 단축키 `Ctrl+Shift+C`, `SETTING_SINGLE_CLASS`로 영속화): 켜면 새 박스가 **직전에 입력/사용한 라벨**(`self.lastLabel`)을 재사용한다(`labelImg.py:2035-2039`). 한 종류만 연속으로 찍을 때 편하다. — 콤보박스 값이 아니라 "마지막 라벨"이라는 점에 주의. (단축키는 업스트림의 `Ctrl+Shift+S`가 Save As와 충돌해 이 포크에서 `Ctrl+Shift+C`로 분리됨.)
-- **Use default label**(라벨 도크의 "use default label" 체크박스 + `DefaultLabelComboBox`): 체크하면 새 박스가 **콤보박스에서 고른 기본 라벨**(`self.default_label`)로 붙는다(`labelImg.py:2029-2034`).
+- **Use default label**(라벨 도크의 "use default label" 체크박스 + `DefaultLabelComboBox`): 체크하면 새 박스가 **콤보박스에서 고른 기본 라벨**(`self.default_label`)로 붙는다(`labelImg.py:2030-2031`).
 
 둘 다 꺼져 있으면 박스를 완성할 때마다 `LabelDialog`가 뜬다. 둘 다 켜져 있으면 **use default label이 우선**한다 — `new_shape`가 체크박스를 먼저 검사하므로(`labelImg.py:2029-2039`) Single Class Mode는 무시된다.
 

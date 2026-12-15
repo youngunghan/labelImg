@@ -70,7 +70,7 @@ False로 두고, `_build_backend`도 백엔드 이름이 없으면 아무것도 
 무해하며, 대신 다음에 다시 켤 때 `.onnx` 파일을 또 찾아 지정할 필요 없이 백엔드만 다시 고르면 된다.
 **Score Folder로 배치 채점이 도는 중에 사용 안 함을 골라도 안전하다** — `apply_model_settings`가
 백엔드를 떨구기 전에 실행 중인 배치를 먼저 취소하고(`AssistController.apply_model_settings`,
-`libs/assist/controller.py:362-450`), 설령 그 취소가 다른 이유로 스킵되더라도 Score Folder
+`libs/assist/controller.py:338-348, 362-450`), 설령 그 취소가 다른 이유로 스킵되더라도 Score Folder
 액션(배치를 멈출 유일한 컨트롤)은 백엔드 가용성과 무관하게 배치가 도는 동안 계속 눌린다
 (`refresh_actions`, `:602-682`) — 그래서 스캔 도중 AI를 꺼도 취소 버튼이 회색으로 죽어버리는 일이
 없다.
@@ -159,11 +159,11 @@ BOM은 허용되고 내부 빈 줄은 클래스 ID 위치로 남으며 이름의
    더 최근의 Auto-label 요청이 들어오거나 모델이 바뀌면 이미지에 관계없이 이전 대화형 요청의 결과와 실패를 무시한다. 새 제안을 표시하기 전에 캔버스에 남은 제안도 지운다.
    사용자가 라벨 입력 중이거나 캔버스에서 박스를 그리는 동안 도착한 결과는 대기한다. 편집된 제안은 저장 가능한 일반 박스로 승격된다. 박스를 끌어 원래 위치로 되돌려도 편집으로 처리한다.
 3. 제안 박스는 **점선 + 반투명**으로 그려져 실제 박스와 한눈에 구별된다(`Shape.provisional`,
-   `libs/shape.py:62`,`110`,`132`,`159-162`). 각 제안에는 모델이 매긴 신뢰도(`Shape.confidence`)가 함께
+   `libs/shape.py:62`,`111-112`,`132`,`159-162`). 각 제안에는 모델이 매긴 신뢰도(`Shape.confidence`)가 함께
    붙는다.
 4. **Confidence Threshold** 슬라이더를 움직이면 이미 받은 검출 결과 중 임계값 이상인 것만 다시
    그려진다 — **모델을 다시 돌리지 않는다**(`AssistController.set_threshold`/`_sync_suggestions`,
-   `libs/assist/controller.py:702-719`,`686-719`). 슬라이더는 탐색용이라 실시간으로 켜고 끌 수 있다.
+   `libs/assist/controller.py:702-719`,`943-981`). 슬라이더는 탐색용이라 실시간으로 켜고 끌 수 있다.
 5. **`Ctrl+Return`** (`Accept All Suggestions`) — 화면의 모든 제안을 한 번에 **진짜 박스로 승격**한다.
    승격된 박스는 점선/반투명이 풀리고 일반 색으로 바뀌며, 라벨이 클래스 목록에 없었다면 자동으로
    추가된다(`accept_all`, `libs/assist/controller.py:993-1009`).
@@ -179,7 +179,7 @@ BOM은 허용되고 내부 빈 줄은 클래스 ID 위치로 남으며 이름의
 제안) 상태인 도형을 어노테이션 파일에서 걸러낸다:
 
 ```python
-shapes = [format_shape(shape) for shape in self.canvas.shapes if not shape.provisional]
+canvas_shapes = [shape for shape in self.canvas.shapes if not shape.provisional]
 ```
 (`labelImg.py:1891`)
 
@@ -194,7 +194,7 @@ shapes = [format_shape(shape) for shape in self.canvas.shapes if not shape.provi
   다르면 조용히 버려진다**(`AssistController._is_current`, `libs/assist/controller.py:860-869`) — 새
   이미지에 엉뚱한 박스가 얹히는 사고를 막는다.
 - `Ctrl+D`(Duplicate)로 제안을 복제하면 복제본도 `provisional`을 물려받아 그대로 점선/반투명으로
-  남는다(`Shape.copy`, `libs/shape.py:220`,`234-236`) — 저장하려면 마찬가지로 받아들여야 한다.
+  남는다(`Shape.copy`, `libs/shape.py:219-223`,`234-236`) — 저장하려면 마찬가지로 받아들여야 한다.
 
 관련: [../explanation/ml-assist-architecture.md](../explanation/ml-assist-architecture.md) ·
 [../reference/shortcuts.md](../reference/shortcuts.md) · [annotate-coco.md](annotate-coco.md)

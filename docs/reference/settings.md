@@ -51,7 +51,7 @@ labelImg는 UI 상태를 **사용자 홈 디렉터리의 `~/.labelImgSettings.pk
 
 > ⚠️ `SETTING_WIN_GEOMETRY`(`window/geometry`)는 `constants.py:5`에 **정의만** 되어 있고 `closeEvent`에서는 저장되지 않는다 — 실제로 기록되는 창 키는 size/position/state뿐이다(`labelImg.py:2451-2453`).
 
-> ℹ️ **기록 조건**: `filename`은 단일 파일 모드에서만 실제 경로가 저장되고 폴더를 연 상태로 종료하면 `''`가 저장된다(`labelImg.py:2445-2449`). `savedir`·`lastOpenDir`도 종료 시점에 해당 경로가 존재하지 않으면 `''`로 기록된다(`labelImg.py:2463-2466`).
+> ℹ️ **기록 조건**: `filename`은 단일 파일 모드에서만 실제 경로가 저장되고 폴더를 연 상태로 종료하면 `''`가 저장된다(`labelImg.py:2445-2449`). `savedir`·`lastOpenDir`도 종료 시점에 해당 경로가 존재하지 않으면 `''`로 기록된다(`labelImg.py:2458-2466`).
 
 > ℹ️ **시작 시 우선순위:** 명령줄 `image_dir`가 있으면 `open_dir_dialog`는 이를 `lastOpenDir`보다 우선해 연다. 시작 시 명령줄 `save_dir`가 있으면 그대로 유지하고, 없으면 새로 연 이미지 폴더를 저장 루트로 쓴다. 명시된 폴더 선택/미저장 확인이 취소되면 폴더 전환을 중단한다(`labelImg.py:2593-2620`).
 

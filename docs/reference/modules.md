@@ -26,7 +26,7 @@
 | `set_dirty` / `set_clean` / `toggle_actions` | `:1276` / `:1280` / `:1286` | 저장 필요 상태·이미지 의존 액션 활성화. `toggle_actions`는 `onLoadActive` 루프 **다음에** `self.assist.refresh_actions()`를 호출한다(`:1292-1297`) — 이미지가 열렸다고 AI 액션까지 켜지는 건 아니고(백엔드 없으면 계속 꺼짐), 루프가 먼저 켜버린 것을 되돌린다 |
 | `reset_state` | `:1305` | 도형/라벨리스트/캔버스 초기화 + `self.assist.reset_document()`로 대기 작업과 제안 상태를 정리 |
 | `add_label` / `remove_label` / `load_labels` | `:1502` / `:1517` / `:1535` | Shape↔리스트 항목 동기화. `remove_label`은 모든 제거를 `self.assist.discard_shape(shape)`에 보고한다(`:1521-1533`) — 사용자가 직접 지운 제안(suggestion)도 AI 레이어가 추적을 놓치지 않도록 |
-| `save_labels` | `:1868` | 포맷별 `LabelFile.save_*_format` 호출(입출력 디스패처). **`shape.provisional`인 도형은 저장 직전 필터링**되어 어떤 포맷에도 기록되지 않는다(`:1884-1895`) — Ctrl+S/Save As/Export COCO.../verify_image/자동저장이 모두 거치는 단일 choke point |
+| `save_labels` | `:1868` | 포맷별 `LabelFile.save_*_format` 호출(입출력 디스패처). **`shape.provisional`인 도형은 저장 직전 필터링**되어 어떤 포맷에도 기록되지 않는다(`:1884-1891`) — Ctrl+S/Save As/Export COCO.../verify_image/자동저장이 모두 거치는 단일 choke point |
 | `new_shape` | `:2021` | `newShape` 슬롯; LabelDialog 팝업 후 라벨 부여 |
 | `shape_selection_changed` / `label_selection_changed` / `label_item_changed` | `:1486` / `:1998` / `:2007` | 선택/체크 상태 상호 동기화 |
 | `zoom_request` / `light_request` / `scroll_request` / `paint_canvas` | `:2080` / `:2132` / `:2064` / `:2399` | 줌·밝기·스크롤·스케일·페인트 |
@@ -78,7 +78,7 @@
 | `LabelFile.save_yolo_format` | `:123` | `YOLOWriter` 위임(+`class_list`) |
 | `LabelFile.toggle_verify` | `:158` | `verified` 반전 |
 | `LabelFile.is_label_file` | `:191` | 확장자 == `suffix` 판별(staticmethod) |
-| `LabelFile.convert_points_to_bnd_box` | `:196` | points → `(xmin,ymin,xmax,ymax)` 정수, min좌표 1 클램프(staticmethod). 호출부: COCO(`:81`)·VOC(`:115`)·YOLO(`:146`) — CreateML만 호출하지 않는다 |
+| `LabelFile.convert_points_to_bnd_box` | `:196` | points → `(xmin,ymin,xmax,ymax)` 정수, min좌표 1 클램프(staticmethod). 호출부: COCO(`:81`)·VOC(`:115`)·YOLO(`:148`) — CreateML만 호출하지 않는다 |
 
 ## I/O 모듈
 
@@ -143,7 +143,7 @@
 
 | 파일 | 내용 |
 |---|---|
-| `tools/label_to_csv.py` (243줄) | `txt2csv`(`:18`)/`xml2csv`(`:88`)/CLI(`:151`) — VOC/YOLO → AutoML CSV. → [../how-to/export-to-csv.md](../how-to/export-to-csv.md) |
+| `tools/label_to_csv.py` (243줄) | `txt2csv`(`:18`)/`xml2csv`(`:88`)/CLI(`:150`) — VOC/YOLO → AutoML CSV. → [../how-to/export-to-csv.md](../how-to/export-to-csv.md) |
 | `Makefile` | `qt5py3`(pyrcc5 컴파일)·`testpy3`(pytest)·`clean`·`pip_upload` |
 | `libs/self_test.py` | `run_self_test(report_path, get_main_app, bundled_class_file)` — Qt 리소스/창/문자열/클래스 파일/ONNX smoke 검사. 번들 모델 파일은 onnxruntime의 `datasets/mul_1.onnx` 경로에서 찾고, 누락은 `error:`로 기록한다 |
 | `libs/build_resources.py` | `compile_qt_resources(qrc, output, repo_root)` — `setup.py build_py` 훅이 패키징용 Qt 리소스 모듈을 생성 |
@@ -151,4 +151,4 @@
 | `resources.qrc` | 아이콘 + `strings*.properties`(en/zh-TW/zh-CN/ja-JP) 매니페스트 |
 | `libs/__init__.py` | 버전 `1.8.6+fork.9` |
 | `data/models/README.md` (포크) | AI 백엔드용 `.onnx` 안내. **모델 가중치는 번들되지 않음**(Ultralytics YOLOv5/v8 가중치는 AGPL-3.0이라 MIT 앱과 라이선스 충돌) — 사용자가 직접 `.onnx`를 공급. YOLOX(Apache-2.0) 등 permissive 대안 소개 |
-| `tests/` | I/O·설정·Qt·분류·YOLO·CreateML·COCO·추론·어시스트·문서 인용 회귀 테스트. CI는 기본 의존성 테스트와 별도 AI 의존성 테스트를 실행한다(`.github/workflows/ci.yml:78-163`).
+| `tests/` | I/O·설정·Qt·분류·YOLO·CreateML·COCO·추론·어시스트·문서 인용 회귀 테스트. CI는 기본 의존성 테스트와 별도 AI 의존성 테스트를 실행한다(`.github/workflows/ci.yml:78-145`).

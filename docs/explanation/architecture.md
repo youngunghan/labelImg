@@ -51,7 +51,7 @@ labelImg는 **단일 윈도우 데스크톱 앱**이다. 외부 서버·DB·네�
 책임이 한 클래스에 모여 있다:
 - **UI 구성**: `WindowMixin.menu()`/`toolbar()` 헬퍼로 메뉴바·좌측 툴바 생성(`labelImg.py:516-532`).
 - **액션 라우팅**: 박스 생성/편집/복사/삭제, 라벨 리스트 상호작용, 포맷 전환, verify, difficult 등.
-- **모델 상태 보관**: `items_to_shapes` / `shapes_to_items` 양방향 딕셔너리(`labelImg.py:618-620`)가 라벨 리스트 항목(`HashableQListWidgetItem`)과 `Shape`를 잇는다.
+- **모델 상태 보관**: `items_to_shapes` / `shapes_to_items` 양방향 딕셔너리(`labelImg.py:618-619`)가 라벨 리스트 항목(`HashableQListWidgetItem`)과 `Shape`를 잇는다.
 - **파일 I/O 선택**: 어떤 Reader/Writer를 쓸지 포맷에 따라 분기(PASCAL VOC/YOLO/CreateML/**COCO**, 후자는 데이터셋 레벨 — [annotation-formats.md](annotation-formats.md) 참고).
 - **설정 영속화**: 시작 시 `Settings().load()`, 닫기가 승인되면 `closeEvent`에서 설정 키를 기록한 뒤 `save()`를 호출한다. 추가로(포크 확장) predefined 클래스 목록도 영속화된다: `get_persistent_classes_file`(`labelImg.py:611, 3460`)이 실제 파일을 결정하는데, frozen exe면 exe 옆 `predefined_classes.txt`를, 소스 실행이면 `class_file` 인자 경로를 쓰고, 파일이 없으면 번들 기본 파일 복사 또는 'person' 한 줄로 자동 생성한다. 이 파일은 Edit Default Classes 메뉴(Ctrl+Shift+E, `edit_default_classes` `labelImg.py:3519`)로 편집·덮어쓰기된다.
 - **이미지 분류(포크 확장)**: `g`/`b`로 현재 이미지와 짝 라벨 파일(.xml/.txt/.json)을 형제 폴더 `<열린폴더>_good`/`_bad`로 이동(`classify_current_image`, `labelImg.py:2955-3170`; 대상 stem 충돌 시 이미지와 사이드카의 stem을 함께 변경), `Ctrl+Z`는 원래 경로와 분류한 파일을 확인하고 미저장 확인을 거쳐 되돌리기(`undo_classify`, `labelImg.py:3172-3253`). 라벨 파일은 `default_save_dir` 우선(`labelImg.py:2869-2919`), 없으면 이미지 옆 폴더에서 찾으며, 이동 이력은 `self.classify_history` 스택(`labelImg.py:584`)에 보관.
@@ -77,15 +77,15 @@ Canvas는 윈도우에 **9개 시그널**로 보고한다(`libs/canvas.py:24-33`
 | `drawingFinished()` | 도형 그리기 완료 | `assist.drain_suggestions` (`labelImg.py:911`) |
 | `focusLost()` | 캔버스 포커스 상실 | `toggle_draw_square` — 정사각형 그리기 설정 복원 (`labelImg.py:903`) |
 
-반대 방향으로 MainWindow는 Canvas의 메서드(`load_pixmap`, `load_shapes`, `set_last_label`, `select_shape`, `delete_selected`, `copy_selected_shape`, `set_editing`, `set_shape_visible` 등)를 직접 호출해 캔버스를 구동한다(예: `load_pixmap` `libs/canvas.py:739`, `load_shapes` `:744`, `set_last_label` `:707`, `select_shape` `:372`, `delete_selected` `:490`, `copy_selected_shape` `:498`, `set_shape_visible` `:749`). 시그널 연결 자체는 `__init__`의 `labelImg.py:696-701`에서 이뤄진다. 즉 **Canvas→Window는 시그널, Window→Canvas는 직접 호출**이라는 단방향성을 가진 MVC 변형이다.
+반대 방향으로 MainWindow는 Canvas의 메서드(`load_pixmap`, `load_shapes`, `set_last_label`, `select_shape`, `delete_selected`, `copy_selected_shape`, `set_editing`, `set_shape_visible` 등)를 직접 호출해 캔버스를 구동한다(예: `load_pixmap` `libs/canvas.py:739`, `load_shapes` `:744`, `set_last_label` `:707`, `select_shape` `:372`, `delete_selected` `:490`, `copy_selected_shape` `:498`, `set_shape_visible` `:749`). 시그널 연결 자체는 `__init__`의 `labelImg.py:685-701, 903, 911`에서 이뤄진다. 즉 **Canvas→Window는 시그널, Window→Canvas는 직접 호출**이라는 단방향성을 가진 MVC 변형이다.
 
 ### 3. Shape — 모델(박스 1개)
 
 `Shape`(`libs/shape.py:23`)는 어노테이션 하나를 표현한다: `points`(꼭짓점, 사각형은 최대 4점 — `reach_max_points`가 `len>=4`로 제한, `libs/shape.py:85-88`), `label`, `difficult` 플래그, 닫힘 상태 `_closed`, 선택/하이라이트 상태, 색상. 자기 자신을 `paint(painter)`로 그리고(`libs/shape.py:105`), `contains_point`·`nearest_vertex`로 히트테스트, `move_by`·`move_vertex_by`로 이동, `copy()`로 복제한다.
 
-색상·`point_size`·`scale`·`label_font_size`는 **클래스 변수**라(`libs/shape.py:36-47`) 한 곳에서 바꾸면 모든 `Shape`에 적용된다. MainWindow는 이를 전역 설정처럼 갱신한다(`Shape.line_color`/`Shape.difficult` 등). 단, 인스턴스에 `line_color`를 대입하면 인스턴스 속성이 클래스 색을 가린다 — `__init__` 인자는 그리기 중인 펜딩 라인 색에 쓰이고(`libs/canvas.py:48`), 라벨별 색(`generate_color_by_text`)은 `load_labels`와 라벨 변경 시 도형 인스턴스에 직접 대입된다(`labelImg.py:1535-1590, 2007-2018`).
+색상·`point_size`·`scale`·`label_font_size`는 **클래스 변수**라(`libs/shape.py:36-47`) 한 곳에서 바꾸면 모든 `Shape`에 적용된다. MainWindow는 이를 전역 설정처럼 갱신한다(`Shape.line_color`/`Shape.difficult` 등). 단, 인스턴스에 `line_color`를 대입하면 인스턴스 속성이 클래스 색을 가린다 — `__init__` 인자는 그리기 중인 펜딩 라인 색에 쓰이고(`libs/canvas.py:49`), 라벨별 색(`generate_color_by_text`)은 `load_labels`와 라벨 변경 시 도형 인스턴스에 직접 대입된다(`labelImg.py:1535-1590, 2007-2018`).
 
-포크 확장(신규)으로 `Shape`는 `provisional`/`confidence`/`shape_type` 필드도 갖는다(`libs/shape.py:57`). `provisional=True`인 도형은 AI가 제안했을 뿐 사용자가 아직 받아들이지 않은 박스로, `paint()`가 점선 윤곽 + 반투명 채움으로 다르게 그린다(`libs/shape.py:111-112`, `:162-164`). 자세한 수명주기는 아래 **AI 어시스트 컨트롤러** 절과 [ml-assist-architecture.md](ml-assist-architecture.md) §provisional Shape 수명주기를 참고.
+포크 확장(신규)으로 `Shape`는 `provisional`/`confidence`/`shape_type` 필드도 갖는다(`libs/shape.py:57-65`). `provisional=True`인 도형은 AI가 제안했을 뿐 사용자가 아직 받아들이지 않은 박스로, `paint()`가 점선 윤곽 + 반투명 채움으로 다르게 그린다(`libs/shape.py:111-112`, `:162-164`). 자세한 수명주기는 아래 **AI 어시스트 컨트롤러** 절과 [ml-assist-architecture.md](ml-assist-architecture.md) §provisional Shape 수명주기를 참고.
 
 ## 저장/로드 — LabelFile 파사드와 Reader/Writer
 
@@ -108,7 +108,7 @@ Canvas는 윈도우에 **9개 시그널**로 보고한다(`libs/canvas.py:24-33`
 포크 확장으로 `MainWindow`는 두 개의 얇은 컨트롤러 객체를 **생성·소유·배선**한다(`labelImg.py:909-912, 933-937`):
 
 - **`InferenceService`**(QObject, `libs/inference/service.py:194`) — 모델 백엔드를 들고 단일 워커 `QThreadPool`에서 추론을 돌리고 결과를 queued 시그널로 낸다.
-- **`AssistController`**(QObject, `libs/assist/controller.py:176`) — AI 액션(Auto-label Image = Ctrl+I, Accept All = Ctrl+Return, Reject All = Ctrl+Backspace, 신뢰도 슬라이더), provisional 도형 수명주기를 소유한다. 만들어진 액션은 새 **AI 메뉴**(`labelImg.py:970, 933-937`)와 이미지-의존 액션 집합 `onLoadActive`(`labelImg.py:933-937`)에 등록되고, `toggle_actions()`가 활성화 여부를 정리한 뒤 `AssistController.refresh_actions()`가 모델 유무에 따라 다시 손본다(`labelImg.py:1286-1297`, `libs/assist/controller.py:602-682`).
+- **`AssistController`**(QObject, `libs/assist/controller.py:176`) — AI 액션(Auto-label Image = Ctrl+I, Accept All = Ctrl+Return, Reject All = Ctrl+Backspace, 신뢰도 슬라이더), provisional 도형 수명주기를 소유한다. 만들어진 액션은 새 **AI 메뉴**(`labelImg.py:970, 933-937`)와 이미지-의존 액션 집합 `onLoadActive`(`labelImg.py:934-937`)에 등록되고, `toggle_actions()`가 활성화 여부를 정리한 뒤 `AssistController.refresh_actions()`가 모델 유무에 따라 다시 손본다(`labelImg.py:1286-1297`, `libs/assist/controller.py:602-682`).
 
 핵심은 **경계**다: 두 컨트롤러 안의 코드가 `MainWindow`로 새어 들어오지 않는다 — `MainWindow`가 만지는 것은 생성·소유·배선과 위 저장 초크포인트의 필터 한 줄뿐이다. `libs/inference/`의 코어(`types`/`backend`/`stub`/`registry`)는 PyQt5를 import하지 않으며, 모델 백엔드는 `ModelBackend` ABC(`libs/inference/backend.py:36`, `predict`/`segment`/`embed`)라는 하나의 심(seam) 뒤에 있다 — 결정론적인 `StubBackend`와 실제 ONNX YOLO 추론을 하는 `YoloOnnxBackend`(`libs/inference/yolo_onnx.py`)가 같은 인터페이스로 교체 가능하다.
 
