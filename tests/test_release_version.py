@@ -8,8 +8,8 @@ import pytest
 from tools.check_release_version import check, read_version
 
 
-VERSION = '1.8.6+fork.9'
-RELEASE_TAG = 'v1.8.6-fork.9'
+VERSION = '1.8.6+fork.10'
+RELEASE_TAG = 'v1.8.6-fork.10'
 TESTS_DIR = Path(__file__).resolve().parent
 SCRIPT = TESTS_DIR.parent / 'tools' / 'check_release_version.py'
 
@@ -21,7 +21,7 @@ def test_matching_tag():
     assert VERSION in message
 
 
-@pytest.mark.parametrize('tag', ['v1.8.6-fork.8', 'v1.8.6', 'v1.8.6-Fork.9'])
+@pytest.mark.parametrize('tag', ['v1.8.6-fork.9', 'v1.8.6-fork.1', 'v1.8.6', 'v1.8.6-Fork.10'])
 def test_mismatched_tag(tag):
     ok, message = check(f'refs/tags/{tag}', VERSION)
     assert not ok
@@ -30,7 +30,7 @@ def test_mismatched_tag(tag):
     assert f'expected {RELEASE_TAG}' in message
 
 
-@pytest.mark.parametrize(('tag', 'matches'), [('V1.8.6-fork.9', True), ('V1.8.6-fork.8', False)])
+@pytest.mark.parametrize(('tag', 'matches'), [('V1.8.6-fork.10', True), ('V1.8.6-fork.9', False)])
 def test_uppercase_v_tag_is_enforced(tag, matches):
     ok, message = check(f'refs/tags/{tag}', VERSION)
     assert ok is matches
@@ -59,7 +59,7 @@ def test_repository_version_is_pep440():
         assert str(Version(version)) == version
 
 
-@pytest.mark.parametrize(('tag', 'exit_code'), [(RELEASE_TAG, 0), ('v1.8.6-fork.8', 1)])
+@pytest.mark.parametrize(('tag', 'exit_code'), [(RELEASE_TAG, 0), ('v1.8.6-fork.9', 1)])
 def test_cli_exit_code(tag, exit_code):
     result = subprocess.run(
         [sys.executable, str(SCRIPT), f'refs/tags/{tag}'],

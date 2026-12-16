@@ -149,6 +149,6 @@
 | `libs/build_resources.py` | `compile_qt_resources(qrc, output, repo_root)` — `setup.py build_py` 훅이 패키징용 Qt 리소스 모듈을 생성 |
 | `setup.py` | PyPI 패키징. `REQUIRES_PYTHON='>=3.8'`(`[ai]`의 ONNX Runtime wheel 지원 범위, `setup.py:16-19`). 필수 의존성은 `pyqt5`, `lxml`(`setup.py:20`). 선택 extra는 `EXTRA_DEP={'ai': ['onnxruntime>=1.15', 'numpy']}`(`setup.py:28-30`). 이 포크의 extra는 로컬 체크아웃에서 `pip install -e ".[ai]"`로 설치한다. 진입점 `labelImg.labelImg:main` |
 | `resources.qrc` | 아이콘 + `strings*.properties`(en/zh-TW/zh-CN/ja-JP) 매니페스트 |
-| `libs/__init__.py` | 버전 `1.8.6+fork.9` |
+| `libs/__init__.py` | 버전 `1.8.6+fork.10` |
 | `data/models/README.md` (포크) | AI 백엔드용 `.onnx` 안내. **모델 가중치는 번들되지 않음**(Ultralytics YOLOv5/v8 가중치는 AGPL-3.0이라 MIT 앱과 라이선스 충돌) — 사용자가 직접 `.onnx`를 공급. YOLOX(Apache-2.0) 등 permissive 대안 소개 |
 | `tests/` | I/O·설정·Qt·분류·YOLO·CreateML·COCO·추론·어시스트·문서 인용 회귀 테스트. CI는 기본 의존성 테스트와 별도 AI 의존성 테스트를 실행한다(`.github/workflows/ci.yml:78-145`).

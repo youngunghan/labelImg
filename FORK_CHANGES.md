@@ -1,7 +1,13 @@
 # Fork changes vs upstream
 
 - **Upstream**: [HumanSignal/labelImg](https://github.com/HumanSignal/labelImg) @ `b33f965` — archived February 2024 (read-only), so these changes cannot be merged back.
-- **This fork**: [youngunghan/labelImg](https://github.com/youngunghan/labelImg) — maintained independently. Latest snapshot: [`v1.8.6-fork.8`](https://github.com/youngunghan/labelImg/releases/tag/v1.8.6-fork.8) — AI-assist work first shipped in [`v1.8.6-fork.3`](https://github.com/youngunghan/labelImg/releases/tag/v1.8.6-fork.3) (Phase 1–4 + COCO). Master is versioned `1.8.6+fork.9` (unreleased).
+- **This fork**: [youngunghan/labelImg](https://github.com/youngunghan/labelImg) — maintained independently. Releases are listed on the [Releases page](https://github.com/youngunghan/labelImg/releases). Master is versioned `1.8.6+fork.10`, whose release tag is `v1.8.6-fork.10`. AI-assist work first shipped in [`v1.8.6-fork.3`](https://github.com/youngunghan/labelImg/releases/tag/v1.8.6-fork.3) (Phase 1–4 + COCO).
+
+## 2026-12-16 — v1.8.6-fork.10
+
+- Version `1.8.6+fork.10`. The application behaves as in `v1.8.6-fork.9`; the About dialog reports the new version.
+- More interface text is read from the English string bundle. The English text is unchanged, and the Japanese and Chinese bundles have no entries for the moved texts, so every language shows them in English, as in `v1.8.6-fork.9`. The “No model backend configured” / “Model backend … is unavailable” hints and the annotation chooser state words (readable, unreadable, not read, etc.) remain hard-coded.
+- Source `file:line` citations in the documentation were corrected. `tests/test_doc_citations.py` now checks the recorded first and last lines of each cited source range and fails when they move or change; `--fix` moves a citation whose shifted range is found at exactly one place, and `--record` accepts reviewed text (`docs/how-to/install-and-build.md`).
 
 ## User-visible behaviour corrections — 2026-12-10
 
