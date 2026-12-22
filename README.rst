@@ -451,9 +451,14 @@ Citation: Tzutalin. LabelImg. Git code (2015). https://github.com/tzutalin/label
 Third-party software
 ~~~~~~~~~~~~~~~~~~~~
 
-The Windows release exe bundles the components listed in
-`THIRD_PARTY_NOTICES.md <THIRD_PARTY_NOTICES.md>`__. This notice file is kept in
-the repository only. This repository's own source is MIT-licensed.
+The source code of this repository is MIT-licensed (``LICENSE``).
+``THIRD_PARTY_NOTICES.md`` ships in both the repository and source
+distributions (via ``MANIFEST.in``). The packaged Windows executable bundles
+``PyQt5`` (GPL v3), ``Qt 5.15.2`` (LGPL v3), and the ``PyInstaller``
+bootloader (GPL v2 with exception), so the combined Windows binary is
+distributed under **GPL v3** terms — see
+`THIRD_PARTY_NOTICES.md <THIRD_PARTY_NOTICES.md>`__ for component notices,
+``index.json`` provenance, and ``onefile`` rebuild notes (``upx=False``).
 
 Related and additional tools
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -462,7 +467,11 @@ Related and additional tools
 2. `ImageNet Utils <https://github.com/tzutalin/ImageNet_Utils>`__ to
    download image, create a label text for machine learning, etc
 3. `Generating the PASCAL VOC TFRecord files <https://github.com/tensorflow/models/blob/4f32535fe7040bb1e429ad0e3c948a492a89482d/research/object_detection/g3doc/preparing_inputs.md#generating-the-pascal-voc-tfrecord-files>`__
-4. `App Icon based on Icon by Nick Roach (GPL) <https://www.elegantthemes.com/>`__
+4. Application icon: original MIT-licensed geometric SVG source in
+   ``resources/icons/app.svg``. Legacy binary ``app.png`` / ``app.icns`` remain
+   pending replacement via ``python tools/finalize_icon_and_cleanup.py`` and
+   are still based on the `Icon by Nick Roach (GPL) <https://www.elegantthemes.com/>`__
+   until regenerated.
 5. `Setup python development in vscode <https://tzutalin.blogspot.com/2019/04/set-up-visual-studio-code-for-python-in.html>`__
 6. `The link of this project on iHub platform <https://code.ihub.org.cn/projects/260/repository/labelImg>`__
 7. `Convert annotation files to CSV format or format for Google Cloud AutoML <https://github.com/tzutalin/labelImg/tree/master/tools>`__

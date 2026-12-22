@@ -37,7 +37,7 @@ that enumeration.
 | OpenBLAS via NumPy | See the index | BSD-3-Clause | [OpenBLAS](https://www.openblas.net/), [OpenBLAS source repository](https://github.com/OpenMathLib/OpenBLAS) |
 | GCC runtime via NumPy | See the index | See the attached licence files | [GCC releases](https://gcc.gnu.org/releases.html) |
 | ONNX Runtime | 1.32.0 | MIT. Its attached `ThirdPartyNotices.txt` covers bundled components, including C++ FlatBuffers. | [ONNX Runtime](https://onnxruntime.ai/), [ONNX Runtime v1.32.0 source](https://github.com/microsoft/onnxruntime/tree/v1.32.0) |
-| Microsoft Visual C++ runtime (`msvcp140*.dll`, `vcruntime140*.dll` and related DLLs) | See the index | Notice-only. No licence text attached. | [Visual Studio 2022 redistribution terms](https://learn.microsoft.com/en-us/visualstudio/releases/2022/redistribution) |
+| Microsoft Visual C++ runtime (`msvcp140*.dll`, `vcruntime140*.dll` and related DLLs) | Pinned VS x64 Redistributable (`>= 14.40`, see the index) | Notice-only. No licence text attached. | [Visual Studio 2022 redistribution terms](https://learn.microsoft.com/en-us/visualstudio/releases/2022/redistribution) |
 | Microsoft Universal CRT (`ucrtbase.dll`) and Windows API shims | See the index | Notice-only. No licence text attached. | [Microsoft Universal CRT deployment](https://learn.microsoft.com/en-us/cpp/windows/universal-crt-deployment) |
 | Microsoft Direct3D shader compiler (`d3dcompiler_47.dll`) | See the index | Notice-only. No licence text attached. | [Windows SDK redistribution terms](https://learn.microsoft.com/en-us/legal/windows-sdk/redist) |
 | ANGLE (`libEGL.dll`, `libGLESv2.dll`) | Bundled version (inferred from Qt 5.15.2 attribution) | See the attached licence files | [Qt 5.15.2 source archive, `qtbase/src/3rdparty/angle`](https://download.qt.io/archive/qt/5.15/5.15.2/single/) |
@@ -62,3 +62,63 @@ extension. The library and its use are covered by the GNU Lesser General
 Public License, version 2.1 (GNU LGPL 2.1).** The licence text is in
 `licenses/libiconv/libiconv-1.19/COPYING.LIB` in this ZIP.
 [libiconv 1.19 source archive](https://ftp.gnu.org/pub/gnu/libiconv/libiconv-1.19.tar.gz)
+
+## Combined Windows binary license and Corresponding Source
+
+The source code of this repository (`youngunghan/labelImg`) is licensed under
+the MIT License (`LICENSE`). Because the packaged Windows executable
+(`labelImg.exe`) bundles `PyQt5` (GPL v3), `Qt 5.15.2` (LGPL v3), and the
+`PyInstaller` bootloader (GPL v2 with the PyInstaller bootloader exception),
+the combined Windows binary is distributed under **GPL v3** terms.
+
+For each CI-built release, `index.json` inside
+`labelImg-third-party-notices.zip` records the exact `git_commit` (40-hex SHA
+verified against `HEAD`) and `release_ref` (validated `v*` tag matching
+`HEAD^{commit}`, or `git_commit` for non-tag builds). The fork's
+corresponding source URL is pinned to that exact ref:
+`https://github.com/youngunghan/labelImg/tree/<release_ref>`. Upstream
+dependency URLs in `requirements/release-windows-py312-licenses.tsv` link to
+version-specific upstream releases where available (including CPython 3.12.10),
+and to upstream project repositories or release index pages for components such
+as OpenBLAS, GCC runtime, libxml2, and libxslt (`index.json` records the exact
+URL per entry). This repository does not self-host mirrored upstream source
+tarballs (external link-rot risk and GPL v3 / LGPL v3 3-year
+source-availability review remain maintainer obligations prior to public binary
+redistribution).
+
+## Unpacked `onefile` build and LGPL v3 §4(d)(0) rebuild notes
+
+`labelImg.spec` builds with `upx=False` so executable bytes are not packed
+with UPX. To rebuild `labelImg.exe` from source with modified or compatible
+dependencies (including Qt 5.15.2):
+
+1. Check out the exact `git_commit` recorded in `index.json`.
+2. Install the pinned Windows Python 3.12.10 build dependencies from
+   `requirements/release-windows-py312.txt` and `pip install --no-deps --no-build-isolation .`.
+3. Select a Visual Studio x64 MSVC Redistributable CRT (`>= 14.40`) via
+   `python tools/select_msvc_redist.py --clean-pyqt5` and export
+   `LABELIMG_MSVC_REDIST_DIR` and `LABELIMG_MSVC_REQUIRED_DLLS`.
+4. Run `python -m libs.build_resources --force` and `pyinstaller labelImg.spec`.
+
+Note: disabling UPX and documenting rebuild steps are technical enablers only.
+A PyInstaller `onefile` executable bundles Qt DLLs inside a single archive
+rather than as user-replaceable adjacent files; legal sufficiency of `onefile`
+versus `onedir` under LGPL v3 §4(d)(0)/(1) is not established by this file
+alone and requires independent review before public redistribution.
+
+## Application icon artwork and dormant notice cleanup
+
+`resources/icons/app.svg` is an original geometric icon authored for this fork
+and licensed under the MIT License. Replacing the legacy binary icons
+(`resources/icons/app.png` and `resources/icons/app.icns`) from `app.svg` and
+removing the dormant `third_party_licenses/sqlite-3.49.1.0/sqlite3.h` header
+(and its `SOURCES.tsv` row) are performed by running:
+
+```shell
+python tools/finalize_icon_and_cleanup.py
+python -m libs.build_resources --force
+```
+
+Tag-triggered release builds in `.github/workflows/release.yml` run
+`python tools/finalize_icon_and_cleanup.py --check` before packaging and fail
+closed if those binary icons or the dormant header cleanup are still pending.

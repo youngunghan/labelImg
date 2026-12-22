@@ -4,6 +4,7 @@ include HISTORY.rst
 include LICENSE
 include README.rst
 include SECURITY.md
+include THIRD_PARTY_NOTICES.md
 include pyproject.toml
 
 include resources.qrc

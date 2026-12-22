@@ -602,7 +602,7 @@ class MainWindow(QMainWindow, WindowMixin):
         self._close_accepted = False
         self._no_selection_slot = False
         self._beginner = True
-        self.screencast = "https://youtu.be/p0nR2YsCY_U"
+        self.screencast = "https://github.com/youngunghan/labelImg#usage"
 
         self._class_file_explicit = (default_prefdef_class_file is not None
                                      if class_file_explicit is None else class_file_explicit)
@@ -968,7 +968,7 @@ class MainWindow(QMainWindow, WindowMixin):
                     + tuple(self.classify_actions)
                     + (undo_sort, edit_categories, edit_classes, quit))
         add_actions(self.menus.ai, tuple(self.assist_actions))
-        add_actions(self.menus.help, (help_default, show_info, show_shortcut))
+        add_actions(self.menus.help, (help_default, show_info, action(get_str('aboutQt'), self.show_about_qt_dialog, None, 'help', get_str('aboutQtDetail')), show_shortcut))
         add_actions(self.menus.view, (
             self.auto_saving,
             self.single_class_mode,
@@ -1360,12 +1360,12 @@ class MainWindow(QMainWindow, WindowMixin):
         self.show_tutorial_dialog(browser='default')
 
     def show_info_dialog(self):
-        from libs.__init__ import __version__
-        msg = u'Name:{0} \nApp Version:{1} \n{2} '.format(__appname__, __version__, sys.version_info)
-        QMessageBox.information(self, u'Information', msg)
+        from PyQt5.QtCore import PYQT_VERSION_STR, qVersion
+        from libs.app_info import build_info_dialog_text
+        QMessageBox.information(self, self.string_bundle.get_string('info'), build_info_dialog_text(__appname__, qt_version=qVersion(), pyqt_version=PYQT_VERSION_STR))
 
     def show_shortcuts_dialog(self):
-        self.show_tutorial_dialog(browser='default', link='https://github.com/tzutalin/labelImg#Hotkeys')
+        self.show_tutorial_dialog(browser='default', link='https://github.com/youngunghan/labelImg#hotkeys')
 
     def create_shape(self):
         assert self.beginner()
@@ -3897,6 +3897,9 @@ class MainWindow(QMainWindow, WindowMixin):
         if canvas is None or option is None or sip.isdeleted(canvas) or sip.isdeleted(option):
             return
         canvas.set_drawing_shape_to_square(option.isChecked())
+
+    def show_about_qt_dialog(self):
+        QMessageBox.aboutQt(self, self.string_bundle.get_string('aboutQt'))
 
 def inverted(color):
     return QColor(*[255 - v for v in color.getRgb()])

@@ -12,10 +12,10 @@
 |---|---|---|
 | `WindowMixin` | `:516` | `QMainWindow`에 `menu()`/`toolbar()` 생성 헬퍼 믹스인 |
 | `MainWindow` | `:535` | 앱 컨트롤러(God-object). `QMainWindow`+`WindowMixin` 다중상속 |
-| `inverted(color)` | `:3901` | RGB 반전 `QColor` |
-| `read(filename, default)` | `:3905` | `QImageReader`(autoTransform=EXIF 회전)로 `QImage` 읽기 |
-| `get_main_app(argv)` | `:3919` | `QApplication`(기존 인스턴스 재사용)+argparse(image_dir/class_file/save_dir)+`MainWindow` |
-| `main()` | `:3973` | `LABELIMG_SELF_TEST`가 있으면 `libs.self_test.run_self_test`에 보고서 경로·앱 팩토리·번들 클래스 파일 경로를 전달하고, 없으면 `get_main_app` → `exec_` |
+| `inverted(color)` | `:3904` | RGB 반전 `QColor` |
+| `read(filename, default)` | `:3908` | `QImageReader`(autoTransform=EXIF 회전)로 `QImage` 읽기 |
+| `get_main_app(argv)` | `:3922` | `QApplication`(기존 인스턴스 재사용)+argparse(image_dir/class_file/save_dir)+`MainWindow` |
+| `main()` | `:3976` | `LABELIMG_SELF_TEST`가 있으면 `libs.self_test.run_self_test`에 보고서 경로·앱 팩토리·번들 클래스 파일 경로를 전달하고, 없으면 `get_main_app` → `exec_` |
 
 `MainWindow` 주요 메서드:
 
@@ -120,6 +120,7 @@
 | 파일 | 심볼 | 역할 |
 |---|---|---|
 | `libs/settings.py` (55줄) | `Settings` (`:7`) | dict → `~/.labelImgSettings.pkl` pickle 영속화. `save`/`load`/`get`/`reset` |
+| `libs/app_info.py` | `build_info_dialog_text` / `FORK_*_URL` | 포크 정보·버전·MIT/GPL v3/LGPL v3 고지 문자열 및 포크 Help URL 상수(최상위 Qt import 없음) |
 | `libs/stringBundle.py` (141줄) | `StringBundle` (`:90`) | 로케일별 i18n 문자열. `get_bundle()` 팩토리, `get_string(id)` |
 | `libs/ustr.py` (17줄) | `ustr(x)` (`:4`) | py2/py3 유니코드 강제(py3는 no-op) |
 | `libs/msvc_runtime.py` (90줄) | `preload()` (`:54`) | Windows 소스 실행에서 PyQt5보다 먼저 System32의 현재 MSVC 런타임을 로드해 onnxruntime과의 DLL 버전 충돌을 방지 |
@@ -145,6 +146,8 @@
 |---|---|
 | `tools/label_to_csv.py` (243줄) | `txt2csv`(`:18`)/`xml2csv`(`:88`)/CLI(`:150`) — VOC/YOLO → AutoML CSV. → [../how-to/export-to-csv.md](../how-to/export-to-csv.md) |
 | `tools/release_checksums.py` | `write` / `verify` — 릴리스 산출물(`labelImg.exe`, `labelImg-third-party-notices.zip`)의 소문자 SHA-256 체크섬 생성·검증 |
+| `tools/select_msvc_redist.py` | `vswhere.exe` 전용 Visual Studio x64 MSVC Redistributable(`>= 14.40`, `System32` 폴백 없음) 선택·검증 및 Qt 중복 런타임 정리 |
+| `tools/finalize_icon_and_cleanup.py` | MIT `resources/icons/app.svg` → `app.png`/`app.icns` 렌더링 및 휴면 `sqlite3.h`/`SOURCES.tsv` 정리(`--dry-run`/`--check`) |
 | `Makefile` | `qt5py3`(`python -m libs.build_resources`)·`testpy3`(pytest)·`clean`(저장소 내부 산출물만 삭제) |
 | `libs/self_test.py` | `run_self_test(report_path, get_main_app, bundled_class_file)` — Qt 리소스/창/문자열/클래스 파일/ONNX smoke 검사. 번들 모델 파일은 onnxruntime의 `datasets/mul_1.onnx` 경로에서 찾고, 누락은 `error:`로 기록한다 |
 | `libs/build_resources.py` | `compile_qt_resources(qrc, output, repo_root, *, skip_if_current=False)` 및 `python -m libs.build_resources` CLI — QRC·리소스 파일 SHA-256 스탬프 컴파일러(격리 스테이징·엄격 QRC 검증) |

@@ -83,7 +83,7 @@ labelImg[ai]`(A절)를 실행하면 이 저장소와 무관한 업스트림 패�
 
 > `make qt5py3`이 하는 일은 `$(PYTHON) -m libs.build_resources` 실행이다(`Makefile:14-15`). 소스 실행·editable 설치는 이 파일이 필요하고, 일반 `pip install .`은 빌드 단계에서 이를 자동 생성한다.
 
-> 위치 인자 3개는 모두 선택적이다(`labelImg.py:3934-3938`): ① `IMAGE_PATH` — 이미지 폴더 또는 단일 이미지 파일, ② `PRE-DEFINED CLASS FILE` — 클래스 목록 파일(기본 `data/predefined_classes.txt`), ③ `SAVE_DIR` — 어노테이션 저장 폴더. `IMAGE_PATH`가 폴더여도 `SAVE_DIR`는 유효하다 — 시작 시 `open_dir_dialog(silent=True)`가 명령줄 `save_dir`를 `default_save_dir`로 유지한다(`labelImg.py:2595-2622`). 단, 실행 후 메뉴의 Open Dir로 폴더를 열면 `default_save_dir`가 그 폴더로 재설정되므로, 저장 폴더를 따로 쓰려면 Open Dir **이후에** Change Save Dir를 실행해야 한다.
+> 위치 인자 3개는 모두 선택적이다(`labelImg.py:3937-3941`): ① `IMAGE_PATH` — 이미지 폴더 또는 단일 이미지 파일, ② `PRE-DEFINED CLASS FILE` — 클래스 목록 파일(기본 `data/predefined_classes.txt`), ③ `SAVE_DIR` — 어노테이션 저장 폴더. `IMAGE_PATH`가 폴더여도 `SAVE_DIR`는 유효하다 — 시작 시 `open_dir_dialog(silent=True)`가 명령줄 `save_dir`를 `default_save_dir`로 유지한다(`labelImg.py:2595-2622`). 단, 실행 후 메뉴의 Open Dir로 폴더를 열면 `default_save_dir`가 그 폴더로 재설정되므로, 저장 폴더를 따로 쓰려면 Open Dir **이후에** Change Save Dir를 실행해야 한다.
 
 ## C. 빌드 타겟(Makefile)
 
@@ -118,15 +118,25 @@ spec은 `data/`와 onnxruntime 런타임을 번들한다. 릴리스 workflow는 
 `build_backend()`가 항상 `MissingDependency`로 실패했다(AI 메뉴가 늘 회색으로 남았다) — 지금은 고쳐졌다.
 
 Windows에서는 PyQt5-Qt5가 자체 포함한 오래된 MSVC 런타임 DLL이 onnxruntime의 네이티브 모듈과 충돌할 수 있어,
-`labelImg.spec`은 Qt 디렉터리의 런타임 복사본을 제거하고 번들 루트의 런타임을 공유한다. AI 빌드에 포함되는
-`msvcp140` 런타임이 14.40보다 오래됐거나 버전을 확인할 수 없으면 잘못된 exe 배포를 막기 위해 빌드가 의도적으로 실패한다.
+`labelImg.spec`은 `upx=False`로 패키징하고 비맹글링 MSVC 런타임 DLL(`msvcp140*.dll`, `vcruntime140*.dll`, `concrt140.dll`)에 대해
+PE x64(`0x8664`) 아키텍처를 항상 검사한다. 릴리스 CI(`release.yml`)는 `tools/select_msvc_redist.py --clean-pyqt5`로
+`vswhere.exe`에서 Visual Studio x64 Redistributable CRT(`>= 14.40`, `System32` 폴백 없음)를 선택해
+`LABELIMG_MSVC_REDIST_DIR`·`LABELIMG_MSVC_REQUIRED_DLLS`로 고정하며, Qt 디렉터리 삭제 전 모든 대체 DLL 존재를 검증하고
+`labelImg.spec`이 최종 번들 루트 복사본을 해당 디렉터리에서 엄격히 채운다.
+로컬 AI 빌드(`onnxruntime` 포함)는 번들된 모든 비맹글링 MSVC 런타임 DLL이 `>= 14.40`이고
+`msvcp140.dll`/`vcruntime140.dll`이 포함돼야 통과한다(미고정 로컬 비-AI 빌드는 PyQt5-Qt5 5.15.2의 `14.26` x64를 허용).
+`numpy.libs/msvcp140-*.dll`처럼 delvewheel 해시가 붙은 wheel 전용 복사본은 루트 교체 대상에서 제외한다.
 
 소스 실행은 첫 PyQt5 import 전에 `libs/msvc_runtime.py`가 System32의 MSVC 런타임을 먼저 로드해 이 충돌을
 막는다. 이 보호는 `labelImg.py`를 가져오는 진입점(`labelImg` 명령, `python labelImg.py`)에만 적용되며,
 python.org Python on Windows에서 다른 코드가 onnxruntime보다 먼저 PyQt5를 import하면 보호되지 않는다.
-릴리스 빌드 workflow도 System32의 `msvcp140.dll`이 14.40 이상인지 확인하고 PyQt5 디렉터리의
-MSVC 런타임 DLL 복사본을 빌드 환경에서 제거한다. 단, python.org Python으로 Windows에서 AI를 소스 실행할 때
-설치된 VC++ 2015-2022 재배포 패키지가 14.40보다 오래됐다면 충돌할 수 있으므로 현재 버전(14.40 이상)을 설치한다.
+단, python.org Python으로 Windows에서 AI를 소스 실행할 때 설치된 VC++ 2015-2022 재배포 패키지가
+14.40보다 오래됐다면 충돌할 수 있으므로 현재 버전(14.40 이상)을 설치한다.
+
+아이콘 소스(`resources/icons/app.svg`)는 MIT 라이선스 원본 기하 SVG이며, 바이너리 `app.png`/`app.icns` 재생성과
+휴면 `third_party_licenses/sqlite-3.49.1.0/sqlite3.h` 및 `SOURCES.tsv` 행 정리는
+`python tools/finalize_icon_and_cleanup.py` 후 `python -m libs.build_resources --force`로 수행한다.
+`release.yml`의 태그(`refs/tags/v*`) 빌드는 패키징 전에 `python tools/finalize_icon_and_cleanup.py --check`를 강제 통과시킨다.
 
 `collect_all('onnxruntime')`으로 통째로 긁는 방식은 시도했지만 빌드 자체가 깨진다: 그 방식이 함께 끌어오는
 `onnxruntime.transformers.torch_onnx_export_helper`(`import torch` 포함)를 PyInstaller가 정적 분석하려는

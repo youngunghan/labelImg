@@ -22,7 +22,9 @@ on:
       - 'THIRD_PARTY_NOTICES.md'
       - 'LICENSE'
       - 'tools/check_release_version.py'
+      - 'tools/finalize_icon_and_cleanup.py'
       - 'tools/release_checksums.py'
+      - 'tools/select_msvc_redist.py'
       - 'tests/**'
   workflow_dispatch:
 
@@ -102,31 +104,27 @@ jobs:
               sys.exit('\n'.join(errors))
           print(f'All {len(pins)} build dependency pins match.')
           '@ | python - requirements/release-windows-py312.txt
-      - name: Use the system MSVC runtime instead of PyQt5's 14.26 copy
-        # PyQt5-Qt5 5.15.2 ships msvcp140*.dll / vcruntime140*.dll 14.26 in
-        # PyQt5/Qt5/bin. The python.org Python here has no msvcp140.dll of its
-        # own, so any process that imports PyQt5 and then onnxruntime binds to
-        # 14.26 and crashes (onnxruntime needs >= 14.40) -- including
-        # PyInstaller's isolated subprocess during Analysis. Remove Qt's copies
-        # and check System32 msvcp140.dll for the minimum version. PyInstaller
-        # resolves the bundled MSVC/UCRT DLLs in its search order. Their source
-        # directory is not pinned.
+      - name: Pin Visual Studio x64 MSVC runtime and remove PyQt5's stale copy
+        # Fail closed if no VS x64 Redistributable CRT >= 14.40 is found via
+        # vswhere.exe (no System32 fallback). Verifies every stale Qt runtime
+        # DLL has a validated counterpart before deleting it and exports
+        # LABELIMG_MSVC_REDIST_DIR and LABELIMG_MSVC_REQUIRED_DLLS for
+        # labelImg.spec.
         shell: pwsh
+        run: python tools/select_msvc_redist.py --github-env "$env:GITHUB_ENV" --github-path "$env:GITHUB_PATH" --clean-pyqt5
+      - name: Check icon and dormant-notice finalization
+        shell: pwsh
+        env:
+          RELEASE_REF: ${{ github.ref }}
         run: |
-          $system = Join-Path $env:SystemRoot 'System32\msvcp140.dll'
-          if (-not (Test-Path $system)) { throw "$system is missing; onnxruntime needs the VC++ 2015-2022 runtime >= 14.40" }
-          $info = (Get-Item $system).VersionInfo
-          if ([version]('{0}.{1}' -f $info.FileMajorPart, $info.FileMinorPart) -lt [version]'14.40') {
-            throw "$system is $($info.FileVersion); onnxruntime needs >= 14.40"
-          }
-          Write-Output "System32 msvcp140.dll: $($info.FileVersion)"
-          $qtBin = python -c "import os, PyQt5; print(os.path.join(os.path.dirname(PyQt5.__file__), 'Qt5', 'bin'))"
-          if ($LASTEXITCODE -ne 0 -or -not (Test-Path $qtBin)) { throw 'Could not locate PyQt5/Qt5/bin' }
-          $stale = Get-ChildItem -LiteralPath $qtBin -File |
-            Where-Object { $_.Name -match '^(msvcp140(_\d+)?|vcruntime140(_\d+)?|concrt140)\.dll$' }
-          foreach ($dll in $stale) {
-            Write-Output "Removing $($dll.FullName) ($($dll.VersionInfo.FileVersion))"
-            Remove-Item -LiteralPath $dll.FullName
+          python tools/finalize_icon_and_cleanup.py --check
+          if ($LASTEXITCODE -ne 0) {
+            if ($env:RELEASE_REF -like 'refs/tags/v*') {
+              throw 'Finalization check failed on a release tag; run tools/finalize_icon_and_cleanup.py before tagging.'
+            }
+            Write-Output '::warning::Icon/sqlite3.h finalization is still pending; non-tag builds continue, tag releases are blocked.'
+            $global:LASTEXITCODE = 0
+            exit 0
           }
       - name: Build Qt resources
         run: python -m libs.build_resources --force
@@ -179,15 +177,19 @@ jobs:
         shell: pwsh
         env:
           PYTHONIOENCODING: utf-8
+          RELEASE_REF: ${{ github.ref }}
+          GITHUB_SHA: ${{ github.sha }}
         run: |
           @'
           import csv
           import hashlib
           import io
           import json
+          import os
           import platform
           import posixpath
           import re
+          import subprocess
           import sys
           import sysconfig
           import tempfile
@@ -197,10 +199,69 @@ jobs:
           from zipfile import ZIP_DEFLATED, ZipFile
 
           REPO_LICENCES = Path('third_party_licenses')
+          SHA40_RE = re.compile(r'^[0-9a-f]{40}$')
+          RELEASE_TAG_RE = re.compile(r'^[Vv][0-9A-Za-z._+-]+$')
           MICROSOFT_RUNTIME_PREFIXES = (
               'vcruntime', 'msvcp', 'msvcr', 'concrt', 'vccorlib', 'vcomp',
               'vcamp', 'mfc', 'ucrtbase', 'api-ms-win-', 'd3dcompiler',
           )
+
+          def git_rev_parse(target):
+              proc = subprocess.run(
+                  ['git', 'rev-parse', '--verify', target],
+                  capture_output=True, text=True, check=False,
+              )
+              if proc.returncode != 0:
+                  raise ValueError(f'git rev-parse failed for {target}: {proc.stderr.strip()}')
+              return proc.stdout.strip().lower()
+
+          def resolve_release_ref(raw_ref, raw_sha, head_sha, resolve_tag_commit):
+              sha = (raw_sha or '').strip().lower()
+              head = (head_sha or '').strip().lower()
+              if not SHA40_RE.fullmatch(sha):
+                  raise ValueError(f'Invalid GITHUB_SHA: {raw_sha!r}')
+              if not SHA40_RE.fullmatch(head):
+                  raise ValueError(f'Invalid HEAD SHA: {head_sha!r}')
+              if sha != head:
+                  raise ValueError(f'GITHUB_SHA ({sha}) does not match checked-out HEAD ({head})')
+              ref = (raw_ref or '').strip()
+              if ref.startswith('refs/tags/'):
+                  tag = ref[len('refs/tags/'):]
+                  if not RELEASE_TAG_RE.fullmatch(tag):
+                      raise ValueError(f'Invalid release tag: {tag!r}')
+                  tag_commit = (resolve_tag_commit(ref) or '').strip().lower()
+                  if not SHA40_RE.fullmatch(tag_commit):
+                      raise ValueError(f'Could not resolve commit SHA for tag {ref}')
+                  if tag_commit != head:
+                      raise ValueError(f'Tag {ref} resolves to {tag_commit}, expected HEAD {head}')
+                  return tag, head
+              return head, head
+
+          def expand_and_validate_urls(rows, release_ref):
+              expected_labelimg = {
+                  'upstream_license_url': f'https://github.com/youngunghan/labelImg/blob/{release_ref}/LICENSE',
+                  'corresponding_source_url': f'https://github.com/youngunghan/labelImg/tree/{release_ref}',
+              }
+              expanded = []
+              for row in rows:
+                  new_row = dict(row)
+                  for field in ('upstream_license_url', 'corresponding_source_url'):
+                      raw = new_row.get(field, '')
+                      value = raw.replace('{release_ref}', release_ref)
+                      if '{' in value or '}' in value:
+                          raise ValueError(f"{row['component']}: unexpanded template in {field}: {value!r}")
+                      if row['component'] == 'labelImg':
+                          if value != expected_labelimg[field]:
+                              raise ValueError(
+                                  f"labelImg: {field} must equal {expected_labelimg[field]!r}, got {value!r}"
+                              )
+                      parts = [p.strip() for p in value.split(';') if p.strip()]
+                      for url in parts:
+                          if not url.startswith('https://'):
+                              raise ValueError(f"{row['component']}: {field} must use https://: {url!r}")
+                      new_row[field] = value
+                  expanded.append(new_row)
+              return expanded
 
           def normalize_distribution(name):
               return re.sub(r'[-_.]+', '-', name).casefold()
@@ -574,12 +635,30 @@ jobs:
                   if notices.read(path) != source.read_bytes():
                       sys.exit(f'CPython: ZIP licence does not match source: {path}')
 
+          def verify_provenance(notices, expected_ref, expected_commit):
+              payload = json.loads(notices.read('index.json'))
+              if payload.get('release_ref') != expected_ref:
+                  sys.exit(f"index.json release_ref mismatch: {payload.get('release_ref')!r} != {expected_ref!r}")
+              if payload.get('git_commit') != expected_commit:
+                  sys.exit(f"index.json git_commit mismatch: {payload.get('git_commit')!r} != {expected_commit!r}")
+              raw_text = notices.read('index.json').decode('utf-8')
+              if '{release_ref}' in raw_text:
+                  sys.exit('index.json contains unexpanded {release_ref}')
+
           def main():
+              head_sha = git_rev_parse('HEAD')
+              release_ref, git_commit = resolve_release_ref(
+                  os.environ.get('RELEASE_REF', ''),
+                  os.environ.get('GITHUB_SHA', ''),
+                  head_sha,
+                  lambda tag_ref: git_rev_parse(f'{tag_ref}^{{commit}}'),
+              )
               manifest = Path('requirements/release-windows-py312-licenses.tsv')
               with manifest.open(encoding='utf-8', newline='') as handle:
                   rows = list(csv.DictReader(
                       (line for line in handle if not line.startswith('#')), delimiter='\t'
                   ))
+              rows = expand_and_validate_urls(rows, release_ref)
               with Path('third_party_licenses/SOURCES.tsv').open(encoding='utf-8', newline='') as handle:
                   sources = {row['path']: row for row in csv.DictReader(handle, delimiter='\t')}
               entries, native = inventory(Path('dist/labelImg.exe'))
@@ -626,7 +705,11 @@ jobs:
                       sys.exit(f'Licence gate failed with {len(errors)} unresolved item(s).')
                   index_path = staging / 'index.json'
                   index_path.write_text(json.dumps({
-                      'cpython': sys.version, 'components': components, 'native_files': native,
+                      'cpython': sys.version,
+                      'git_commit': git_commit,
+                      'release_ref': release_ref,
+                      'components': components,
+                      'native_files': native,
                   }, indent=2) + '\n', encoding='utf-8')
                   with ZipFile('dist/labelImg-third-party-notices.zip', 'w', ZIP_DEFLATED) as notices:
                       notices.write('THIRD_PARTY_NOTICES.md')
@@ -636,6 +719,7 @@ jobs:
                               notices.write(path, path.relative_to(staging).as_posix())
                   with ZipFile('dist/labelImg-third-party-notices.zip', 'r') as notices:
                       verify_cpython_licences(notices)
+                      verify_provenance(notices, release_ref, git_commit)
               print('Licence gate passed with 0 unresolved item(s).')
 
           if __name__ == '__main__':

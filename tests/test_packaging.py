@@ -124,7 +124,7 @@ def _copy_package_source(dst):
     for name in (
         '__init__.py', 'labelImg.py', 'setup.py', 'pyproject.toml', 'MANIFEST.in',
         'LICENSE', 'README.rst', 'HISTORY.rst', 'CONTRIBUTING.rst', 'SECURITY.md',
-        'CODE_OF_CONDUCT.md', 'resources.qrc',
+        'CODE_OF_CONDUCT.md', 'THIRD_PARTY_NOTICES.md', 'resources.qrc',
     ):
         shutil.copy2(REPO_ROOT / name, dst / name)
     for directory in ('data', 'resources'):
@@ -176,7 +176,7 @@ def test_sdist_to_extracted_wheel_and_offline_clean_venv(tmp_path):
         for expected in (
             'pyproject.toml', 'setup.py', 'MANIFEST.in', 'LICENSE', 'README.rst',
             'HISTORY.rst', 'CONTRIBUTING.rst', 'SECURITY.md', 'CODE_OF_CONDUCT.md',
-            'resources.qrc', 'data/predefined_classes.txt', 'libs/build_resources.py',
+            'THIRD_PARTY_NOTICES.md', 'resources.qrc', 'data/predefined_classes.txt', 'libs/build_resources.py',
         ):
             assert expected in names, f'Missing from sdist: {expected}'
         assert 'libs/resources.py' not in names
