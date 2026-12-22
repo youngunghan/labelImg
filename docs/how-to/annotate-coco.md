@@ -24,7 +24,7 @@ COCO는 이 포크가 지원하는 4번째 포맷이며, 나머지 셋(PascalVOC
   (`coco_dataset_target`, `labelImg.py:1220-1237`).
 - **File → Import COCO...** / **File → Export COCO...**(`labelImg.py:721-724`, 단축키 없음)로 다른 json을
   명시적으로 고를 수 있다. 한 번 고르면 그 파일이 이후 저장·자동저장의 대상으로 세션 내내 고정된다
-  (`self.coco_dataset_path`, `labelImg.py:567, 3794-3803, 3823-3832`).
+  (`self.coco_dataset_path`, `labelImg.py:567, 3810-3819, 3839-3848`).
   - **Import COCO...**에서 현재 이미지의 항목을 불러온다. 이미지 항목이 없으면 상태바에 `No annotations for ...`를 표시하고, 현재 캔버스를 유지한 채 가져온 파일을 COCO 저장 대상으로 지정한다.
   - **Export COCO...**: 저장 대상 json을 고른 뒤(없는 파일이면 새로 만들어짐) **즉시 현재 이미지를 그 파일에
     병합 저장**한다.
@@ -104,7 +104,7 @@ WSL에서 측정한 값은 각각 약 1.35배, 58ms, 10ms였다. 이는 해당 �
 - **이미지 분류(Good/Bad, `g`/`b`)로 이미지를 옮기면 COCO 데이터셋의 항목은 그대로 남는다.** COCO는
   이미지별 사이드카가 없어서(다른 이미지들의 항목까지 들어있는 공용 파일이라) 함께 옮길 파일이 없다.
   분류 후 상태바에 "COCO dataset entry left in place; boxes were not moved" 라고 명시적으로 알린다
-  (`labelImg.py:3153-3154`). 즉 이미지를 옮긴 뒤에는 데이터셋 json에 더 이상 존재하지 않는 경로를 가리키는
+  (`labelImg.py:3155-3156`). 즉 이미지를 옮긴 뒤에는 데이터셋 json에 더 이상 존재하지 않는 경로를 가리키는
   고아 항목이 남으므로, 필요하면 수동으로 정리해야 한다. 같은 이유로 이미지 파일을 앱 밖에서 직접
   옮기거나 이름을 바꿔도 데이터셋 항목은 따라가지 않는다 — 새 경로는 새 항목으로 다시 저장해야 한다.
 - COCO 저장에는 YOLO처럼 **"default class"(single-class) 기능이 참조되지 않는다**(다른 포맷과 동일한

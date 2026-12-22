@@ -36,7 +36,7 @@ alternatives below.
    type the path or use **Browse...** to pick the `.onnx` file. Applying it
    validates the file, rebuilds the backend live (no restart), and persists the
    choice immediately (`AssistController.apply_model_settings`,
-   `libs/assist/controller.py`). "사용 안 함" ("no backend") turns AI back off.
+   `libs/assist/controller.py`). "Disabled" ("no backend") turns AI back off.
    `stub` -- the deterministic fake detector the test suite runs on -- is
    deliberately not offered here; it exists to drive tests, not to annotate
    real images. Equivalently, without opening the app, you can still set the

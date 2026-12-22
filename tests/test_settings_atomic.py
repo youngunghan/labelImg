@@ -207,3 +207,42 @@ def test_reset_all_prompts_once_and_shuts_down_without_saving(window_case, monke
     assert window.inference_service.predict_async('image', object()) is False
     assert saves == [] and len(restarts) == 1
     assert window.settings.path is None and not target.exists()
+
+
+def test_reset_all_handles_os_error_without_restart(window_case, monkeypatch):
+    window, _, messages = window_case
+    target = Path(window.settings.path)
+    assert window.settings.save()
+    before = target.read_bytes()
+    restarts = []
+
+    def fail_reset():
+        raise OSError('permission denied')
+
+    monkeypatch.setattr(window.settings, 'reset', fail_reset)
+    monkeypatch.setattr(QProcess, 'startDetached',
+                        lambda *args: restarts.append(args) or (True, 123))
+
+    window.actions.resetAll.trigger()
+
+    assert target.read_bytes() == before
+    assert not window._settings_reset_in_progress
+    assert restarts == []
+    assert [m[0] for m in messages] == ['error']
+    assert 'permission denied' in messages[0][2]
+
+
+@pytest.mark.parametrize('restart_result', [False, (False, 0)])
+def test_reset_all_handles_failed_restart(window_case, monkeypatch, restart_result):
+    window, _, messages = window_case
+    target = Path(window.settings.path)
+    assert window.settings.save()
+    monkeypatch.setattr(QProcess, 'startDetached', lambda *args: restart_result)
+
+    window.actions.resetAll.trigger()
+
+    assert not target.exists()
+    assert window.settings.path is None
+    assert window.settings.data == {}
+    assert [m[0] for m in messages] == ['error']
+    assert 'relaunch labelImg manually' in messages[0][2]

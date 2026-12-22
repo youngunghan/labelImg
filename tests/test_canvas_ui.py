@@ -570,7 +570,7 @@ def test_boundary_height_is_checked_before_overwrite(ui, monkeypatch, format_):
     _draw_box(window, QPoint(80, 2), origin=(30, 0))
     shape, = window.canvas.shapes
     assert window._shape_bounds(shape) == (30, 0, 70, 1)
-    if format_ == FORMAT_CREATEML:
+    if format_ in (FORMAT_CREATEML, FORMAT_YOLO):
         window.actions.save.trigger()
         assert not window.dirty and dialogs == []
         output = path.read_bytes()

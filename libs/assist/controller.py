@@ -645,7 +645,7 @@ class AssistController(QObject):
         #
         # `batch_running` is ORed over the WHOLE expression, not just
         # `has_folder` -- `available` must not gate it either. Availability
-        # can drop WHILE a batch is running (e.g. the user picks "사용 안 함"
+        # can drop WHILE a batch is running (e.g. the user picks "Disabled"
         # in Model Settings mid-scan, or a backend becomes unavailable some
         # other way): ANDing `available` over the whole condition would grey
         # out the ONLY control that can cancel a running batch at the exact

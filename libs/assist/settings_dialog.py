@@ -41,7 +41,7 @@ class ModelSettingsDialog(QDialog):
     """
 
     BACKEND_CHOICES = (
-        ('사용 안 함', None),
+        ('Disabled', None),
         ('YOLO (ONNX)', 'yolo_onnx'),
     )
 
@@ -88,7 +88,7 @@ class ModelSettingsDialog(QDialog):
     def _prefill(self):
         """Show whatever this controller currently holds, so reopening the
         dialog reflects the app's actual state rather than always starting
-        from "사용 안 함"."""
+        from "Disabled"."""
         current_backend = self.controller.backend_name
         index = 0
         for i, (_label, backend_name) in enumerate(self.BACKEND_CHOICES):

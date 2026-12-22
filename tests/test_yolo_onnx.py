@@ -32,7 +32,8 @@ from libs.inference.backend import MissingDependency, ModelBackend
 from libs.inference.registry import available_backends, build_backend
 from libs.inference.types import Detection
 from libs.inference.yolo_onnx import (DEFAULT_IOU_THRESHOLD, LAYOUT_V5,
-                                      LAYOUT_V8, YoloOnnxBackend, class_name,
+                                      LAYOUT_V8, MAX_METADATA_CLASS_ID,
+                                      YoloOnnxBackend, class_name,
                                       decode_output, detect_layout,
                                       generic_class_names, inverse_letterbox,
                                       letterbox_params, load_classes_txt, nms,
@@ -582,6 +583,18 @@ class TestClassNames(unittest.TestCase):
     def test_metadata_is_never_eval_ed(self):
         # ast.literal_eval, not eval: this string came out of a downloaded file.
         self.assertEqual([], parse_names_metadata("__import__('os').getcwd()"))
+
+    def test_negative_and_oversized_dict_ids_are_rejected(self):
+        self.assertEqual([], parse_names_metadata('{"-1": "a"}'))
+        self.assertEqual([], parse_names_metadata('{"99999999999": "x"}'))
+        self.assertEqual([], parse_names_metadata('{%d: "too_high"}' % (MAX_METADATA_CLASS_ID + 1)))
+
+    def test_sparse_dict_within_max_id_resolves(self):
+        parsed = parse_names_metadata('{0: "first", 12: "thirteenth"}')
+        self.assertEqual(13, len(parsed))
+        self.assertEqual('first', parsed[0])
+        self.assertEqual('thirteenth', parsed[12])
+        self.assertEqual('class_5', parsed[5])
 
     def test_classes_txt_is_one_name_per_line(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -85,3 +85,19 @@ def test_label_file_preserves_voc_verified_and_difficult_flags(tmp_path):
     assert reader.get_shapes()[0][4] is True
     assert '<height>100</height>' in target.read_text(encoding='utf-8')
     assert '<truncated>1</truncated>' in target.read_text(encoding='utf-8')
+
+
+def test_pascal_voc_preserves_consecutive_spaces_without_tabs(tmp_path):
+    image_path = tmp_path / 'two  spaces.png'
+    xml_path = tmp_path / 'two  spaces.xml'
+    writer = PascalVocWriter(str(tmp_path), image_path.name, (100, 200, 3),
+                             local_img_path=str(image_path))
+    writer.add_bnd_box(10, 20, 80, 90, '  bus  ', 0)
+    writer.save(str(xml_path))
+
+    reader = PascalVocReader(str(xml_path))
+    assert reader.get_shapes()[0][0] == '  bus  '
+    raw = xml_path.read_text(encoding='utf-8')
+    assert '<name>  bus  </name>' in raw
+    assert '<filename>two  spaces.png</filename>' in raw
+    assert '<path>%s</path>' % image_path in raw

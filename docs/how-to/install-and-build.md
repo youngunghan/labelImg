@@ -83,7 +83,7 @@ labelImg[ai]`(A절)를 실행하면 이 저장소와 무관한 업스트림 패�
 
 > `make qt5py3`이 하는 일은 한 줄이다(`Makefile:23-24`): `pyrcc5 -o libs/resources.py resources.qrc`. 소스 실행·editable 설치는 이 파일이 필요하고, 일반 `pip install .`은 빌드 단계에서 이를 자동 생성한다.
 
-> 위치 인자 3개는 모두 선택적이다(`labelImg.py:3918-3922`): ① `IMAGE_PATH` — 이미지 폴더 또는 단일 이미지 파일, ② `PRE-DEFINED CLASS FILE` — 클래스 목록 파일(기본 `data/predefined_classes.txt`), ③ `SAVE_DIR` — 어노테이션 저장 폴더. `IMAGE_PATH`가 폴더여도 `SAVE_DIR`는 유효하다 — 시작 시 `open_dir_dialog(silent=True)`가 명령줄 `save_dir`를 `default_save_dir`로 유지한다(`labelImg.py:2593-2620`). 단, 실행 후 메뉴의 Open Dir로 폴더를 열면 `default_save_dir`가 그 폴더로 재설정되므로, 저장 폴더를 따로 쓰려면 Open Dir **이후에** Change Save Dir를 실행해야 한다.
+> 위치 인자 3개는 모두 선택적이다(`labelImg.py:3934-3938`): ① `IMAGE_PATH` — 이미지 폴더 또는 단일 이미지 파일, ② `PRE-DEFINED CLASS FILE` — 클래스 목록 파일(기본 `data/predefined_classes.txt`), ③ `SAVE_DIR` — 어노테이션 저장 폴더. `IMAGE_PATH`가 폴더여도 `SAVE_DIR`는 유효하다 — 시작 시 `open_dir_dialog(silent=True)`가 명령줄 `save_dir`를 `default_save_dir`로 유지한다(`labelImg.py:2595-2622`). 단, 실행 후 메뉴의 Open Dir로 폴더를 열면 `default_save_dir`가 그 폴더로 재설정되므로, 저장 폴더를 따로 쓰려면 Open Dir **이후에** Change Save Dir를 실행해야 한다.
 
 ## C. 빌드 타겟(Makefile)
 
@@ -107,7 +107,7 @@ spec은 `data/`와 onnxruntime 런타임을 번들한다. 릴리스 workflow는 
 
 `LABELIMG_SELF_TEST` 환경 변수에 JSON 보고서 경로를 지정하면 Qt 리소스, 메인 창, 문자열, 번들 `predefined_classes.txt`, ONNX 추론을 검사한다. 보고서의 `bundled_class_file`은 파일이 있고 비어 있지 않을 때 `ok`이며, ONNX 모델은 onnxruntime의 `datasets/mul_1.onnx` 데이터 파일 경로에서 찾는다(없으면 AI 상태를 `error:`로 기록). 종료 코드는 성공 0, 검사 실패 1, 보고서 쓰기 실패 2이며, `LABELIMG_SELF_TEST_REQUIRE_AI=1`이면 ONNX 검사가 필수다.
 
-> 참고: frozen exe는 암묵 실행에서 사용자 클래스 파일을 먼저 찾고, 없으면 exe 옆 `predefined_classes.txt`를 사용한다. 명시 클래스 파일 경로를 주면 exe 옆 파일을 읽고 편집하며, exe 옆 파일이 없을 때만 명시 파일을 초기 복사 원본으로 쓴다. 클래스 선택과 저장 경로는 [`more-features.md`](more-features.md#사전-정의-클래스-앱에서-편집-ctrlshifte)에 정리돼 있다(`labelImg.py:3460-3504`).
+> 참고: frozen exe는 암묵 실행에서 사용자 클래스 파일을 먼저 찾고, 없으면 exe 옆 `predefined_classes.txt`를 사용한다. 명시 클래스 파일 경로를 주면 exe 옆 파일을 읽고 편집하며, exe 옆 파일이 없을 때만 명시 파일을 초기 복사 원본으로 쓴다. 클래스 선택과 저장 경로는 [`more-features.md`](more-features.md#사전-정의-클래스-앱에서-편집-ctrlshifte)에 정리돼 있다(`labelImg.py:3476-3520`).
 
 ### onnxruntime(ONNX 런타임) 번들
 

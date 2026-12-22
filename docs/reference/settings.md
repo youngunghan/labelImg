@@ -14,14 +14,14 @@ labelImg는 UI 상태를 **사용자 홈 디렉터리의 `~/.labelImgSettings.pk
 | `settings[key] = v` / `settings[key]` | `:14-18` | dict 유사 set/get |
 | `get(key, default)` | `:20-23` | 키 없으면 `default` |
 | `save()` | `:25-31` | `pickle.HIGHEST_PROTOCOL`로 `data`를 `path`에 dump |
-| `load()` | `:33-41` | `path` 있으면 복원. **모든 예외를 삼키고** 메시지만 출력 |
-| `reset()` | `:43-48` | pkl 파일 삭제, `data={}`, `path=None` |
+| `load()` | `:33-48` | `path` 있으면 복원. `dict`가 아닌 페이로드와 파일·pickle 예외를 처리하고 실패 메시지를 출력 |
+| `reset()` | `:50-55` | pkl 파일 삭제, `data={}`, `path=None` |
 
 - 시작 시 `MainWindow.__init__`이 `Settings().load()`로 메모리에 올린다.
-- 창 닫기가 승인되면 `closeEvent`(`labelImg.py:2433-2502`)가 아래 키를 기록하고 `save()`를 호출한다(`labelImg.py:2433-2502`). 미저장 확인에서 저장이 실패하거나 취소되면 창이 열린 채로 유지되며, 기존 설정 파일의 내용과 파일 유무도 그대로 유지된다.
+- 창 닫기가 승인되면 `closeEvent`(`labelImg.py:2433-2504`)가 아래 키를 기록하고 `save()`를 호출한다(`labelImg.py:2433-2504`). 미저장 확인에서 저장이 실패하거나 취소되면 창이 열린 채로 유지되며, 기존 설정 파일의 내용과 파일 유무도 그대로 유지된다.
 
 > ⚠️ `load()`가 손상된 pkl을 조용히 무시하므로(빈 설정으로 동작), 설정이 이상하면 파일을 지우는 게 가장 확실하다 → [../how-to/reset-and-troubleshoot.md](../how-to/reset-and-troubleshoot.md).
-> ⚠️ `reset()` 이후 `path=None`이라 그 세션의 이후 `save()`는 저장되지 않는다(`settings.py:27,48`).
+> ⚠️ `reset()` 이후 `path=None`이라 그 세션의 이후 `save()`는 저장되지 않는다(`settings.py:27,55`).
 
 ## 저장되는 키 (`libs/constants.py`)
 
@@ -47,13 +47,13 @@ labelImg는 UI 상태를 **사용자 홈 디렉터리의 `~/.labelImgSettings.pk
 | `SETTING_MODEL_PATH` | `model/path` | (포크, ML-assist) `yolo_onnx` 백엔드가 로드할 `.onnx` 파일 경로. 기본값 `None`(모델 미설정 → AI 액션 비활성) — `controller.py:200` |
 | `SETTING_CONF_THRESHOLD` | `model/confThreshold` | (포크, ML-assist) AI 메뉴 슬라이더의 신뢰도 임계값(0.0~1.0로 클램프, `AssistController._sanitize_threshold`). 기본값 `DEFAULT_CONF_THRESHOLD=0.5`(`controller.py:48, 201-202`) |
 
-세 키 모두 `constants.py:24-26`에 정의되어 있다. `closeEvent`가 `model_path`/`threshold`는 그대로 기록하지만(`labelImg.py:2491-2496`), `SETTING_MODEL_BACKEND`만은 **조건부**다: `self.assist.backend_name`이 실제로(사용자가 고른 값으로) 설정돼 있을 때만 쓰고, 아무것도 설정된 적이 없으면 그 키를 아예 쓰지 않을 뿐 아니라 이미 pkl에 남아 있는 레거시 값도 지운다(`labelImg.py:2491-2494`). 예전에는 `self.assist.backend_name`을 무조건 기록했는데, `DEFAULT_BACKEND`가 아직 `'stub'`이던 시절엔 이 무조건 기록이 바로 그 값을 사용자 pkl에 영구히 박아 넣은 원인이었다 — 위 `SETTING_MODEL_BACKEND` 행의 ⚠️ 참고.
+세 키 모두 `constants.py:24-26`에 정의되어 있다. `closeEvent`가 `model_path`/`threshold`는 그대로 기록하지만(`labelImg.py:2492-2497`), `SETTING_MODEL_BACKEND`만은 **조건부**다: `self.assist.backend_name`이 실제로(사용자가 고른 값으로) 설정돼 있을 때만 쓰고, 아무것도 설정된 적이 없으면 그 키를 아예 쓰지 않을 뿐 아니라 이미 pkl에 남아 있는 레거시 값도 지운다(`labelImg.py:2492-2495`). 예전에는 `self.assist.backend_name`을 무조건 기록했는데, `DEFAULT_BACKEND`가 아직 `'stub'`이던 시절엔 이 무조건 기록이 바로 그 값을 사용자 pkl에 영구히 박아 넣은 원인이었다 — 위 `SETTING_MODEL_BACKEND` 행의 ⚠️ 참고.
 
-> ⚠️ `SETTING_WIN_GEOMETRY`(`window/geometry`)는 `constants.py:5`에 **정의만** 되어 있고 `closeEvent`에서는 저장되지 않는다 — 실제로 기록되는 창 키는 size/position/state뿐이다(`labelImg.py:2451-2453`).
+> ⚠️ `SETTING_WIN_GEOMETRY`(`window/geometry`)는 `constants.py:5`에 **정의만** 되어 있고 `closeEvent`에서는 저장되지 않는다 — 실제로 기록되는 창 키는 size/position/state뿐이다(`labelImg.py:2452-2454`).
 
-> ℹ️ **기록 조건**: `filename`은 단일 파일 모드에서만 실제 경로가 저장되고 폴더를 연 상태로 종료하면 `''`가 저장된다(`labelImg.py:2445-2449`). `savedir`·`lastOpenDir`도 종료 시점에 해당 경로가 존재하지 않으면 `''`로 기록된다(`labelImg.py:2458-2466`).
+> ℹ️ **기록 조건**: `filename`은 단일 파일 모드에서만 실제 경로가 저장되고 폴더를 연 상태로 종료하면 `''`가 저장된다(`labelImg.py:2446-2450`). `savedir`·`lastOpenDir`도 종료 시점에 해당 경로가 존재하지 않으면 `''`로 기록된다(`labelImg.py:2459-2467`).
 
-> ℹ️ **시작 시 우선순위:** 명령줄 `image_dir`가 있으면 `open_dir_dialog`는 이를 `lastOpenDir`보다 우선해 연다. 시작 시 명령줄 `save_dir`가 있으면 그대로 유지하고, 없으면 새로 연 이미지 폴더를 저장 루트로 쓴다. 명시된 폴더 선택/미저장 확인이 취소되면 폴더 전환을 중단한다(`labelImg.py:2593-2620`).
+> ℹ️ **시작 시 우선순위:** 명령줄 `image_dir`가 있으면 `open_dir_dialog`는 이를 `lastOpenDir`보다 우선해 연다. 시작 시 명령줄 `save_dir`가 있으면 그대로 유지하고, 없으면 새로 연 이미지 폴더를 저장 루트로 쓴다. 명시된 폴더 선택/미저장 확인이 취소되면 폴더 전환을 중단한다(`labelImg.py:2595-2622`).
 
 ## 기타 상수
 
@@ -63,4 +63,4 @@ labelImg는 UI 상태를 **사용자 홈 디렉터리의 `~/.labelImgSettings.pk
 COCO의 데이터셋 파일 자체(`annotations.json` 등)는 이 pkl 설정과 무관하다 — 세션 중 고른 COCO 데이터셋 경로(`MainWindow.coco_dataset_path`)는 종료 시 저장되지 않으며, 다음 세션은 다시 기본 타깃(`<save dir>/annotations.json`)에서 시작한다 → [formats.md](formats.md).
 
 
-> ℹ️ 설정은 임시 파일에 직렬화한 뒤 원자적으로 교체한다. 쓰기 실패 시 창에 오류 대화상자를 띄우고 기존 메모리 설정을 복구한다. 설정 파일이 symlink면 교체 결과는 일반 파일이다. Windows의 read-only 파일은 재시도 뒤 실패할 수 있다(`libs/settings.py:25-31`, `labelImg.py:2497-2502`).
+> ℹ️ 설정은 임시 파일에 직렬화한 뒤 원자적으로 교체한다. 쓰기 실패 시 창에 오류 대화상자를 띄우고 기존 메모리 설정을 복구한다. 설정 파일이 symlink면 교체 결과는 일반 파일이다. Windows의 read-only 파일은 재시도 뒤 실패할 수 있다(`libs/settings.py:25-31`, `labelImg.py:2498-2504`).

@@ -203,7 +203,7 @@ class TestStubIsNotExposed(ModelSettingsTestCase):
 
 
 class TestApplyNoBackend(ModelSettingsTestCase):
-    """Selecting "사용 안 함" (backend_name=None)."""
+    """Selecting "Disabled" (backend_name=None)."""
 
     def setUp(self):
         super(TestApplyNoBackend, self).setUp()
@@ -492,7 +492,7 @@ class TestDialogIsAThinShell(ModelSettingsTestCase):
             self.assertIn(None, names)
             self.assertIn('yolo_onnx', names)
             self.assertNotIn('stub', names)
-            self.assertIn('사용 안 함', labels)
+            self.assertIn('Disabled', labels)
             self.assertIn('YOLO (ONNX)', labels)
         finally:
             dialog.deleteLater()
@@ -691,7 +691,7 @@ class TestInteractiveResultDroppedAfterBackendSwap(ModelSettingsTestCase):
 
 class TestCancelStaysReachableWhenDisabledMidBatch(ModelSettingsTestCase):
     """P2 [BLOCKING], half (a): refresh_actions ANDed `available` over the
-    WHOLE Score Folder condition, so choosing "사용 안 함" (disabling AI)
+    WHOLE Score Folder condition, so choosing "Disabled" (disabling AI)
     while a batch is running made `available` False and disabled the ONLY
     control that can cancel a running batch. See refresh_actions' own
     comment: `batch_running` must be ORed over the whole expression, not

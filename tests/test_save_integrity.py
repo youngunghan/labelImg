@@ -120,19 +120,19 @@ def _assert_save_error(session, message):
 @pytest.fixture
 def record_publication(monkeypatch):
     def record(*, fail_stage=None, fail_replace=None):
-        temporary_file = tempfile.NamedTemporaryFile
+        open_stage = yolo_io._open_stage_file
         replace_file = os.replace
         unlink_file = os.unlink
         calls = []
         staged_paths = []
 
-        def stage(*args, **kwargs):
-            calls.append(('stage', Path(kwargs['dir'])))
+        def stage(directory, mode):
+            calls.append(('stage', Path(directory)))
             if fail_stage == len(staged_paths) + 1:
                 raise PermissionError('injected stage failure')
-            handle = temporary_file(*args, **kwargs)
-            staged_paths.append(Path(handle.name))
-            return handle
+            handle, temp_path = open_stage(directory, mode)
+            staged_paths.append(Path(temp_path))
+            return handle, temp_path
 
         def replace(source, destination):
             source, destination = Path(source), Path(destination)
@@ -149,7 +149,7 @@ def record_publication(monkeypatch):
                 calls.append(('unlink', Path(path)))
             unlink_file(path, *args, **kwargs)
 
-        monkeypatch.setattr(tempfile, 'NamedTemporaryFile', stage)
+        monkeypatch.setattr(yolo_io, '_open_stage_file', stage)
         monkeypatch.setattr(os, 'replace', replace)
         monkeypatch.setattr(os, 'unlink', unlink)
         return calls, staged_paths
@@ -547,12 +547,12 @@ def test_yolo_writer_syncs_all_complete_stages_before_publishing(tmp_path, monke
     writer = YOLOWriter('photos', 'a.png', (16, 16, 3))
     writer.add_bnd_box(4, 4, 12, 12, 'bus', False)
     by_fd, synced = {}, []
-    real_stage = tempfile.NamedTemporaryFile
+    real_stage = yolo_io._open_stage_file
 
-    def stage(*args, **kwargs):
-        handle = real_stage(*args, **kwargs)
-        by_fd[handle.fileno()] = Path(handle.name)
-        return handle
+    def stage(directory, mode):
+        handle, temp_path = real_stage(directory, mode)
+        by_fd[handle.fileno()] = Path(temp_path)
+        return handle, temp_path
 
     def sync(fd):
         path = by_fd[fd]
@@ -561,7 +561,7 @@ def test_yolo_writer_syncs_all_complete_stages_before_publishing(tmp_path, monke
             raise OSError('second sync failed')
         os.fsync(fd)
 
-    monkeypatch.setattr(yolo_io, 'tempfile', SimpleNamespace(NamedTemporaryFile=stage))
+    monkeypatch.setattr(yolo_io, '_open_stage_file', stage)
     monkeypatch.setattr(yolo_io, 'os', SimpleNamespace(**dict(vars(os), fsync=sync)))
 
     error = None

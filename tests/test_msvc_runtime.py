@@ -102,6 +102,24 @@ def test_preload_skips_when_process_directory_has_runtime(monkeypatch, tmp_path)
     assert loaded == []
 
 
+def test_preload_replaces_outdated_process_directory_runtime(monkeypatch, tmp_path):
+    process_dir, system32, loaded, _process_calls = _prepare_runtime(monkeypatch, tmp_path)
+    process_dir.mkdir()
+    old_dll = process_dir / 'msvcp140.dll'
+    old_dll.touch()
+    monkeypatch.setattr(
+        msvc_runtime, '_file_version',
+        lambda path: (14, 26) if os.path.normcase(path) == os.path.normcase(str(old_dll)) else (14, 44))
+
+    handles = msvc_runtime.preload()
+
+    assert loaded == [
+        str(system32 / 'msvcp140.dll'),
+        str(system32 / 'msvcp140_1.dll'),
+    ]
+    assert len(handles) == 2
+
+
 @pytest.mark.parametrize('missing,version', [
     (('msvcp140.dll',), (14, 40)),
     ((), (14, 39)),

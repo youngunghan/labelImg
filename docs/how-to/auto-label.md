@@ -44,7 +44,7 @@ MIT 사용자가 기대하지 않는 라이선스 의무가 딸려온다. 그래
 (`libs/assist/settings_dialog.py`의 `ModelSettingsDialog`, `AssistController.open_model_settings_dialog`가
 연다) 딱 두 가지만 물어본다:
 
-- **Backend**: `사용 안 함`(AI 끄기) 또는 `YOLO (ONNX)`. `stub`(가짜 검출기, 테스트 전용)은 **의도적으로
+- **Backend**: `Disabled`(AI 끄기) 또는 `YOLO (ONNX)`. `stub`(가짜 검출기, 테스트 전용)은 **의도적으로
   선택지에 없다** — 골라도 다음 실행에서 미설정으로 취급되는 값이라 UI로 노출하면 사용자가 고른 게
   조용히 무효화되는 모순이 생긴다(`_LEGACY_IMPLICIT_DEFAULT_BACKEND`, 아래
   [§기본 상태](#기본-상태-미설정-시-모델-관련-ai-액션은-비활성화된다)의 `StubBackend` 설명 참고).
@@ -63,12 +63,12 @@ MIT 사용자가 기대하지 않는 라이선스 의무가 딸려온다. 그래
    Image 등)이 바로 활성화된다. `edit_classify_categories`가 분류 액션을 재빌드하는 것과 같은 방식이다.
 3. 상태 표시줄에 결과를 알린다.
 
-**사용 안 함**을 고르면 저장된 `model/backend` 키만 지우고 AI 액션을 다시 비활성화한다 — **모델
+**Disabled**을 고르면 저장된 `model/backend` 키만 지우고 AI 액션을 다시 비활성화한다 — **모델
 경로(`model/path`, 메모리상 `self.model_path`도 함께)는 그대로 남긴다.** 백엔드 이름 없이는 경로
 혼자 아무것도 하지 못하므로(`AssistController.__init__`이 백엔드가 없으면 항상 `is_available()`을
 False로 두고, `_build_backend`도 백엔드 이름이 없으면 아무것도 만들지 않는다) 남겨두는 것 자체는
 무해하며, 대신 다음에 다시 켤 때 `.onnx` 파일을 또 찾아 지정할 필요 없이 백엔드만 다시 고르면 된다.
-**Score Folder로 배치 채점이 도는 중에 사용 안 함을 골라도 안전하다** — `apply_model_settings`가
+**Score Folder로 배치 채점이 도는 중에 Disabled를 골라도 안전하다** — `apply_model_settings`가
 백엔드를 떨구기 전에 실행 중인 배치를 먼저 취소하고(`AssistController.apply_model_settings`,
 `libs/assist/controller.py:338-348, 362-450`), 설령 그 취소가 다른 이유로 스킵되더라도 Score Folder
 액션(배치를 멈출 유일한 컨트롤)은 백엔드 가용성과 무관하게 배치가 도는 동안 계속 눌린다
@@ -100,7 +100,7 @@ settings.save()
 키는 `model/backend` / `model/path` / `model/confThreshold`(`libs/constants.py:24-26`)다. 이후 앱을
 실행하면 `AssistController`가 시작할 때 이 설정을 읽어 백엔드를 구성한다
 (`AssistController.__init__`, `libs/assist/controller.py:178-308`). 신뢰도 임계값은 메뉴의 슬라이더로도
-바로 조절되고, 앱 종료 시 그 값이 같은 설정에 다시 저장된다(`labelImg.py:2496`).
+바로 조절되고, 앱 종료 시 그 값이 같은 설정에 다시 저장된다(`labelImg.py:2497`).
 
 ### 지원하는 모델 출력 형식
 
@@ -118,7 +118,7 @@ settings.save()
 앱은 ONNX 메타데이터의 `names`가 없으면 모델 파일 옆 `classes.txt`를 줄 위치대로 읽는다.
 BOM은 허용되고 내부 빈 줄은 클래스 ID 위치로 남으며 이름의 공백은 보존된다. 빈 슬롯의 검출은
 건너뛰며 상태바에 `N skipped: blank class name`이 표시된다. 파일에 비공백 이름이 없으면
-`class_N` 이름을 사용한다(`libs/inference/yolo_onnx.py:657-658, 889-891, 924-940`).
+`class_N` 이름을 사용한다(`libs/inference/yolo_onnx.py:665-666, 897-899, 932-948`).
 
 `[ai]` extra(`pip install -e ".[ai]"`)가 설치돼 있지 않으면(또는 `model_path`가 없거나 파일이
 깨졌으면) `yolo_onnx` 백엔드는 그냥 구성에 실패하고 **AI 액션이 비활성화**된다 — 크래시하지 않는다(아래 참고).

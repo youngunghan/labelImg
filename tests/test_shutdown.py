@@ -156,7 +156,22 @@ def test_failure_delivery_is_deferred_and_restarts_for_each_queued_failure():
     assert failures == [('first', 'one'), ('second', 'two')]
 
 
-def test_close_event_accepts_when_assist_is_already_shutting_down(
+def test_close_event_accepts_when_close_is_already_accepted(
+        tmp_path, monkeypatch):
+    prompts = []
+    monkeypatch.setattr(QMessageBox, 'warning', lambda *args: prompts.append(args) or QMessageBox.Cancel)
+    image = QImage(8, 8, QImage.Format_RGB32)
+    image.fill(0xffffffff)
+    assert image.save(str(tmp_path / 'a.png'))
+    _, window = get_main_app(['labelImg', str(tmp_path)])
+    window._close_accepted = True
+    window.set_dirty()
+
+    assert window.close() is True
+    assert prompts == []
+
+
+def test_close_event_prompts_when_only_assist_is_shutting_down(
         tmp_path, monkeypatch):
     prompts = []
     monkeypatch.setattr(QMessageBox, 'warning', lambda *args: prompts.append(args) or QMessageBox.Cancel)
@@ -167,8 +182,10 @@ def test_close_event_accepts_when_assist_is_already_shutting_down(
     window.assist._shutting_down = True
     window.set_dirty()
 
-    assert window.close() is True
-    assert prompts == []
+    assert window.close() is False
+    assert len(prompts) == 1
+    assert window.dirty is True
+    assert window._close_accepted is False
 
 
 def test_controller_shutdown_resets_document_tracking(tmp_path):
@@ -363,3 +380,214 @@ def test_real_entry_point_exits_after_accepted_close(tmp_path, outcome):
     assert trace.read_text(encoding='utf-8').splitlines() == ['started', 'accepted', 'wait-5000'] + expect
     if outcome == 'timeout':
         assert 4.5 <= elapsed < 10
+
+
+def _make_shutdown_image(tmp_path):
+    image_path = tmp_path / 'a.png'
+    image = QImage(16, 16, QImage.Format_RGB32)
+    image.fill(0xffffffff)
+    assert image.save(str(image_path))
+    return image_path
+
+
+@pytest.mark.parametrize('slow', [False, True])
+def test_main_explicit_discard_close(tmp_path, monkeypatch, slow):
+    image_path = _make_shutdown_image(tmp_path)
+    prompts = []
+    monkeypatch.setattr(QMessageBox, 'warning', lambda *args: prompts.append(args) or QMessageBox.No)
+    monkeypatch.delenv('LABELIMG_SELF_TEST', raising=False)
+    app, window = get_main_app(['labelImg', str(image_path)])
+    app.processEvents()
+    assert window.file_path == str(image_path)
+    window.set_dirty()
+    exited = []
+    monkeypatch.setattr(os, '_exit', lambda code: exited.append(code))
+    monkeypatch.setattr(window.inference_service, 'wait_for_done', lambda _ms: not slow)
+    monkeypatch.setattr(app, 'exec_', lambda: (window.close(), 0)[1])
+    monkeypatch.setattr(labelImg, 'get_main_app', lambda _argv: (app, window))
+    monkeypatch.setattr(sys, 'argv', ['labelImg'])
+
+    result = labelImg.main()
+
+    assert len(prompts) == 1
+    assert window._close_accepted is True
+    assert result == 0
+    assert exited == ([0] if slow else [])
+
+
+def test_close_cancel_and_annotation_save_failure_stay_open_and_dirty(tmp_path, monkeypatch):
+    image_path = _make_shutdown_image(tmp_path)
+    exited = []
+    monkeypatch.setattr(os, '_exit', lambda code: exited.append(code))
+    app, window = get_main_app(['labelImg', str(image_path)])
+    app.processEvents()
+    assert window.file_path == str(image_path)
+    window.set_dirty()
+
+    monkeypatch.setattr(QMessageBox, 'warning', lambda *args: QMessageBox.Cancel)
+    assert window.close() is False
+    assert window.isVisible() and window.dirty and not window._close_accepted
+
+    monkeypatch.setattr(QMessageBox, 'warning', lambda *args: QMessageBox.Yes)
+    monkeypatch.setattr(window, 'save_file', lambda: False)
+    assert window.close() is False
+    assert window.isVisible() and window.dirty and not window._close_accepted
+    assert exited == []
+    window.set_clean()
+    window.close()
+
+
+def test_close_settings_failure_rolls_back_before_slow_os_exit(tmp_path, monkeypatch):
+    image_path = _make_shutdown_image(tmp_path)
+    monkeypatch.delenv('LABELIMG_SELF_TEST', raising=False)
+    monkeypatch.setattr(QMessageBox, 'warning', lambda *args: QMessageBox.No)
+    errors = []
+    monkeypatch.setattr(QMessageBox, 'critical', lambda *args: errors.append(args) or QMessageBox.Ok)
+    app, window = get_main_app(['labelImg', str(image_path)])
+    app.processEvents()
+    assert window.file_path == str(image_path)
+    target = Path(window.settings.path)
+    window.settings['k'] = 'old'
+    assert window.settings.save()
+    before = target.read_bytes()
+    orig_data = window.settings.data
+    events = []
+
+    def fail_save():
+        events.append('settings_save_fail')
+        raise OSError('disk full')
+
+    monkeypatch.setattr(window.settings, 'save', fail_save)
+    monkeypatch.setattr(window.inference_service, 'wait_for_done',
+                        lambda _ms: (events.append('wait_timeout'), False)[1])
+    monkeypatch.setattr(os, '_exit', lambda code: events.append(('os_exit', code)))
+    window.set_dirty()
+    monkeypatch.setattr(app, 'exec_', lambda: (window.close(), 0)[1])
+    monkeypatch.setattr(labelImg, 'get_main_app', lambda _argv: (app, window))
+    monkeypatch.setattr(sys, 'argv', ['labelImg'])
+
+    labelImg.main()
+
+    assert len(errors) == 1 and 'disk full' in errors[0][2]
+    assert window.settings.data is orig_data and orig_data == {'k': 'old'}
+    assert target.read_bytes() == before
+    assert events == ['settings_save_fail', 'wait_timeout', ('os_exit', 0)]
+
+
+def test_dirty_close_save_persists_annotation_and_settings_before_os_exit(tmp_path, monkeypatch):
+    image_path = _make_shutdown_image(tmp_path)
+    monkeypatch.delenv('LABELIMG_SELF_TEST', raising=False)
+    monkeypatch.setattr(QMessageBox, 'warning', lambda *args: QMessageBox.Yes)
+    app, window = get_main_app(['labelImg', str(image_path)])
+    app.processEvents()
+    assert window.file_path == str(image_path)
+    window.set_dirty()
+    annotation = image_path.with_suffix('.xml')
+    settings_path = Path(window.settings.path)
+    observed = {}
+
+    def fake_save():
+        annotation.write_bytes(b'<annotation/>')
+        window.set_clean()
+        return True
+
+    def fake_exit(code):
+        observed['code'] = code
+        observed['annotation'] = annotation.is_file()
+        observed['settings'] = settings_path.is_file()
+
+    monkeypatch.setattr(window, 'save_file', fake_save)
+    monkeypatch.setattr(window.inference_service, 'wait_for_done', lambda _ms: False)
+    monkeypatch.setattr(os, '_exit', fake_exit)
+    monkeypatch.setattr(app, 'exec_', lambda: (window.close(), 3)[1])
+    monkeypatch.setattr(labelImg, 'get_main_app', lambda _argv: (app, window))
+    monkeypatch.setattr(sys, 'argv', ['labelImg'])
+
+    labelImg.main()
+
+    assert window._close_accepted is True
+    assert observed == {'code': 3, 'annotation': True, 'settings': True}
+
+
+@pytest.mark.parametrize('service_kind', ['none', 'done'])
+def test_abnormal_dirty_exit_ordinary_shutdown_returns_nonzero_without_os_exit(
+        monkeypatch, capsys, service_kind):
+    class Service:
+        def shutdown(self):
+            pass
+
+        def wait_for_done(self, _msecs):
+            return True
+
+    class Window:
+        dirty = True
+        _close_accepted = False
+        inference_service = None if service_kind == 'none' else Service()
+
+    class App:
+        def exec_(self):
+            return 0
+
+    exited = []
+    monkeypatch.delenv('LABELIMG_SELF_TEST', raising=False)
+    monkeypatch.setattr(os, '_exit', lambda code: exited.append(code))
+    monkeypatch.setattr(labelImg, 'get_main_app', lambda _argv: (App(), Window()))
+    monkeypatch.setattr(sys, 'argv', ['labelImg'])
+
+    assert labelImg.main() == 1
+    assert exited == []
+    assert 'unsaved changes' in capsys.readouterr().err
+
+
+@pytest.mark.parametrize('stderr_mode', ['none', 'raising', 'recording'])
+def test_abnormal_dirty_exit_slow_shutdown_survives_bad_stderr_and_exits_nonzero(
+        monkeypatch, stderr_mode):
+    events = []
+
+    class RaisingStream:
+        def write(self, _msg):
+            raise OSError('broken pipe')
+
+        def flush(self):
+            raise OSError('broken pipe')
+
+    class RecordingStream:
+        def write(self, _msg):
+            pass
+
+        def flush(self):
+            events.append('flush')
+
+    class Service:
+        def shutdown(self):
+            events.append('shutdown')
+
+        def wait_for_done(self, _msecs):
+            events.append('wait_timeout')
+            return False
+
+    class Window:
+        dirty = True
+        _close_accepted = False
+        inference_service = Service()
+
+    class App:
+        def exec_(self):
+            return 0
+
+    exited = []
+    monkeypatch.delenv('LABELIMG_SELF_TEST', raising=False)
+    if stderr_mode == 'recording':
+        monkeypatch.setattr(sys, 'stdout', RecordingStream())
+        monkeypatch.setattr(sys, 'stderr', RecordingStream())
+    else:
+        monkeypatch.setattr(sys, 'stderr', None if stderr_mode == 'none' else RaisingStream())
+    monkeypatch.setattr(os, '_exit', lambda code: (exited.append(code), events.append(('os_exit', code))))
+    monkeypatch.setattr(labelImg, 'get_main_app', lambda _argv: (App(), Window()))
+    monkeypatch.setattr(sys, 'argv', ['labelImg'])
+
+    labelImg.main()
+
+    assert exited == [1]
+    if stderr_mode == 'recording':
+        assert events == ['flush', 'flush', 'shutdown', 'wait_timeout', ('os_exit', 1)]

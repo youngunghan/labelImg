@@ -40,6 +40,32 @@ class TestSettings(unittest.TestCase):
 
                 settings.reset()
 
+    def test_non_dict_pickle_is_rejected_cleanly(self):
+        import pickle
+        with tempfile.TemporaryDirectory() as tmp_home:
+            with mock.patch('os.path.expanduser', return_value=tmp_home):
+                settings = Settings()
+                with open(settings.path, 'wb') as f:
+                    pickle.dump(['not', 'a', 'dict'], f)
+                self.assertFalse(settings.load())
+                self.assertEqual({}, settings.data)
+
+    def test_corrupt_pickle_returns_false_and_unexpected_error_propagates(self):
+        with tempfile.TemporaryDirectory() as tmp_home:
+            with mock.patch('os.path.expanduser', return_value=tmp_home):
+                settings = Settings()
+                with open(settings.path, 'wb') as f:
+                    f.write(b'not a valid pickle')
+                self.assertFalse(settings.load())
+
+                with open(settings.path, 'wb') as f:
+                    f.write(b'\x80\x04\x95' + b'\xff' * 8)
+                self.assertFalse(settings.load())
+
+                with mock.patch('pickle.load', side_effect=RuntimeError('boom')):
+                    with self.assertRaises(RuntimeError):
+                        settings.load()
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -28,10 +28,8 @@ class PascalVocWriter:
         """
         rough_string = ElementTree.tostring(elem, 'utf8')
         root = etree.fromstring(rough_string)
-        return etree.tostring(root, pretty_print=True, encoding=ENCODE_METHOD).replace("  ".encode(), "\t".encode())
-        # minidom does not support UTF-8
-        # reparsed = minidom.parseString(rough_string)
-        # return reparsed.toprettyxml(indent="\t", encoding=ENCODE_METHOD)
+        etree.indent(root, space='\t')
+        return etree.tostring(root, encoding=ENCODE_METHOD) + b'\n'
 
     def gen_xml(self):
         """
@@ -168,7 +166,7 @@ class PascalVocReader:
 
     def parse_xml(self):
         try:
-            parser = etree.XMLParser(encoding=ENCODE_METHOD, resolve_entities=False, no_network=True)
+            parser = etree.XMLParser(encoding=ENCODE_METHOD, resolve_entities=False, load_dtd=False, no_network=True)
             root = etree.parse(self.file_path, parser=parser).getroot()
             if root.tag != 'annotation':
                 raise ValueError('expected an <annotation> root')

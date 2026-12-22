@@ -42,8 +42,11 @@ class LabelFile(object):
         img_folder_name = os.path.basename(os.path.dirname(image_path))
         img_file_name = os.path.basename(image_path)
 
-        image = QImage()
-        image.load(image_path)
+        if isinstance(image_data, QImage):
+            image = image_data
+        else:
+            image = QImage()
+            image.load(image_path)
         image_shape = [image.height(), image.width(),
                        1 if image.isGrayscale() else 3]
         writer = CreateMLWriter(img_folder_name, img_file_name,
@@ -143,10 +146,10 @@ class LabelFile(object):
         for shape in shapes:
             points = shape['points']
             label = shape['label']
-            # Add Chris
+            LabelFile._validate_yolo_points(points, image_shape[1], image_shape[0])
             difficult = int(shape['difficult'])
-            bnd_box = LabelFile.convert_points_to_bnd_box(points)
-            writer.add_bnd_box(bnd_box[0], bnd_box[1], bnd_box[2], bnd_box[3], label, difficult)
+            bnd_box = LabelFile.convert_points_to_bnd_box(points, preserve_positive_edge=True)
+            LabelFile._add_yolo_bnd_box(writer, points, bnd_box, label, difficult)
 
         try:
             writer.save(target_file=filename, class_list=class_list, dataset_classes_paths=dataset_classes_paths,
@@ -193,7 +196,7 @@ class LabelFile(object):
         return file_suffix == LabelFile.suffix
 
     @staticmethod
-    def convert_points_to_bnd_box(points):
+    def convert_points_to_bnd_box(points, *, preserve_positive_edge=False):
         x_min = float('inf')
         y_min = float('inf')
         x_max = float('-inf')
@@ -206,13 +209,51 @@ class LabelFile(object):
             x_max = max(x, x_max)
             y_max = max(y, y_max)
 
+        x_collapsed = int(x_max) <= int(x_min)
+        y_collapsed = int(y_max) <= int(y_min)
+        both_would_collapse = (x_min < 1 and int(x_max) <= 1 and y_min < 1 and int(y_max) <= 1)
+
         # Martin Kersner, 2015/11/12
         # 0-valued coordinates of BB caused an error while
         # training faster-rcnn object detector.
         if x_min < 1:
-            x_min = 1
+            keep_x = (preserve_positive_edge and not x_collapsed and int(x_max) <= 1) or y_collapsed or both_would_collapse
+            x_min = max(0, x_min) if (keep_x and x_max >= 1) else 1
+        if x_max < x_min:
+            x_max = x_min
 
         if y_min < 1:
-            y_min = 1
+            keep_y = (preserve_positive_edge and not y_collapsed and int(y_max) <= 1) or x_collapsed or both_would_collapse
+            y_min = max(0, y_min) if (keep_y and y_max >= 1) else 1
+        if y_max < y_min:
+            y_max = y_min
 
         return int(x_min), int(y_min), int(x_max), int(y_max)
+
+    @staticmethod
+    def _add_yolo_bnd_box(writer, points, bnd_box, label, difficult):
+        xs = [p[0] for p in points]
+        ys = [p[1] for p in points]
+        if (max(xs) > min(xs) and bnd_box[2] == bnd_box[0]) or (
+                max(ys) > min(ys) and bnd_box[3] == bnd_box[1]):
+            raise LabelFileError(
+                'Cannot save YOLO: box collapses from positive extent to zero '
+                'width or height during integer conversion.')
+        writer.add_bnd_box(bnd_box[0], bnd_box[1], bnd_box[2], bnd_box[3], label, difficult)
+
+    @staticmethod
+    def _validate_yolo_points(points, width, height):
+        if not points or width <= 0 or height <= 0:
+            raise LabelFileError('Cannot save YOLO: invalid bounding box or image dimensions.')
+        for point in points:
+            if not isinstance(point, (list, tuple)) or len(point) < 2:
+                raise LabelFileError('Cannot save YOLO: malformed bounding box point.')
+            for coord, limit in ((point[0], width), (point[1], height)):
+                if isinstance(coord, bool) or not isinstance(coord, (int, float)):
+                    raise LabelFileError('Cannot save YOLO: non-numeric bounding box point.')
+                try:
+                    value = float(coord)
+                except OverflowError as error:
+                    raise LabelFileError('Cannot save YOLO: bounding box coordinate overflow.') from error
+                if not (0 <= value <= limit):
+                    raise LabelFileError('Cannot save YOLO: bounding box point outside image bounds.')

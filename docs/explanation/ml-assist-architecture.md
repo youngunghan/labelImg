@@ -8,13 +8,13 @@
 
 ## 왜 새 클래스인가 — 분류 기능이 남긴 교훈
 
-포크가 이미 붙인 이미지 분류 기능은 **`MainWindow`에 직접 용접된 약 400줄**이다(`classify_current_image` `labelImg.py:2955`부터 `rebuild_classify_actions` 끝 `labelImg.py:3349`까지). 동작은 하지만, 이것이 **반복하면 안 되는 성장 패턴**이다. `MainWindow` 클래스는 이미 `labelImg.py:535`부터 파일 끝 직전까지 약 3,000줄이다. 추론 서비스·어시스트 컨트롤러·능동학습·SAM을 같은 방식으로 얹으면 600~1,000줄이 더 붙는다.
+포크가 이미 붙인 이미지 분류 기능은 **`MainWindow`에 직접 용접된 약 400줄**이다(`classify_current_image` `labelImg.py:2957`부터 `rebuild_classify_actions` 끝 `labelImg.py:3351`까지). 동작은 하지만, 이것이 **반복하면 안 되는 성장 패턴**이다. `MainWindow` 클래스는 이미 `labelImg.py:535`부터 파일 끝 직전까지 약 3,000줄이다. 추론 서비스·어시스트 컨트롤러·능동학습·SAM을 같은 방식으로 얹으면 600~1,000줄이 더 붙는다.
 
 > **이 예측은 Phase 1에서 검증됐다.** 추론 서비스 + 어시스트 컨트롤러 + provisional 도형 + COCO 레인이 다 들어왔는데도 `MainWindow`가 얻은 것은 **배선뿐**이다: import 2줄(`labelImg.py:64-65`), 생성 3줄(`labelImg.py:909-910, 912`), 액션 등록(`labelImg.py:970`·`labelImg.py:934-937`), `toggle_actions`의 후처리(`labelImg.py:1286-1297`), 저장 초크포인트의 **필터 1줄**(`labelImg.py:1891`). AI 행위 자체는 `MainWindow` 안에 **한 줄도 없다.**
 
 동시에, 분류 기능은 **따라 해야 할 좋은 패턴**도 남겼다: 액션을 **동적으로 만들어 등록**하는 방식이다.
 
-- `create_classify_actions()`(`labelImg.py:3255-3267`)가 설정에서 (단축키, 이름) 쌍을 읽어 `QAction` 리스트를 만든다.
+- `create_classify_actions()`(`labelImg.py:3257-3269`)가 설정에서 (단축키, 이름) 쌍을 읽어 `QAction` 리스트를 만든다.
 - 만들어진 액션은 File 메뉴 튜플에 `+ tuple(self.classify_actions)`로 합쳐지고(`labelImg.py:966-969`), 이미지 의존 액션 집합 `onLoadActive`에도 합쳐진다(`labelImg.py:934-937`).
 - `toggle_actions()`(`labelImg.py:1286-1297`)가 `onLoadActive`를 일괄 enable/disable 한다 — 이미지가 열려야 켜지는 액션은 **여기에 등록만 하면 된다.**
 
@@ -93,7 +93,7 @@ graph TD
 | `libs/inference/service.py` | `InferenceService`(`:194`): 단일 워커 `QThreadPool`(`:147-162`), 비동기 `predict_async`(`:274`), 결과 시그널(`:203-205`), 이미지별 임베딩 캐시(`:248-255`) | **완료** (1c) |
 | `libs/assist/controller.py` | `AssistController`(`:176`): AI 액션(`:495-552`), provisional 수명주기, 신뢰도 임계값(`:686-719`) | **완료** (1c). 능동학습 재정렬은 **완료** (Phase 4) |
 | `libs/assist/suggestion.py` | `Detection → Shape` 어댑터(`:42-58`) (UI 경계의 **유일한** 변환 지점) + 수락 시 스타일 전환(`:65-77`) | **완료** (1c) |
-| `libs/inference/yolo_onnx.py` | ONNX YOLO 백엔드. 파이프라인은 letterbox → 추론 → **decode(`decode_output` `:440`) → 신뢰도 필터 → NMS(`nms` `:235`) → 역-letterbox(`inverse_letterbox` `:182`, 원본 픽셀 복원)** 순서로 `postprocess`(`:535`)가 묶는다 — **NMS가 역변환보다 먼저** 도는 것은 의도적이다: 모델 자체의 IoU 통계가 모델-입력 좌표 공간에 있고, 스케일이 축마다 하나뿐이라 IoU가 어느 좌표계에서 재도 불변이기 때문이다(근거는 `postprocess` docstring `:548-552`). letterbox 자체의 단일 진실원은 `_letterbox_geometry`(`:129`)이고 `letterbox_params`(`:167`)가 그걸 감싼다. 레이아웃(v8/v5) 자동판별은 `detect_layout`(`:362`), 백엔드 클래스는 `YoloOnnxBackend`(`:682`, `predict` `:1023`). `onnxruntime`은 **메서드 안에서 지연 import** | **완료** (Phase 2) |
+| `libs/inference/yolo_onnx.py` | ONNX YOLO 백엔드. 파이프라인은 letterbox → 추론 → **decode(`decode_output` `:440`) → 신뢰도 필터 → NMS(`nms` `:235`) → 역-letterbox(`inverse_letterbox` `:182`, 원본 픽셀 복원)** 순서로 `postprocess`(`:535`)가 묶는다 — **NMS가 역변환보다 먼저** 도는 것은 의도적이다: 모델 자체의 IoU 통계가 모델-입력 좌표 공간에 있고, 스케일이 축마다 하나뿐이라 IoU가 어느 좌표계에서 재도 불변이기 때문이다(근거는 `postprocess` docstring `:548-552`). letterbox 자체의 단일 진실원은 `_letterbox_geometry`(`:129`)이고 `letterbox_params`(`:167`)가 그걸 감싼다. 레이아웃(v8/v5) 자동판별은 `detect_layout`(`:362`), 백엔드 클래스는 `YoloOnnxBackend`(`:690`, `predict` `:1031`). `onnxruntime`은 **메서드 안에서 지연 import** | **완료** (Phase 2) |
 | `libs/inference/mobile_sam.py` · `mask_utils.py` | MobileSAM 백엔드와 마스크→폴리곤 유틸 | **Phase 6 — 계획** |
 
 ## 바뀐 기존 파일 (Phase 1)
@@ -101,7 +101,7 @@ graph TD
 | 파일 | 무엇이 바뀌었나 |
 |---|---|
 | `libs/shape.py` | `provisional`·`confidence`·`shape_type` 필드 추가(`libs/shape.py:57-65`, 기하 종류 상수는 `:28-34`). **`copy()`(`libs/shape.py:218`)가 이 필드들을 함께 복사한다** — `copy()`는 필드를 하나씩 나열해 옮기는 화이트리스트라 새 필드는 **말없이 누락될 수 있었다.** `paint()`(`libs/shape.py:105`)는 provisional일 때 점선(`:111-112`)+반투명 채움(`:162-164`)으로 그린다 |
-| `libs/labelFile.py` | `LabelFileFormat.COCO` 추가(`libs/labelFile.py:19-23`) + `save_coco_format`(`:58-89`) |
+| `libs/labelFile.py` | `LabelFileFormat.COCO` 추가(`libs/labelFile.py:19-23`) + `save_coco_format`(`:61-92`) |
 | `libs/constants.py` | `FORMAT_COCO`(`libs/constants.py:15-18`) + `SETTING_MODEL_BACKEND`/`SETTING_MODEL_PATH`/`SETTING_CONF_THRESHOLD`(`:22-26`) |
 | `labelImg.py` | 컨트롤러 배선(`:909-912`), `&AI` 메뉴(`:944`·`:970`), **저장 초크포인트의 provisional 필터 1줄**(`:1891`), `get_format_meta` COCO 분기 + **방어적 기본값**(`:751-766`), COCO 데이터셋 레인(`coco_dataset_target` `:1220-1237`, Import/Export COCO 액션 `:721-724`), `.json` 내용 스니핑 디스패치(`_load_annotation` `labelImg.py`) |
 | `setup.py` | Phase 1에서 dataclass 사용에 맞춰 Python 지원 하한을 `>=3.7`로 올렸고, 현재 하한은 `>=3.8`이다(`setup.py:16-19`). **`extras_require`의 `'ai'`(`onnxruntime>=1.15`·`numpy`)는 Phase 2에서 추가됐다**(`setup.py:28-30`) |
@@ -169,7 +169,7 @@ class ModelBackend(ABC):
 
 > **`Detection.box`·`Mask.polygon`은 항상 원본 이미지 픽셀 좌표다** — 기존 Reader들이 내놓는 것과 **완전히 동일한 좌표계**다.
 
-기존 Reader는 `(label, points, None, None, difficult)` 5-튜플을 원본 픽셀로 돌려주고(예: `CreateMLReader.add_shape` `libs/create_ml_io.py:149-157`, `COCOReader.parse_json` `libs/coco_io.py:864`), `MainWindow.load_labels`(`labelImg.py:1535`)가 그걸 `Shape`로 복원한다. 예측 결과가 **같은 좌표계**를 쓰면 UI는 예측을 **Reader 출력과 구별할 필요가 없다.** 실제로 `detection_to_shape`(`libs/assist/suggestion.py:42-58`)에는 스케일 연산이 **한 줄도 없다** — 네 모서리를 그대로 `QPointF`로 올린다.
+기존 Reader는 `(label, points, None, None, difficult)` 5-튜플을 원본 픽셀로 돌려주고(예: `CreateMLReader.add_shape` `libs/create_ml_io.py:223-230`, `COCOReader.parse_json` `libs/coco_io.py:864`), `MainWindow.load_labels`(`labelImg.py:1535`)가 그걸 `Shape`로 복원한다. 예측 결과가 **같은 좌표계**를 쓰면 UI는 예측을 **Reader 출력과 구별할 필요가 없다.** 실제로 `detection_to_shape`(`libs/assist/suggestion.py:42-58`)에는 스케일 연산이 **한 줄도 없다** — 네 모서리를 그대로 `QPointF`로 올린다.
 
 letterbox(패딩·스케일) 역변환은 **백엔드 안에서** 끝난다 — `libs/inference/yolo_onnx.py`(Phase 2)가 모델 입력 텐서 좌표를 원본 픽셀로 되돌린 뒤에야 `Detection`을 만든다. **UI는 letterbox를 모른다.** 이 역변환을 UI로 새어 나가게 두면, 백엔드가 바뀔 때마다 UI가 같이 바뀐다. `StubBackend`(`libs/inference/stub.py:61-139`)가 이 계약을 **테스트에서 강제**한다: 박스가 이미지 크기의 순수 함수라서, 중간 계층이 몰래 스케일을 먹이면 숫자가 즉시 틀어진다.
 
@@ -181,7 +181,7 @@ letterbox(패딩·스케일) 역변환은 **백엔드 안에서** 끝난다 — 
 
 반대 방향의 배선도 필요했다: `remove_label`은 **자기가 지운 모든 도형을 컨트롤러에 되돌려 보고**한다(`labelImg.py:1517-1533` → `discard_shape` `libs/assist/controller.py:921-935`). 사용자가 제안 박스 하나를 평범한 "Delete RectBox"로 지웠을 때 컨트롤러가 그 사실을 모르면, 죽은 `Shape` 참조를 들고 있다가 다음 임계값 변경에서 그것을 두 번째로 지우려 든다(`list.remove(x)` → `ValueError`).
 
-**2. 디스크에는 절대 안 나간다 — 필터는 단 하나.** 모든 저장 경로(`Ctrl+S` → `save_file` `labelImg.py:2784-2800`, 다음/이전 이미지 자동저장 → `open_next_image`의 `auto_saving` 분기 `labelImg.py:2750-2773`와 `open_prev_image`의 같은 분기 `labelImg.py:2725-2748`, verify → `verify_image` `labelImg.py:2677-2700`, Export COCO)는 전부 `_save_file`(`labelImg.py:2830-2835`)을 거쳐 **`save_labels`(`labelImg.py:1868-1975`) 하나로 수렴**한다. 직렬화 대상은 그 안의 한 줄이다:
+**2. 디스크에는 절대 안 나간다 — 필터는 단 하나.** 모든 저장 경로(`Ctrl+S` → `save_file` `labelImg.py:2786-2802`, 다음/이전 이미지 자동저장 → `open_next_image`의 `auto_saving` 분기 `labelImg.py:2752-2775`와 `open_prev_image`의 같은 분기 `labelImg.py:2727-2750`, verify → `verify_image` `labelImg.py:2679-2702`, Export COCO)는 전부 `_save_file`(`labelImg.py:2832-2837`)을 거쳐 **`save_labels`(`labelImg.py:1868-1975`) 하나로 수렴**한다. 직렬화 대상은 그 안의 한 줄이다:
 
 ```python
 # labelImg.py:1891 — THE provisional filter
@@ -232,10 +232,10 @@ canvas_shapes = [shape for shape in self.canvas.shapes if not shape.provisional]
 
 1. 폴더 전체를 배치 추론한다 — `AssistController.score_folder`(`libs/assist/controller.py:1093-1146`)가 `self.app.m_img_list`의 이미지를 **한 번에 하나씩** 돌린다: UI 스레드에서 `QImageReader`로 로드(`_load_model_image`, `:1271-1290`) → `predict_async` → 결과가 오면 다음 이미지로(`_batch_step`/`_advance_batch`, `:1172-1251`). 단일 워커 풀이라 자연히 직렬화되고, 매 스텝 이벤트 루프로 돌아가므로 폴더가 커도 UI가 멈추지 않는다. 두 번째 트리거(같은 액션)로 **취소** 가능(`cancel_batch_scoring`, `:1148-1170`). **로드 실패가 연속될 때의 재귀 방지**: `_batch_step`이 이미지를 못 읽으면 최대 불확실성 1.0으로 기록하고 다음 이미지로 넘어간다. `_advance_batch(..., synchronous=False)`가 다음 스텝을 이벤트 루프에 예약해 연속 실패에서도 콜 스택이 쌓이지 않는다(`libs/assist/controller.py:1208-1213`). **백엔드가 없을 때도 실패 신호를 지연**: `InferenceService._emit_failed_deferred`는 실패를 대기열에 넣고 내부 단일샷 타이머를 시작한다. 타이머가 다음 이벤트 루프에서 `predictionFailed`를 내보내므로 배치 처리가 동기 재귀에 빠지지 않는다(`libs/inference/service.py:310-321`; 회귀 테스트: `tests/test_model_settings.py`의 `TestBackendLessBatchDoesNotRecurse`).
 2. 배치 채점은 백엔드의 점수 0.1 미만 노이즈만 제외하고, 남은 박스 점수의 평균을 1에서 뺀다. 남은 박스가 없으면 1.0(검출 없음)이다. 예를 들어 0.95 박스 1개와 0.11 박스 200개는 약 0.886점이다.
-   **채점 함수는 이미 있던 것을 그대로 쓴다**: `least_confidence`(`libs/inference/types.py:118-149`) — 순수 함수라 모델 없이 테스트되며, 검출이 0개인 이미지는 **최대 불확실성 1.0**을 돌려줘 리뷰 큐의 앞으로 온다(모델이 눈이 먼 케이스야말로 사람이 봐야 한다). 호출부는 `on_prediction_ready`/`on_prediction_failed`가 각 `predict_async` 요청을 **디스패치 순서**로 태깅해 배치 결과와 대화형 결과를 구분한다(`_dispatch_request`/`_pop_request_kind`, `libs/assist/controller.py:752-793`) — 경로(path) 일치만으로 구분하던 이전 방식은, Score Folder 시작 시점에 아직 안 끝난 대화형(Ctrl+I) 요청이 있고 그 경로가 배치의 첫 대상과 같으면 둘을 뒤바꿔 처리하는 교차 레이스가 있었다(교차엔진 리뷰로 발견, 아래 §알려진 결함이 아니라 이미 고쳐짐 — `tests/test_active_learning.py`의 `test_interactive_request_outstanding_when_a_batch_starts_is_not_misattributed`). **동일한 태깅 원칙의 세 번째 사례(2026-07-20 교차엔진 리뷰로 발견)**: 배치가 `_batch_generation`으로 자기 자신의 실행 세대를 태깅하는 것과 똑같이, 대화형(Ctrl+I) 디스패치(`auto_label_image`, `libs/assist/controller.py:723-750`)도 이제 `_interactive_generation`으로 태깅되고, `on_prediction_ready`(`:795-815`)/`on_prediction_failed`(`:838-858`)가 그 세대를 검사한다 — 태깅·검사 둘 다 `set_backend`(`:338-360`)에서 세대가 바뀔 때 함께 갱신된다. 모델 A로 디스패치한 대화형 요청이 모델 B로 스왑된 뒤에야 응답하면, `_is_current`만으로는 걸러지지 않는다(사용자가 다른 이미지로 넘어간 게 아니라 같은 이미지에서 모델만 바꿨을 수 있어서다): 세대 불일치 시 드롭한다(회귀 테스트: `tests/test_model_settings.py`의 `TestInteractiveResultDroppedAfterBackendSwap`). 백엔드 스왑 자체도 `set_backend`가 `clear_suggestions()`를 호출해 이전 모델의 provisional 박스·`_dismissed` 상태를 전부 정리한다 — 그러지 않으면 모델 A의 제안이 화면에 남은 채 Accept All이 여전히 활성화돼 모델 B의 출력인 것처럼 커밋될 수 있었다(회귀 테스트: `TestBackendSwapClearsSuggestions`). **취소가 항상 닿는다**: Score Folder 액션은 배치가 도는 동안 `(available and has_folder) or batch_running`으로 활성 상태를 유지한다(`refresh_actions`, `libs/assist/controller.py:635-655`) — 배치 도중 남은 이미지가 전부 분류돼 `m_img_list`가 비어도, 실행 중인 배치를 멈출 유일한 컨트롤이 회색으로 죽지 않는다(회귀 테스트: `TestScoreFolderStaysEnabledWhenFolderEmptiesMidBatch`). `available`을 전체 식에 AND로 걸었던 이전 버전은, 배치 도중 Model Settings에서 "사용 안 함"을 골라 `available`이 `False`가 되면 취소 컨트롤 자체가 회색으로 죽어 배치를 멈출 방법이 없어지는 동일 계열의 버그였다(2026-07-20 교차엔진 리뷰로 발견 — `apply_model_settings`의 비활성화 분기도 백엔드를 떨구기 전에 `cancel_batch_scoring()`을 먼저 호출해 배치가 아예 백엔드 없이 돌지 않도록 이중으로 막는다; 회귀 테스트: `tests/test_model_settings.py`의 `TestCancelStaysReachableWhenDisabledMidBatch`). **비활성화는 모델 경로를 지우지 않는다**: `apply_model_settings`의 "사용 안 함" 분기는 백엔드(`SETTING_MODEL_BACKEND`)만 지우고 `self.model_path`/`SETTING_MODEL_PATH`는 그대로 남긴다(`libs/assist/controller.py:362-450`) — 백엔드 이름이 없으면 경로 혼자서는 아무 백엔드도 만들지 않으므로(`__init__`/`_build_backend`) 무해하며, 다음에 다시 켤 때는 `.onnx` 파일을 또 찾을 필요 없이 백엔드만 다시 고르면 된다(회귀 테스트: `tests/test_model_settings.py`의 `TestApplyNoBackend`/`TestConfiguredPathAloneBuildsNoBackend`).
+   **채점 함수는 이미 있던 것을 그대로 쓴다**: `least_confidence`(`libs/inference/types.py:118-149`) — 순수 함수라 모델 없이 테스트되며, 검출이 0개인 이미지는 **최대 불확실성 1.0**을 돌려줘 리뷰 큐의 앞으로 온다(모델이 눈이 먼 케이스야말로 사람이 봐야 한다). 호출부는 `on_prediction_ready`/`on_prediction_failed`가 각 `predict_async` 요청을 **디스패치 순서**로 태깅해 배치 결과와 대화형 결과를 구분한다(`_dispatch_request`/`_pop_request_kind`, `libs/assist/controller.py:752-793`) — 경로(path) 일치만으로 구분하던 이전 방식은, Score Folder 시작 시점에 아직 안 끝난 대화형(Ctrl+I) 요청이 있고 그 경로가 배치의 첫 대상과 같으면 둘을 뒤바꿔 처리하는 교차 레이스가 있었다(교차엔진 리뷰로 발견, 아래 §알려진 결함이 아니라 이미 고쳐짐 — `tests/test_active_learning.py`의 `test_interactive_request_outstanding_when_a_batch_starts_is_not_misattributed`). **동일한 태깅 원칙의 세 번째 사례(2026-07-20 교차엔진 리뷰로 발견)**: 배치가 `_batch_generation`으로 자기 자신의 실행 세대를 태깅하는 것과 똑같이, 대화형(Ctrl+I) 디스패치(`auto_label_image`, `libs/assist/controller.py:723-750`)도 이제 `_interactive_generation`으로 태깅되고, `on_prediction_ready`(`:795-815`)/`on_prediction_failed`(`:838-858`)가 그 세대를 검사한다 — 태깅·검사 둘 다 `set_backend`(`:338-360`)에서 세대가 바뀔 때 함께 갱신된다. 모델 A로 디스패치한 대화형 요청이 모델 B로 스왑된 뒤에야 응답하면, `_is_current`만으로는 걸러지지 않는다(사용자가 다른 이미지로 넘어간 게 아니라 같은 이미지에서 모델만 바꿨을 수 있어서다): 세대 불일치 시 드롭한다(회귀 테스트: `tests/test_model_settings.py`의 `TestInteractiveResultDroppedAfterBackendSwap`). 백엔드 스왑 자체도 `set_backend`가 `clear_suggestions()`를 호출해 이전 모델의 provisional 박스·`_dismissed` 상태를 전부 정리한다 — 그러지 않으면 모델 A의 제안이 화면에 남은 채 Accept All이 여전히 활성화돼 모델 B의 출력인 것처럼 커밋될 수 있었다(회귀 테스트: `TestBackendSwapClearsSuggestions`). **취소가 항상 닿는다**: Score Folder 액션은 배치가 도는 동안 `(available and has_folder) or batch_running`으로 활성 상태를 유지한다(`refresh_actions`, `libs/assist/controller.py:635-655`) — 배치 도중 남은 이미지가 전부 분류돼 `m_img_list`가 비어도, 실행 중인 배치를 멈출 유일한 컨트롤이 회색으로 죽지 않는다(회귀 테스트: `TestScoreFolderStaysEnabledWhenFolderEmptiesMidBatch`). `available`을 전체 식에 AND로 걸었던 이전 버전은, 배치 도중 Model Settings에서 "Disabled"을 골라 `available`이 `False`가 되면 취소 컨트롤 자체가 회색으로 죽어 배치를 멈출 방법이 없어지는 동일 계열의 버그였다(2026-07-20 교차엔진 리뷰로 발견 — `apply_model_settings`의 비활성화 분기도 백엔드를 떨구기 전에 `cancel_batch_scoring()`을 먼저 호출해 배치가 아예 백엔드 없이 돌지 않도록 이중으로 막는다; 회귀 테스트: `tests/test_model_settings.py`의 `TestCancelStaysReachableWhenDisabledMidBatch`). **비활성화는 모델 경로를 지우지 않는다**: `apply_model_settings`의 "Disabled" 분기는 백엔드(`SETTING_MODEL_BACKEND`)만 지우고 `self.model_path`/`SETTING_MODEL_PATH`는 그대로 남긴다(`libs/assist/controller.py:362-450`) — 백엔드 이름이 없으면 경로 혼자서는 아무 백엔드도 만들지 않으므로(`__init__`/`_build_backend`) 무해하며, 다음에 다시 켤 때는 `.onnx` 파일을 또 찾을 필요 없이 백엔드만 다시 고르면 된다(회귀 테스트: `tests/test_model_settings.py`의 `TestApplyNoBackend`/`TestConfiguredPathAloneBuildsNoBackend`).
 3. **기존 `m_img_list`를 재정렬**하고(`sort_by_uncertainty`/`_reorder`, `libs/assist/controller.py:1305-1328`, `:1381-1399`), 파일 리스트를 `import_dir_images`가 이미 쓰던 그 루프를 흡수한 `refresh_file_list`(`libs/assist/controller.py:1445-1492`)로 다시 채운다. 위젯은 항상 통째로 비우고 다시 채우므로(행 i가 `m_img_list[i]`를 계속 가리키게 하려면 그래야 한다), 다시 채운 **직후** 현재 열린 이미지의 행을 재선택한다(`:1487-1492`) — 그러지 않으면 진짜 Open Directory 직후 `load_file`이 아직 빈 위젯에 하이라이트를 시도했다가 그대로 사라진다(회귀 테스트: `TestFileListSelectionAfterOpenDirectory`). 순위/"채점 N" 총계(`_ranks()`, `:1526-1550`)도 `_uncertainty`와 `m_img_list`의 **교집합**만 센다 — 분류로 폴더를 떠난 이미지의 점수는 undo를 위해 `_uncertainty`엔 남지만(지우지 않음), 더 이상 폴더에 없는 동안은 순위/총계에 끼지 않는다(회귀 테스트: `TestRankAndTotalExcludeAbsentImages`).
 
-탐색 코드는 `m_img_list`를 **인덱스로만** 읽으므로(`self.m_img_list[self.cur_img_idx]` — `open_prev_image` `labelImg.py:2725-2748`, `open_next_image` `labelImg.py:2750-2773`) **변경이 0줄**이다. 포크의 기존 `g`/`b` 분류 트리아지(`classify_current_image` `labelImg.py:2955`)도 **그대로** 재사용되며, 이제 불확실성 순으로 정렬된 스트림 위에서 돈다. 유일한 함정은 `classify_current_image`/`delete_image`/`undo_classify`가 같은 폴더를 다시 스캔할 때(`import_dir_images`, `labelImg.py:2631`)마다 `scan_all_images`가 파일시스템 순서로 `m_img_list`를 **무조건 재생성**한다는 것 — 정렬이 걸려 있으면 매번 g/b 한 번에 정렬이 풀렸을 것이다. `reapply_sort_if_active`(`libs/assist/controller.py:1369-1379`)가 같은 정렬 키로 다시 정렬해 이 재스캔을 흡수한다(`reset_active_learning=False` 경로에서만; 진짜 새 폴더를 열 때는 `on_directory_scanned`(`:1401-1428`)가 정상적으로 초기화한다).
+탐색 코드는 `m_img_list`를 **인덱스로만** 읽으므로(`self.m_img_list[self.cur_img_idx]` — `open_prev_image` `labelImg.py:2727-2750`, `open_next_image` `labelImg.py:2752-2775`) **변경이 0줄**이다. 포크의 기존 `g`/`b` 분류 트리아지(`classify_current_image` `labelImg.py:2957`)도 **그대로** 재사용되며, 이제 불확실성 순으로 정렬된 스트림 위에서 돈다. 유일한 함정은 `classify_current_image`/`delete_image`/`undo_classify`가 같은 폴더를 다시 스캔할 때(`import_dir_images`, `labelImg.py:2633`)마다 `scan_all_images`가 파일시스템 순서로 `m_img_list`를 **무조건 재생성**한다는 것 — 정렬이 걸려 있으면 매번 g/b 한 번에 정렬이 풀렸을 것이다. `reapply_sort_if_active`(`libs/assist/controller.py:1369-1379`)가 같은 정렬 키로 다시 정렬해 이 재스캔을 흡수한다(`reset_active_learning=False` 경로에서만; 진짜 새 폴더를 열 때는 `on_directory_scanned`(`:1401-1428`)가 정상적으로 초기화한다).
 
 ### SAM (프롬프트 기반 분할) — Phase 6
 
@@ -269,7 +269,7 @@ canvas_shapes = [shape for shape in self.canvas.shapes if not shape.provisional]
 
 > **⬜ 열림** — 영구적 규율 리스크.
 
-컨트롤러 2개로 완화하지만, **진짜 리스크는 규율이다.** "여기 한 줄만"이라며 AI 분기를 `MainWindow` 메서드 안에 넣기 시작하면 분류 기능(`classify_current_image`부터 `rebuild_classify_actions`까지, `labelImg.py:2955-3349`)이 그랬듯 몇 백 줄이 다시 쌓인다. `MainWindow`가 만져도 되는 것: 컨트롤러 **생성·소유·배선**, 액션을 메뉴와 `onLoadActive`(`labelImg.py:934-937`)에 등록, 저장 초크포인트의 **필터 1줄**. 그 이상은 컨트롤러 안이다.
+컨트롤러 2개로 완화하지만, **진짜 리스크는 규율이다.** "여기 한 줄만"이라며 AI 분기를 `MainWindow` 메서드 안에 넣기 시작하면 분류 기능(`classify_current_image`부터 `rebuild_classify_actions`까지, `labelImg.py:2957-3351`)이 그랬듯 몇 백 줄이 다시 쌓인다. `MainWindow`가 만져도 되는 것: 컨트롤러 **생성·소유·배선**, 액션을 메뉴와 `onLoadActive`(`labelImg.py:934-937`)에 등록, 저장 초크포인트의 **필터 1줄**. 그 이상은 컨트롤러 안이다.
 
 Phase 1은 이 선을 지켰다(위 §왜 새 클래스인가의 배선 목록). Phase 2·4에서도 지켰고, 남은 Phase 3·5~6에서도 지켜야 한다.
 
@@ -279,9 +279,9 @@ Phase 1은 이 선을 지켰다(위 §왜 새 클래스인가의 배선 목록).
 
 예측대로 역-letterbox는 조용히 틀렸다: **forward 방향(letterbox 페인트)은 pad를 정수 픽셀로 반올림해 캔버스에 붙였는데, inverse 방향(박스 역변환)은 반올림하지 않은 float pad를 그대로 빼고 있었다.** 원본 크기가 모델 입력 크기로 딱 나눠떨어지지 않으면(예: 1000×995 → 640×640은 위아래로 3행이 남아 이상적인 pad는 1.5) 두 방향이 같은 숫자를 두 번 따로 계산하다가 어긋난 것이다 — 실제 붙인 자리(정수로 내림된 행)와 되돌릴 때 뺀 자리(1.5)가 반 픽셀만큼 달라, **홀수 padding이 나오는 이미지마다 모든 박스가 `0.5 / scale` 원본 픽셀만큼 일정하게 밀렸다.** 예외 없이 조용히 틀렸다는 점에서 위 예측 그대로였다.
 
-**고친 방법은 이중 계산 자체를 없애는 것**: `_letterbox_geometry()`(`libs/inference/yolo_onnx.py:129-164`) 하나가 `(scale, new_w, new_h, pad_x, pad_y)`를 계산하는 **유일한 소스**가 됐고, pad는 짝을 정수로 내림해(`libs/inference/yolo_onnx.py:162-163`) 홀수 나머지를 하단/우측에 준다. forward 쪽 `_letterbox()`는 이 값을 그대로 받아 캔버스에 붙이고(`libs/inference/yolo_onnx.py:986`, 실제 페인트는 `:1015-1017`) 별도 산술을 하지 않으며, inverse 쪽 `letterbox_params()`/`inverse_letterbox()`(`libs/inference/yolo_onnx.py:167-179`, `:182-216`)도 같은 함수가 반환한 같은 pad를 받는다. 한 값을 두 번 다시 계산하지 않으므로 두 방향이 서로 어긋날 수 없다 — 이 계약은 모듈 docstring에도 못박혀 있다(`libs/inference/yolo_onnx.py:48-57`).
+**고친 방법은 이중 계산 자체를 없애는 것**: `_letterbox_geometry()`(`libs/inference/yolo_onnx.py:129-164`) 하나가 `(scale, new_w, new_h, pad_x, pad_y)`를 계산하는 **유일한 소스**가 됐고, pad는 짝을 정수로 내림해(`libs/inference/yolo_onnx.py:162-163`) 홀수 나머지를 하단/우측에 준다. forward 쪽 `_letterbox()`는 이 값을 그대로 받아 캔버스에 붙이고(`libs/inference/yolo_onnx.py:994`, 실제 페인트는 `:1023-1025`) 별도 산술을 하지 않으며, inverse 쪽 `letterbox_params()`/`inverse_letterbox()`(`libs/inference/yolo_onnx.py:167-179`, `:182-216`)도 같은 함수가 반환한 같은 pad를 받는다. 한 값을 두 번 다시 계산하지 않으므로 두 방향이 서로 어긋날 수 없다 — 이 계약은 모듈 docstring에도 못박혀 있다(`libs/inference/yolo_onnx.py:48-57`).
 
-**테스트는 계산된 값이 아니라 실제로 붙인 텐서를 읽어서 검증한다** — 이게 핵심이다. 순수-파이썬 라운드트립 테스트(`letterbox_params`를 `inverse_letterbox`로 되돌리는 식)는 자기 자신하고만 대조하므로 애초에 이 버그를 잡지 못했을 것이다. 대신 `content_rect()`(`tests/test_yolo_onnx.py:809-825`)는 흰 이미지를 회색 패딩 위에 붙인 뒤 **텐서에서 흰 픽셀이 시작하는 좌표를 직접 읽어** "진짜로 붙은 자리"를 구한다. `test_the_paste_offset_is_exactly_the_pad_the_inverse_subtracts`(`tests/test_yolo_onnx.py:827-840`)는 홀수/짝수 padding이 섞인 다섯 원본 크기(`1000x995`, `995x1000`, `1000x993`, `1280x720`, `65x33`)에서 이 실측 좌표가 `letterbox_params`가 돌려주는 pad와 **정확히 일치**함을 규정한다. `test_an_odd_pad_maps_the_pasted_image_back_onto_the_whole_image`(`tests/test_yolo_onnx.py:842-870`)는 한 걸음 더 나가 end-to-end로 확인한다: 실제 페인트된 사각형 좌표를 읽어 그 자리에 정확히 박스 하나를 예측하게 만든 뒤, `predict()`가 돌려준 박스가 **원본 이미지 전체**(`(0, 0, orig_w, orig_h)`)로 정확히 복원되는지 본다 — 고치기 전에는 이 케이스에서 위쪽 경계가 `y=0` 대신 `y=0.78`로 돌아왔다.
+**테스트는 계산된 값이 아니라 실제로 붙인 텐서를 읽어서 검증한다** — 이게 핵심이다. 순수-파이썬 라운드트립 테스트(`letterbox_params`를 `inverse_letterbox`로 되돌리는 식)는 자기 자신하고만 대조하므로 애초에 이 버그를 잡지 못했을 것이다. 대신 `content_rect()`(`tests/test_yolo_onnx.py:822-838`)는 흰 이미지를 회색 패딩 위에 붙인 뒤 **텐서에서 흰 픽셀이 시작하는 좌표를 직접 읽어** "진짜로 붙은 자리"를 구한다. `test_the_paste_offset_is_exactly_the_pad_the_inverse_subtracts`(`tests/test_yolo_onnx.py:840-853`)는 홀수/짝수 padding이 섞인 다섯 원본 크기(`1000x995`, `995x1000`, `1000x993`, `1280x720`, `65x33`)에서 이 실측 좌표가 `letterbox_params`가 돌려주는 pad와 **정확히 일치**함을 규정한다. `test_an_odd_pad_maps_the_pasted_image_back_onto_the_whole_image`(`tests/test_yolo_onnx.py:855-883`)는 한 걸음 더 나가 end-to-end로 확인한다: 실제 페인트된 사각형 좌표를 읽어 그 자리에 정확히 박스 하나를 예측하게 만든 뒤, `predict()`가 돌려준 박스가 **원본 이미지 전체**(`(0, 0, orig_w, orig_h)`)로 정확히 복원되는지 본다 — 고치기 전에는 이 케이스에서 위쪽 경계가 `y=0` 대신 `y=0.78`로 돌아왔다.
 
 닫힌 근거를 요약하면: 계약(`libs/inference/types.py:10-28`, `detection_to_shape`에 스케일 연산 0줄)은 애초부터 옳았고, **깨진 것은 그 계약을 만족시키는 산술의 구현**이었다. `StubBackend`는 스케일이 아예 없으므로 이 버그를 절대 잡을 수 없는 종류였고, `YoloOnnxBackend`가 들어오고 나서야(위 예측대로) 실전 이미지 기반 테스트로 발견·수정됐다.
 
@@ -328,8 +328,8 @@ Phase 1이 `Shape.shape_type`(`libs/shape.py:65`)과 기하 종류 상수(`libs/
 | `Canvas.move_one_pixel` (`libs/canvas.py:688`) | `points[0]`~`points[3]`을 **직접 4개 다** 이동 |
 | `Canvas.move_out_of_bound` (`libs/canvas.py:703`) | `zip(points, [step] * 4)` — **4점 하드코딩** |
 | 상태바 크기 표시 (`libs/canvas.py:199-204, 214-219, 259-264`) | `h_shape[1]` / `h_shape[3]`을 **인덱스로** 집어 폭·높이 계산 |
-| 모든 박스 writer | 점들을 bbox로 **환원** — `LabelFile.convert_points_to_bnd_box`(`libs/labelFile.py:196`), CreateML은 `points[0][0]`/`points[1][0]`/`points[2][1]`을 직접 인덱싱(`libs/create_ml_io.py:70-73`) |
-| COCO writer (신규) | 같은 환원을 거친다 — `save_coco_format`(`libs/labelFile.py:81`)도 `convert_points_to_bnd_box`를 호출한다 |
+| 모든 박스 writer | 점들을 bbox로 **환원** — `LabelFile.convert_points_to_bnd_box`(`libs/labelFile.py:199`), CreateML은 `points[0][0]`/`points[1][0]`/`points[2][1]`을 직접 인덱싱(`libs/create_ml_io.py:129-132`) |
+| COCO writer (신규) | 같은 환원을 거친다 — `save_coco_format`(`libs/labelFile.py:84`)도 `convert_points_to_bnd_box`를 호출한다 |
 
 `detection_to_shape`(`libs/assist/suggestion.py:42-58`)도 네 모서리를 만들어 `Shape.RECT`로 닫는다. 따라서 **Phase 1~4는 사각형 전용으로 남는다.** 이 일반화는 **Phase 5/6의 몫**이며, 그 자체로 큰 작업이다. 이걸 "필드 하나"로 착각하고 일정을 잡는 것이 이 로드맵에서 가장 비싼 실수다 — 그리고 Phase 1이 끝난 지금도 **그 벽은 한 뼘도 낮아지지 않았다.**
 
@@ -337,14 +337,14 @@ Phase 1이 `Shape.shape_type`(`libs/shape.py:65`)과 기하 종류 상수(`libs/
 
 > **✅ 닫힘** (Phase 1a) — 다만 설계 항목 하나가 구현 중에 **뒤집혔다**(아래 자동저장).
 
-VOC/YOLO/CreateML은 **이미지별 사이드카 경로를 유도해서 현재 이미지 하나만 직렬화**한다(`save_file` `labelImg.py:2784-2800`이 이미지의 상대 경로에 포맷 확장자를 붙인다). **이 경로로는 데이터셋 하나짜리 `instances.json`을 만들 수 없다.**
+VOC/YOLO/CreateML은 **이미지별 사이드카 경로를 유도해서 현재 이미지 하나만 직렬화**한다(`save_file` `labelImg.py:2786-2802`이 이미지의 상대 경로에 포맷 확장자를 붙인다). **이 경로로는 데이터셋 하나짜리 `instances.json`을 만들 수 없다.**
 
 따라서 **COCO는 데이터셋 수준의 Import/Export 레인**으로 뒀다:
 
 - **명시적 데이터셋 대상**을 갖는다 — `coco_dataset_target()`(`labelImg.py:1220-1237`), 기본값은 저장 폴더의 `annotations.json`(`COCO_DEFAULT_DATASET_NAME` `libs/coco_io.py:41`). Import/Export COCO... 액션(`labelImg.py:721-724`)이 이를 덮어쓴다.
 - 저장 분기는 현재 이미지 항목을 **그 고정된 파일에 병합**한다 — `annotation_save_target`이 데이터셋 경로를 결정하고(`labelImg.py:1609-1614`), `save_labels`가 COCO 분기에서 그 타깃을 사용하며(`labelImg.py:1868-1975`), `COCOWriter.save`(`libs/coco_io.py:781`)가 기존 행을 보존하면서 변경된 항목을 패치한다.
-- **"COCO는 이미지별 자동저장에 연결하지 않는다"는 설계 항목은 폐기됐다.** 대신 자동저장도 **같은 데이터셋 파일로 병합**된다(`save_file`의 COCO 선분기 `labelImg.py:2784-2788`). 이유: 자동저장만 예외로 두면 사용자는 "저장했는데 없다"를 겪는다. `<stem>.json` 사이드카는 여전히 **한 개도 만들어지지 않는다** — 원래 금지의 실제 목적은 그것이었다.
-- 부작용 하나는 공개해 둔다: COCO 스키마에 `verified`·`difficult` 슬롯이 없어 두 플래그는 **저장되지 않는다.** `verify_image`가 그 사실을 상태바로 알린다(`labelImg.py:2702-2723`).
+- **"COCO는 이미지별 자동저장에 연결하지 않는다"는 설계 항목은 폐기됐다.** 대신 자동저장도 **같은 데이터셋 파일로 병합**된다(`save_file`의 COCO 선분기 `labelImg.py:2786-2790`). 이유: 자동저장만 예외로 두면 사용자는 "저장했는데 없다"를 겪는다. `<stem>.json` 사이드카는 여전히 **한 개도 만들어지지 않는다** — 원래 금지의 실제 목적은 그것이었다.
+- 부작용 하나는 공개해 둔다: COCO 스키마에 `verified`·`difficult` 슬롯이 없어 두 플래그는 **저장되지 않는다.** `verify_image`가 그 사실을 상태바로 알린다(`labelImg.py:2704-2725`).
 
 ### 8. COCO / CreateML의 `.json` 충돌
 
@@ -365,7 +365,7 @@ VOC/YOLO/CreateML은 **이미지별 사이드카 경로를 유도해서 현재 �
 
 > **✅ 닫힘** (Phase 1a) — COCO 분기 + 방어적 기본값 + unpickle 타입 검사.
 
-- `label_file_format`은 **설정에 pickle로 저장**되고(`closeEvent` `labelImg.py:2433-2502`), 시작할 때 그대로 읽힌다(`labelImg.py:559-563`).
+- `label_file_format`은 **설정에 pickle로 저장**되고(`closeEvent` `labelImg.py:2433-2504`), 시작할 때 그대로 읽힌다(`labelImg.py:559-563`).
 - `get_format_meta(...)`(`labelImg.py:751-766`)는 **액션 생성 중에** 호출되어 곧바로 `[0]`/`[1]`로 인덱싱된다(`labelImg.py:768-770`).
 - 원래 이 함수는 VOC/YOLO/CreateML **세 분기뿐이고 else가 없었다** → 알 수 없는 포맷이면 **`None`을 반환**했다. COCO 분기 없이 COCO 포맷이 한 번이라도 저장되면, 다음 실행에서 `None[0]`으로 `__init__` 도중 죽는다 — 설정 파일을 지우기 전까지 앱이 아예 안 뜬다.
 
@@ -388,7 +388,7 @@ VOC/YOLO/CreateML은 **이미지별 사이드카 경로를 유도해서 현재 �
 **해결(구현됨), 두 갈래**:
 
 1. **읽기 시점 무해화** (`libs/assist/controller.py:98-113`, `:184-199`) — `SETTING_MODEL_BACKEND`가 정확히 `'stub'`이면 미설정으로 취급하고 로그를 남긴다(`_LEGACY_IMPLICIT_DEFAULT_BACKEND`). Model Settings... 다이얼로그는 `stub`을 제공하지 않는다. pkl의 `'stub'`은 무시되지만 인-프로세스에서 직접 선택한 값은 계속 동작한다.
-2. **쓰기 시점 절제** (`labelImg.py:2491-2494`) — `closeEvent`는 이제 `self.assist.backend_name`이 참일 때만(즉 실제로 설정된 값일 때만) 쓴다. 아무것도 설정되지 않았으면 그 키를 아예 쓰지 않고, pkl에 남아 있던 레거시 값도 지운다.
+2. **쓰기 시점 절제** (`labelImg.py:2492-2495`) — `closeEvent`는 이제 `self.assist.backend_name`이 참일 때만(즉 실제로 설정된 값일 때만) 쓴다. 아무것도 설정되지 않았으면 그 키를 아예 쓰지 않고, pkl에 남아 있던 레거시 값도 지운다.
 
 두 갈래 다 있어야 하는 이유: (1)만 있으면 pkl의 `'stub'`은 매 실행 무해화될 뿐 계속 남고, (2)만 있으면 이미 오염된 pkl은 못 고친다. 함께 있으면 **반복되는 save/load 사이클에서도** 서로를 되돌리지 않는다 — (1)이 항상 읽기를 방어하므로 (2)가 아직 pkl을 청소하지 못한 한 번의 세션에서도 안전하고, (2)가 결국 pkl 자체를 청소하므로 다음 세션부터는 (1)이 나설 일도 사라진다. → [settings.md](../reference/settings.md), [modules.md](../reference/modules.md).
 

@@ -599,7 +599,7 @@ class MainWindow(QMainWindow, WindowMixin):
         # Whether we need to save or not.
         self.dirty = False
         self._settings_reset_in_progress = False
-
+        self._close_accepted = False
         self._no_selection_slot = False
         self._beginner = True
         self.screencast = "https://youtu.be/p0nR2YsCY_U"
@@ -1351,7 +1351,7 @@ class MainWindow(QMainWindow, WindowMixin):
                     wb.register('chrome', None, wb.BackgroundBrowser(chrome_path))
             try:
                 wb.get('chrome').open(link, new=2)
-            except:
+            except Exception:
                 wb.open(link, new=2)
         elif browser.lower() in wb._browsers:
             wb.get(browser.lower()).open(link, new=2)
@@ -1900,7 +1900,7 @@ class MainWindow(QMainWindow, WindowMixin):
             if self.label_file_format == LabelFileFormat.CREATE_ML:
                 x_min, y_min, x_max, y_max = bounds
             else:
-                x_min, y_min, x_max, y_max = LabelFile.convert_points_to_bnd_box(data['points'])
+                x_min, y_min, x_max, y_max = LabelFile.convert_points_to_bnd_box(data['points'], preserve_positive_edge=self.label_file_format == LabelFileFormat.YOLO)
             width, height = x_max - x_min, y_max - y_min
             if width < 1 or height < 1:
                 reason = 'in this format'
@@ -2431,7 +2431,8 @@ class MainWindow(QMainWindow, WindowMixin):
         return w / self.canvas.pixmap.width()
 
     def closeEvent(self, event):
-        if self._settings_reset_in_progress or self.assist._shutting_down:
+        if self._settings_reset_in_progress or self._close_accepted:
+            self._close_accepted = True
             self.assist.shutdown()
             event.accept()
             return
@@ -2499,6 +2500,7 @@ class MainWindow(QMainWindow, WindowMixin):
         except Exception as error:
             settings.data = previous_settings
             self.error_message('Error saving settings', escape(str(error)))
+        self._close_accepted = True
         event.accept()
 
     def load_recent(self, filename):
@@ -3355,9 +3357,23 @@ class MainWindow(QMainWindow, WindowMixin):
         if not self.close():
             self._settings_reset_in_progress = False
             return
-        self.settings.reset()
+        try:
+            self.settings.reset()
+        except OSError as error:
+            self._settings_reset_in_progress = False
+            self.error_message(
+                'Reset All',
+                'Could not delete settings file: %s. Please restart labelImg manually.'
+                % escape(str(error)))
+            return
         args = [] if getattr(sys, 'frozen', False) else [os.path.abspath(__file__)]
-        QProcess.startDetached(sys.executable, args)
+        result = QProcess.startDetached(sys.executable, args)
+        started = bool(result[0]) if isinstance(result, tuple) else bool(result)
+        if not started:
+            self.error_message(
+                'Reset All',
+                'Settings were reset, but labelImg could not restart automatically. '
+                'Please relaunch labelImg manually.')
 
     def may_continue(self):
         if not self.dirty or self.file_path is None:
@@ -3891,7 +3907,7 @@ def read(filename, default=None):
         reader = QImageReader(filename)
         reader.setAutoTransform(True)
         return reader.read()
-    except:
+    except Exception:
         return default
 
 
@@ -3934,6 +3950,26 @@ def get_main_app(argv=None):
     return app, win
 
 
+def _safe_write_stderr(message):
+    stream = sys.stderr
+    if stream is None:
+        return
+    try:
+        stream.write(message)
+    except Exception:
+        pass
+
+
+def _safe_flush_stdio():
+    for stream in (sys.stdout, sys.stderr):
+        if stream is None:
+            continue
+        try:
+            stream.flush()
+        except Exception:
+            pass
+
+
 def main():
     """construct main app and run it"""
     self_test_report = os.environ.get('LABELIMG_SELF_TEST')
@@ -3943,13 +3979,18 @@ def main():
     app, win = get_main_app(sys.argv)
     service = getattr(win, 'inference_service', None)
     exit_code = app.exec_()
+    if getattr(win, 'dirty', False) and not getattr(win, '_close_accepted', False):
+        _safe_write_stderr(
+            'Warning: labelImg exited with unsaved changes without an accepted close.\n')
+        _safe_flush_stdio()
+        exit_code = exit_code if exit_code != 0 else 1
     if service is None:
         return exit_code
     service.shutdown()
     if not service.wait_for_done(5000):
         # Workers may still hold model or logging locks. Skip Python teardown
         # and Qt's unbounded QThreadPool destructor on this path.
-        os._exit(0)
+        os._exit(exit_code)
     return exit_code
 
 if __name__ == '__main__':

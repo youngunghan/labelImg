@@ -55,7 +55,7 @@ python label_to_csv.py -p test -l /User/test/labels -m txt
 
 - `txt` 모드는 **이미 정규화된 YOLO 좌표**를 가정한다(절대 픽셀 txt를 넣으면 `[0,1]` 클램프로 뭉개진다).
 - 이미지 확장자가 `.jpg`가 아니면(png 등) URI가 어긋난다.
-- 클래스 파일은 **xml 모드에서도 존재해야 한다** — 파일이 없으면 모드와 무관하게 `File: ... not exists`를 출력하고 종료한다(`tools/label_to_csv.py:187-194`). `cd tools` 없이 실행하면 기본 상대경로가 어긋난다.
+- 클래스 파일은 **xml 모드에서도 존재해야 한다** — 파일이 없으면 모드와 무관하게 `File: ... not exists`를 출력하고 종료한다(`tools/label_to_csv.py:188-194`). 기본 클래스 파일은 스크립트 위치 기준으로 해석된다.
 - set 폴더 바로 아래에 **폴더가 아닌 파일**이 섞여 있으면 그 파일은 건너뛴다(각 항목의 자식 경로를 `isdir`로 검사, `tools/label_to_csv.py:206-208`). 그래도 set 폴더 아래에는 클래스 폴더만 두는 것을 권장한다.
 - `-m` 값 검증은 첫 클래스 폴더 처리 시점에야 일어난다(`tools/label_to_csv.py:221-234`). `location` 아래에 순회할 폴더가 없으면 잘못된 모드라도 에러 없이 빈 `res.csv`가 만들어진다.
 - YOLO 클래스 ID가 클래스 목록 범위 밖이면 변환을 거부한다. 클래스 이름은 root classes 파일에서 읽는다.

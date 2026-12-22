@@ -180,15 +180,15 @@ if __name__ == "__main__":
         if os.path.isfile(root_classes):
             args["classes"] = root_classes
         else:
-            args["classes"] = os.path.join("..", "data", "predefined_classes.txt")
+            script_dir = os.path.dirname(os.path.abspath(__file__))
+            args["classes"] = os.path.normpath(os.path.join(script_dir, "..", "data", "predefined_classes.txt"))
             print(f"Warning: using default class file {args['classes']}")
 
     # Load in the defined classes
     if os.path.exists(args["classes"]) is True:
         with codecs.open(args["classes"], 'r', 'utf-8-sig') as f:
             for line in f:
-                line = line.strip()
-                class_labels.append(line)
+                class_labels.append(line.rstrip('\r\n'))
     else:  # Exit if errors occurred
         print(f"File: {args['classes']} not exists")
         exit(1)

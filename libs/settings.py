@@ -34,9 +34,16 @@ class Settings(object):
         try:
             if os.path.exists(self.path):
                 with open(self.path, 'rb') as f:
-                    self.data = pickle.load(f)
-                    return True
-        except:
+                    loaded = pickle.load(f)
+                if not isinstance(loaded, dict):
+                    print('Loading setting failed: expected dict, got %s' % type(loaded).__name__)
+                    self.data = {}
+                    return False
+                self.data = loaded
+                return True
+        except (OSError, pickle.UnpicklingError, EOFError, AttributeError,
+                ImportError, IndexError, KeyError, ValueError, TypeError,
+                OverflowError, RecursionError):
             print('Loading setting failed')
         return False
 

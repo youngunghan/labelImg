@@ -48,9 +48,16 @@ def run_self_test(report_path, get_main_app, bundled_class_file):
 
         if window is not None:
             try:
-                value = window.string_bundle.get_string('openDir')
-                if not value or value == 'openDir':
-                    raise RuntimeError('string bundle did not resolve openDir')
+                required_keys = (
+                    'openDir',
+                    'editDefaultClasses',
+                    'aiModelSettings',
+                    'str5AiModelDisabled',
+                )
+                for key in required_keys:
+                    value = window.string_bundle.get_string(key)
+                    if not value or value == key:
+                        raise RuntimeError('string bundle did not resolve %s' % key)
                 report['strings'] = 'ok'
             except Exception as exc:
                 report['strings'] = 'error: %s' % exc
@@ -94,6 +101,7 @@ def run_self_test(report_path, get_main_app, bundled_class_file):
               and report['main_window'] == 'ok'
               and report['bundled_class_file'] == 'ok'
               and report['strings'] == 'ok'
+              and report['predefined_classes'] > 0
               and (report['ai'] == 'ok' or not ai_required))
     report['passed'] = bool(passed)
     try:

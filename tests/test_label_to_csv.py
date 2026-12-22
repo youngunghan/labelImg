@@ -3,6 +3,7 @@ import pytest
 pytest.importorskip('pandas')
 
 import os
+from pathlib import Path
 import subprocess
 import sys
 from unittest import mock
@@ -127,9 +128,13 @@ def test_default_classes_uses_only_label_root_and_excludes_class_file(tmp_path):
     (nested_location / 'train' / 'class-a' / 'classes.txt').write_text(
         nested_classes.read_text(encoding='utf-8'), encoding='utf-8')
     nested_result = _run_cli(nested_only, nested_location)
-    assert nested_result.returncode != 0
+    assert nested_result.returncode == 0, nested_result.stderr
     assert 'Warning: using default class file' in nested_result.stdout
-    assert not (nested_only / 'res.csv').exists()
+    bundled_first = (Path(__file__).resolve().parents[1] / 'data' / 'predefined_classes.txt').read_text(
+        encoding='utf-8-sig').splitlines()[0]
+    nested_csv = (nested_only / 'res.csv').read_text(encoding='utf-8')
+    assert f',{bundled_first},' in nested_csv
+    assert ',cat,' not in nested_csv
 
     direct_labels = tmp_path / 'direct-labels'
     direct_labels.mkdir()
@@ -200,4 +205,16 @@ def test_cli_converts_bom_label_and_writes_expected_row(tmp_path):
     assert result.returncode == 0, result.stderr
     assert (tmp_path / 'res.csv').read_text(encoding='utf-8').splitlines() == [
         'train,gs://bucket/class-a/image.jpg,cat,0.4,0.4,,,0.6,0.6,,'
+    ]
+
+
+def test_cli_preserves_spaces_in_class_names(tmp_path):
+    location, classes = _make_dataset(
+        tmp_path, {'image.txt': '0 0.5 0.5 0.2 0.2\n'})
+    classes.write_text('  bus  \n', encoding='utf-8')
+    result = _run_cli(tmp_path, location, classes)
+
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / 'res.csv').read_text(encoding='utf-8').splitlines() == [
+        'train,gs://bucket/class-a/image.jpg,  bus  ,0.4,0.4,,,0.6,0.6,,'
     ]

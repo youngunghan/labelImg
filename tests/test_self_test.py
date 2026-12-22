@@ -202,6 +202,50 @@ def test_unresolved_string_id_is_reported_as_error(tmp_path, monkeypatch):
     assert report['passed'] is False
 
 
+def test_zero_predefined_classes_fails_self_test(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import labelImg
+
+    window = SimpleNamespace(
+        label_hist=[],
+        string_bundle=SimpleNamespace(get_string=lambda _string_id: 'resolved value'),
+    )
+    monkeypatch.setenv('LABELIMG_SELF_TEST_REQUIRE_AI', '0')
+    report_path = tmp_path / 'empty-classes.json'
+    result = self_test.run_self_test(
+        report_path, lambda _argv: (None, window), labelImg.bundled_class_file_path())
+    report = json.loads(report_path.read_text(encoding='utf-8'))
+
+    assert result == 1
+    assert report['predefined_classes'] == 0
+    assert report['strings'] == 'ok'
+    assert report['passed'] is False
+
+
+def test_missing_representative_string_key_fails_self_test(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import labelImg
+
+    def get_string(string_id):
+        if string_id == 'aiModelSettings':
+            raise KeyError('Missing string id: aiModelSettings')
+        return 'resolved value'
+
+    window = SimpleNamespace(
+        label_hist=['person'],
+        string_bundle=SimpleNamespace(get_string=get_string),
+    )
+    monkeypatch.setenv('LABELIMG_SELF_TEST_REQUIRE_AI', '0')
+    report_path = tmp_path / 'missing-key.json'
+    result = self_test.run_self_test(
+        report_path, lambda _argv: (None, window), labelImg.bundled_class_file_path())
+    report = json.loads(report_path.read_text(encoding='utf-8'))
+
+    assert result == 1
+    assert 'aiModelSettings' in report['strings']
+    assert report['passed'] is False
+
+
 def test_setup_build_hook_packages_resources_and_predefined_classes(tmp_path):
     pytest.importorskip('setuptools')
     repo_root = Path(__file__).resolve().parents[1]

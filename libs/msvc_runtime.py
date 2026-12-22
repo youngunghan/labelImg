@@ -63,8 +63,13 @@ def preload():
     handles = []
     try:
         process_directory = _process_directory()
-        if process_directory is None or os.path.isfile(os.path.join(process_directory, 'msvcp140.dll')):
+        if process_directory is None:
             return []
+        local_runtime = os.path.join(process_directory, 'msvcp140.dll')
+        if os.path.isfile(local_runtime):
+            local_version = _file_version(local_runtime)
+            if local_version is not None and local_version >= MINIMUM_VERSION:
+                return []
         system_root = os.environ.get('SystemRoot') or os.environ.get('windir') or r'C:\Windows'
         import ctypes
 

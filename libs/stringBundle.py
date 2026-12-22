@@ -5,6 +5,7 @@ if items were added in files in the resources/strings folder,
 then execute "pyrcc5 resources.qrc -o resources.py" in the root directory
 and execute "pyrcc5 ../resources.qrc -o resources.py" in the libs directory
 """
+import codecs
 import re
 import os
 import sys
@@ -18,6 +19,72 @@ except ImportError:
         import sip
         sip.setapi('QVariant', 2)
     from PyQt4.QtCore import *
+
+
+_LOCALE_TAG_RE = re.compile(r'^[A-Za-z]{2,3}(?:[_-](?:[A-Za-z]{2,4}|\d{3}))*$')
+_CHARSET_TOKENS = {'UTF', 'ASCII', 'ANSI', 'EUC', 'ISO', 'KOI', 'CP', 'GB', 'GBK', 'BIG', 'UCS', 'TIS', 'OEM'}
+
+
+def _is_charset_name(base):
+    head = re.split(r'[_-]', base, maxsplit=1)[0].upper()
+    if head in _CHARSET_TOKENS:
+        return True
+    # Reject registered Python charsets (including 2-char names like HZ/US).
+    try:
+        codecs.lookup(base)
+        return True
+    except LookupError:
+        pass
+    return False
+
+
+def _strip_locale_suffixes(value):
+    return value.split('@', 1)[0].split('.', 1)[0].strip()
+
+
+def _normalize_locale(raw):
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    for entry in raw.split(':'):
+        base = _strip_locale_suffixes(entry.strip())
+        if not base or base.upper() in ('C', 'POSIX') or _is_charset_name(base):
+            return None
+        if _LOCALE_TAG_RE.match(base):
+            return base.replace('_', '-')
+        return None
+    return None
+
+
+def _resolve_system_locale():
+    for var in ('LC_ALL', 'LC_CTYPE', 'LANG'):
+        raw = os.environ.get(var, '').strip()
+        if not raw:
+            continue
+        base = _strip_locale_suffixes(raw)
+        if base.upper() in ('C', 'POSIX'):
+            return 'en'
+        normalized = _normalize_locale(raw)
+        return normalized if normalized is not None else 'en'
+    lang_list = os.environ.get('LANGUAGE', '').strip()
+    if lang_list:
+        first_base = _strip_locale_suffixes(lang_list.split(':', 1)[0].strip())
+        if first_base.upper() in ('C', 'POSIX'):
+            return 'en'
+        normalized = _normalize_locale(lang_list)
+        return normalized if normalized is not None else 'en'
+    try:
+        qt_locale = _normalize_locale(QLocale.system().name())
+        if qt_locale is not None:
+            return qt_locale
+    except Exception:
+        pass
+    try:
+        py_locale = _normalize_locale(locale.getlocale()[0])
+        if py_locale is not None:
+            return py_locale
+    except Exception:
+        pass
+    return 'en'
 
 
 class StringBundle:
@@ -34,17 +101,15 @@ class StringBundle:
     @classmethod
     def get_bundle(cls, locale_str=None):
         if locale_str is None:
-            try:
-                locale_str = locale.getdefaultlocale()[0] if locale.getdefaultlocale() and len(
-                    locale.getdefaultlocale()) > 0 else os.getenv('LANG')
-            except:
-                print('Invalid locale')
-                locale_str = 'en'
+            locale_str = _resolve_system_locale()
 
         return StringBundle(cls.__create_key, locale_str)
 
     def get_string(self, string_id):
-        assert(string_id in self.id_to_message), "Missing string id : " + string_id
+        if string_id not in self.id_to_message:
+            raise KeyError(
+                'Missing string id: %s (if running from source, run: '
+                'pyrcc5 -o libs/resources.py resources.qrc)' % string_id)
         return self.id_to_message[string_id]
 
     def __create_lookup_fallback_list(self, locale_str):
@@ -67,12 +132,10 @@ class StringBundle:
             if f.open(QIODevice.ReadOnly | QFile.Text):
                 text = QTextStream(f)
                 text.setCodec("UTF-8")
-
-            while not text.atEnd():
-                line = ustr(text.readLine())
-                key_value = line.split(PROP_SEPERATOR)
-                key = key_value[0].strip()
-                value = PROP_SEPERATOR.join(key_value[1:]).strip().strip('"')
-                self.id_to_message[key] = value
-
-            f.close()
+                while not text.atEnd():
+                    line = ustr(text.readLine())
+                    key_value = line.split(PROP_SEPERATOR)
+                    key = key_value[0].strip()
+                    value = PROP_SEPERATOR.join(key_value[1:]).strip().strip('"')
+                    self.id_to_message[key] = value
+                f.close()

@@ -15,13 +15,13 @@
 - **CSV class inputs.** `label_to_csv` reads the dataset-root `classes.txt` when present, otherwise the bundled root class list; it accepts BOMs and whitespace-separated YOLO rows, and rejects out-of-range class IDs (`tools/label_to_csv.py:34-52, 175-194`).
 - **COCO image binding.** Dataset rows use paths relative to the dataset JSON, bind to the named image, and read annotations by image ID. Ambiguous owners, unresolved identities, and collisions refuse the save with the affected row names. Bare-name rows migrate on first save when uniquely bindable; generated names that are unbindable or collide are refused. Same-file checks use real file identity; network probes stay within the dataset share/remote drive (`libs/coco_io.py:62-93, 212-217, 324-338, 372-386, 478-526, 676-707`).
 - **Release and notices.** CI separates install, test, AI test, and lint jobs; the release workflow uses a fresh pinned build environment, runs tests before packaging, and only publishes for a `v*` tag. The release workflow pins its actions to commit SHAs and sets job permissions (`.github/workflows/release.yml:3-35`). The CI workflow uses version tags and has no permissions block (`.github/workflows/ci.yml:9-163`). The release archive includes the third-party notices and licence texts; the completeness gate checks the manifest. The universal wheel flag was removed. The Linux requirements file now leaves `pyqt5` and `lxml` unpinned.
-- **Sidecar ownership.** A same-stem sidecar that belongs to another image is not loaded or overwritten. Ownership checks account for case-insensitive paths and aliases; zero file IDs are treated as unknown. Dialogs name sharing images. Moving unreadable or empty shared CreateML asks first (`labelImg.py:345-357, 360-416, 2869-2919`).
-- **Change Save Dir and text files.** Change Save Dir asks before discarding edits. Yes saves; No discards edits and reloads the current image from the selected folder. YOLO labels and class files are read as `utf-8-sig`. Staged YOLO writes fsync and retry (`labelImg.py:2521-2553`; `libs/yolo_io.py:15, 112-152, 281-294, 313`).
-- **List navigation.** List mutations reload the intended image after classify, delete, and undo; classify refuses a destination inside the open tree. Empty lists and failed loads leave the list state consistent. After File > Close, Next/Prev move from the closed image's index. A command-line image path that does not exist shows an error dialog. Reset All confirms once and restarts through `sys.executable` (`labelImg.py:2837-2844, 2725-2773, 2184-2194, 3351-3360`).
-- **AI suggestions and names.** Results wait while a label dialog or drawing blocks suggestion updates. Stale results are dropped. Editing a suggestion promotes it to a committed box; this includes a drag that returns to its starting coordinates when the points changed during the gesture. A sibling `classes.txt` supplies positional class names when model metadata is absent; interior blank slots are skipped and the status bar reports `N skipped: blank class name`. Generic `class_N` names are created by the ONNX backend (`libs/inference/yolo_onnx.py:657-658, 889-891, 924-940`).
-- **Shutdown and settings.** Closing waits for inference for a bounded time. Settings are written atomically and restored in memory after a failed write. List changes invalidate cached ranks. A rejected close does not save settings (`labelImg.py:2433-2440, 2497-2502, 3943-3953`; `libs/settings.py:25-31`; `libs/inference/service.py:259-260, 323-326`).
+- **Sidecar ownership.** A same-stem sidecar that belongs to another image is not loaded or overwritten. Ownership checks account for case-insensitive paths and aliases; zero file IDs are treated as unknown. Dialogs name sharing images. Moving unreadable or empty shared CreateML asks first (`labelImg.py:345-357, 360-416, 2871-2921`).
+- **Change Save Dir and text files.** Change Save Dir asks before discarding edits. Yes saves; No discards edits and reloads the current image from the selected folder. YOLO labels and class files are read as `utf-8-sig`. Staged YOLO writes fsync and retry (`labelImg.py:2523-2555`; `libs/yolo_io.py:17, 114-173, 299-314, 335`).
+- **List navigation.** List mutations reload the intended image after classify, delete, and undo; classify refuses a destination inside the open tree. Empty lists and failed loads leave the list state consistent. After File > Close, Next/Prev move from the closed image's index. A command-line image path that does not exist shows an error dialog. Reset All confirms once and restarts through `sys.executable` (`labelImg.py:2839-2846, 2727-2775, 2184-2194, 3353-3376`).
+- **AI suggestions and names.** Results wait while a label dialog or drawing blocks suggestion updates. Stale results are dropped. Editing a suggestion promotes it to a committed box; this includes a drag that returns to its starting coordinates when the points changed during the gesture. A sibling `classes.txt` supplies positional class names when model metadata is absent; interior blank slots are skipped and the status bar reports `N skipped: blank class name`. Generic `class_N` names are created by the ONNX backend (`libs/inference/yolo_onnx.py:665-666, 897-899, 932-948`).
+- **Shutdown and settings.** Closing waits for inference for a bounded time. Settings are written atomically and restored in memory after a failed write. List changes invalidate cached ranks. A rejected close does not save settings (`labelImg.py:2433-2441, 2498-2504, 3979-3994`; `libs/settings.py:25-31`; `libs/inference/service.py:259-260, 323-326`).
 - **Canvas input.** Verify is present in both beginner and advanced toolbar action lists. Canvas rejects drawn boxes smaller than one canvas pixel. Saving checks only new or edited boxes; if format conversion or edge clamping would leave one smaller than one pixel, the error names the box and coordinates and says to resize it. Return only finalises a closable multi-point shape. Key, wheel, selection, coordinate, and square-drawing focus handling were updated (`labelImg.py:991-999, 1896-1914`; `libs/canvas.py:597-614, 632-676`).
-- **Predefined class file.** Source, pip, and frozen installs resolve the default class file differently. Missing explicit paths are not created; the app reports the missing file and loads no classes. Empty class arguments are treated as omitted. Edit Default Classes writes atomically (`labelImg.py:3439-3458, 3460-3517`).
+- **Predefined class file.** Source, pip, and frozen installs resolve the default class file differently. Missing explicit paths are not created; the app reports the missing file and loads no classes. Empty class arguments are treated as omitted. Edit Default Classes writes atomically (`labelImg.py:3455-3474, 3476-3533`).
 - **Menu and action strings.** Fork menu and action text is in the English string bundle, including the canvas Copy here/Move here actions, COCO crowd tooltip, annotation chooser dialog, AI status-bar messages, and uncertainty score label/tooltip; the English text is unchanged. The “No model backend configured” / “Model backend … is unavailable” hints and annotation chooser state words (readable, unreadable, not read, etc.) remain hard-coded. Translations have not yet been supplied.
 
 ### Residual risks / disclosures
@@ -48,13 +48,13 @@
   from the old model are dropped, prior uncertainty scores and ranks are cleared,
   sorted images return to their original order, and the status bar reports this.
   A non-string persisted `model/backend` is ignored with a warning and removed
-  when the app closes (`libs/assist/controller.py:338-360, 185-199`, `labelImg.py:2433-2502`).
+  when the app closes (`libs/assist/controller.py:338-360, 185-199`, `labelImg.py:2433-2504`).
 - If closing is refused (Cancel or a failed save), settings are no longer written
-  (`labelImg.py:2433-2440`).
+  (`labelImg.py:2433-2441`).
 - Delete Image (`Ctrl+Shift+D`) asks for confirmation (default No) and names the
   file, then shows the unsaved-changes prompt. It removes only the image; label
-  files stay (`labelImg.py:2846-2867`). Folder refresh does not prompt a second time
-  (`labelImg.py:2631-2675`).
+  files stay (`labelImg.py:2848-2869`). Folder refresh does not prompt a second time
+  (`labelImg.py:2633-2677`).
 - Double-clicking a file in the list autosaves or shows the unsaved-changes
   prompt before switching. Cancel keeps the current image, edits, and selection
   (`labelImg.py:1440-1472`).
@@ -62,17 +62,17 @@
   refuses the whole undo if a path is occupied or a moved file is missing; no
   files move and history stays available. It checks the original paths, prompts about unsaved changes, then checks the paths again; no files move before the prompt.
   This prevents overwriting a label created at the original path after classify
-  (`labelImg.py:3172-3253`).
+  (`labelImg.py:3174-3255`).
 - Classify (`g`/`b`) checks destination collisions across image and label
   extensions sharing a stem, and moves/renames the image and labels together.
   YOLO copies `classes.txt` byte-for-byte to a fresh destination when the label
   has reader-valid rows; an existing destination dictionary must match every
   class index used by that label or classify is refused before any move. Undo
   removes a copied dictionary only if it is unchanged and no other label needs
-  it (`labelImg.py:2955-3170`, `2869-2919`, `labelImg.py:254-310, 317-333`).
-- YOLO row parsing moved into `parse_yolo_row` (`libs/yolo_io.py:331-339`), so
+  it (`labelImg.py:2957-3172`, `2869-2919`, `labelImg.py:254-310, 317-333`).
+- YOLO row parsing moved into `parse_yolo_row` (`libs/yolo_io.py:364-372`), so
   classify uses the reader's exact rules; reader behaviour is unchanged
-  (`libs/yolo_io.py:306-328`).
+  (`libs/yolo_io.py:326-350`).
 - `libs/__init__.py` now reports `1.8.6+fork.9` (PEP 440 local version). Tags
   replace `+` with `-` after prefixing `v` (`v1.8.6-fork.9`). `release.yml`
   rejects a mismatching tag via `tools/check_release_version.py` and passes the
@@ -268,7 +268,7 @@ fourth `<stem>.json` writer:
   is COCO, a top-level list is CreateML.
 - COCO has no schema slot for `difficult` or `verified`. Both are dropped on write
   and read back `False`; `difficult` is dropped silently. Verify alone posts the
-  status-bar note (`labelImg.py:2702-2723`).
+  status-bar note (`labelImg.py:2704-2725`).
 - COCO is **not** wired into per-image autosave in the sense of writing a
   `<stem>.json` sidecar — it never does that — but `Ctrl+S`/Save As/next-prev
   autosave/verify all merge into the same dataset file, so "I saved but the box isn't
@@ -381,16 +381,16 @@ Effort: **S** small / **M** medium / **L** large.
 
 1. ~~**[M] YOLO reader crash-safety**~~ — **done (2026-07-07)**: missing `classes.txt`
    raises `YoloParseError` → error dialog; malformed lines are skipped and counted
-   (`libs/yolo_io.py:279-328`, `labelImg.py:2310-2312, 2375-2384, 3655-3659`), with regression tests.
+   (`libs/yolo_io.py:299-350`, `labelImg.py:2310-2312, 2375-2384, 3671-3675`), with regression tests.
 2. ~~**[S] Consistent text encodings**~~ — **done (2026-07-08)**: all YOLO and
    CreateML I/O call sites now read/write UTF-8; non-ASCII labels round-trip
    (regression-tested with Korean labels).
 3. ~~**[S] CreateML `verified` read from the wrong entry**~~ — **done (2026-07-08)**:
-   read from the matching entry (`create_ml_io.py:136-147`), with multi-image tests.
-4. ~~**[S] Surface CreateML read errors**~~ — **fixed**: malformed JSON and invalid entries raise a read error rather than appearing as an empty annotation (`libs/create_ml_io.py:14-40`).
-5. ~~**[S] Working *Reset All* restart**~~ — **done**: `reset_all` restarts through `sys.executable` (`labelImg.py:3351-3360`).
+   read from the matching entry (`create_ml_io.py:210-221`), with multi-image tests.
+4. ~~**[S] Surface CreateML read errors**~~ — **fixed**: malformed JSON and invalid entries raise a read error rather than appearing as an empty annotation (`libs/create_ml_io.py:66-94`).
+5. ~~**[S] Working *Reset All* restart**~~ — **done**: `reset_all` restarts through `sys.executable` (`labelImg.py:3353-3376`).
 6. **[S] Revisit the 1-px minimum-coordinate clamp** — boxes drawn at the image edge are
-   silently shifted from 0 to 1 on save (VOC/YOLO path, `libs/labelFile.py:212`), a
+   silently shifted from 0 to 1 on save (VOC/YOLO path, `libs/labelFile.py:219`), a
    2015-era faster-rcnn workaround that degrades edge annotations.
 
 ### Triage workflow
@@ -475,7 +475,7 @@ Effort: **S** small / **M** medium / **L** large.
     cache slot; no segmentation backend implements them yet.
 26. **[S] In-app AI Model Settings dialog** — **done**: **AI menu > Model Settings...**
     (`ModelSettingsDialog`, `libs/assist/settings_dialog.py`) lets a user pick a backend
-    (`사용 안 함` / `YOLO (ONNX)` -- `stub` deliberately not offered, it is a test double
+    (`Disabled` / `YOLO (ONNX)` -- `stub` deliberately not offered, it is a test double
     that a persisted value of it is unconditionally treated as unset, see
     `_LEGACY_IMPLICIT_DEFAULT_BACKEND`) and a `.onnx` path (typed or via
     `QFileDialog.getOpenFileName`, `*.onnx`-filtered `Browse...`). OK validates, persists

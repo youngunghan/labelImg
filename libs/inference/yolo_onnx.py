@@ -594,6 +594,9 @@ def postprocess(raw: Any,
 # Class names
 # ---------------------------------------------------------------------------
 
+MAX_METADATA_CLASS_ID = 10000
+
+
 def parse_names_metadata(value: str) -> List[str]:
     """Class names out of an ONNX ``metadata_props`` entry.
 
@@ -629,6 +632,11 @@ def parse_names_metadata(value: str) -> List[str]:
             logger.warning('Model metadata "names" has non-integer class ids; ignoring it')
             return []
         if not ids:
+            return []
+        if min(ids) < 0 or max(ids) > MAX_METADATA_CLASS_ID:
+            logger.warning(
+                'Model metadata "names" class id out of range [%d..%d]; ignoring it',
+                min(ids), max(ids))
             return []
         return [ids.get(i, 'class_%d' % i) for i in range(max(ids) + 1)]
 
