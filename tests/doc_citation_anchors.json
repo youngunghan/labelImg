@@ -1,8 +1,8 @@
 {
   "FORK_CHANGES.md": {
-    ".github/workflows/ci.yml:9-163": [["jobs:", "--exclude libs/resources.py ."]],
-    ".github/workflows/release.yml:3-35": [["# Master pushes and workflow dispatches build and test the Windows exe.", "python-version: '3.12.10'"]],
-    ".github/workflows/release.yml:48-52": [["- name: Check tag matches version", "run: python tools/check_release_version.py \"$env:RELEASE_REF\""]],
+    ".github/workflows/ci.yml:9-185": [["permissions:", "python -c \"import io, sys; from pathlib import Path; from docutils.core import publish_parts; errs = []; [errs.append((p, s.getvalue())) for p in ('README.rst', 'CONTRIBUTING.rst') for s in (io.StringIO(),) if (publish_parts(Path(p).read_text(encoding='utf-8'), writer_name='html', settings_overrides={'report_level': 2, 'halt_level': 5, 'warning_stream': s}) or True) and s.getvalue().strip()]; print('\\n'.join(f'{p}:\\n{msg}' for p, msg in errs), file=sys.stderr) if errs else None; sys.exit(1 if errs else 0)\""]],
+    ".github/workflows/release.yml:3-43": [["# Master pushes and workflow dispatches build and test the Windows exe.", "python-version: '3.12.10'"]],
+    ".github/workflows/release.yml:56-60": [["- name: Check tag matches version", "run: python tools/check_release_version.py \"$env:RELEASE_REF\""]],
     "labelImg.py:1440-1472": [["def file_item_double_clicked(self, item=None):", "self.status('%s %s' % (self.statusBar().currentMessage(), notice))"]],
     "labelImg.py:1884-1891": [["# THE provisional filter. save_labels is the single choke point every", "canvas_shapes = [shape for shape in self.canvas.shapes if not shape.provisional]"]],
     "labelImg.py:2310-2312, 2375-2384, 3671-3675": [["if selected.read.skipped_lines:", "% (selected.read.skipped_lines, len(selected.read.shapes)))"], ["if selected is not None:", "reported_error = True"], ["def _report_annotation_error(self, path, error):", "% (escape(path, quote=False), escape(str(error), quote=False)))"]],
@@ -207,7 +207,7 @@
     "libs/canvas.py:98-102": [["def set_editing(self, value=True):", "self.de_select_shape()"]]
   },
   "docs/explanation/ml-assist-architecture.md": {
-    ".github/workflows/ci.yml:121-145": [["test-ai:", "run: python -m pytest tests -v"]],
+    ".github/workflows/ci.yml:141-167": [["test-ai:", "run: python -m pytest tests -v"]],
     "labelImg.py:1220-1237": [["def coco_dataset_target(self, file_path=None):", "return os.path.join(ustr(base_dir), COCO_DEFAULT_DATASET_NAME)"]],
     "labelImg.py:1276": [["def set_dirty(self):", "def set_dirty(self):"]],
     "labelImg.py:1286-1297": [["def toggle_actions(self, value=True):", "self.assist.refresh_actions()"]],
@@ -380,8 +380,8 @@
     "libs/shape.py:65": [["self.shape_type = shape_type or Shape.RECT", "self.shape_type = shape_type or Shape.RECT"]],
     "libs/shape.py:85": [["def reach_max_points(self):", "def reach_max_points(self):"]],
     "libs/shape.py:90": [["def add_point(self, point):", "def add_point(self, point):"]],
-    "setup.py:16-19": [["# The [ai] extra sets the Python 3.8 floor because onnxruntime>=1.15 includes", "REQUIRES_PYTHON = '>=3.8'"]],
-    "setup.py:28-30": [["EXTRA_DEP = {", "}"]],
+    "setup.py:15-18": [["# The [ai] extra sets the Python 3.8 floor because onnxruntime>=1.15 includes", "REQUIRES_PYTHON = '>=3.8'"]],
+    "setup.py:27-29": [["EXTRA_DEP = {", "}"]],
     "tests/test_yolo_onnx.py:822-838": [["def content_rect(self, tensor):", "float(cols[-1] + 1), float(rows[-1] + 1))"]],
     "tests/test_yolo_onnx.py:840-853": [["def test_the_paste_offset_is_exactly_the_pad_the_inverse_subtracts(self):", "% (orig, (x1, y1), (pad_x, pad_y)))"]],
     "tests/test_yolo_onnx.py:855-883": [["def test_an_odd_pad_maps_the_pasted_image_back_onto_the_whole_image(self):", "% ((x1, y1, x2, y2), detections[0].box))"]]
@@ -439,7 +439,7 @@
     "libs/inference/yolo_onnx.py:665-666, 897-899, 932-948": [["def generic_class_names(num_classes: int) -> List[str]:", "return ['class_%d' % i for i in range(max(0, int(num_classes)))]"], ["num_classes = self._num_classes_from_output_shape()", "return generic_class_names(num_classes)"], ["def _ensure_class_names(self, shape: Sequence[int]) -> None:", "self.class_names = generic_class_names(num_classes)"]],
     "libs/shape.py:219-223": [["# HAND-ROLLED FIELD WHITELIST: every attribute must be listed here or it", "# would become ground truth behind the user's back."]],
     "libs/shape.py:62": [["self.provisional = False", "self.provisional = False"]],
-    "setup.py:28-30": [["EXTRA_DEP = {", "}"]]
+    "setup.py:27-29": [["EXTRA_DEP = {", "}"]]
   },
   "docs/how-to/export-to-csv.md": {
     "tools/label_to_csv.py:188-194": [["if os.path.exists(args[\"classes\"]) is True:", "exit(1)"]],
@@ -451,9 +451,8 @@
     "labelImg.py:3476-3520": [["def get_persistent_classes_file(self, bundled_default):", "return target"]],
     "labelImg.py:3934-3938": [["argparser = argparse.ArgumentParser()", "args = argparser.parse_args(argv[1:])"]],
     "labelImg.spec:47-79": [["excludes = []", "]"]],
-    "setup.py:16-19": [["# The [ai] extra sets the Python 3.8 floor because onnxruntime>=1.15 includes", "REQUIRES_PYTHON = '>=3.8'"]],
-    "setup.py:28-30": [["EXTRA_DEP = {", "}"]],
-    "setup.py:96": [["# os.system('git push --tags')", "# os.system('git push --tags')"]]
+    "setup.py:15-18": [["# The [ai] extra sets the Python 3.8 floor because onnxruntime>=1.15 includes", "REQUIRES_PYTHON = '>=3.8'"]],
+    "setup.py:27-29": [["EXTRA_DEP = {", "}"]]
   },
   "docs/how-to/more-features.md": {
     "labelImg.py:1242-1252": [["def toggle_advanced_mode(self, value=True):", "self.dock.setFeatures(self.dock.features() ^ self.dock_features)"]],
@@ -525,7 +524,7 @@
     "libs/yolo_io.py:349-350": [["# Caveat: difficult flag is discarded when saved as yolo format.", "self.add_shape(self.classes[index], *bounds, False)"]]
   },
   "docs/reference/modules.md": {
-    ".github/workflows/ci.yml:78-145": [["test:", "run: python -m pytest tests -v"]],
+    ".github/workflows/ci.yml:96-167": [["test:", "run: python -m pytest tests -v"]],
     "labelImg.py:1104": [["def set_format(self, save_format):", "def set_format(self, save_format):"]],
     "labelImg.py:1129": [["def change_format(self):", "def change_format(self):"]],
     "labelImg.py:1129-1140": [["def change_format(self):", "self.set_dirty()"]],
@@ -752,9 +751,9 @@
     "libs/yolo_io.py:281": [["class YoloReader:", "class YoloReader:"]],
     "libs/yolo_io.py:30": [["def parse_yolo_classes(text):", "def parse_yolo_classes(text):"]],
     "libs/zoomWidget.py:10": [["class ZoomWidget(QSpinBox):", "class ZoomWidget(QSpinBox):"]],
-    "setup.py:16-19": [["# The [ai] extra sets the Python 3.8 floor because onnxruntime>=1.15 includes", "REQUIRES_PYTHON = '>=3.8'"]],
-    "setup.py:20": [["REQUIRED_DEP = ['pyqt5', 'lxml']", "REQUIRED_DEP = ['pyqt5', 'lxml']"]],
-    "setup.py:28-30": [["EXTRA_DEP = {", "}"]],
+    "setup.py:15-18": [["# The [ai] extra sets the Python 3.8 floor because onnxruntime>=1.15 includes", "REQUIRES_PYTHON = '>=3.8'"]],
+    "setup.py:19": [["REQUIRED_DEP = ['pyqt5', 'lxml']", "REQUIRED_DEP = ['pyqt5', 'lxml']"]],
+    "setup.py:27-29": [["EXTRA_DEP = {", "}"]],
     "tools/label_to_csv.py:150": [["if __name__ == \"__main__\":", "if __name__ == \"__main__\":"]],
     "tools/label_to_csv.py:18": [["def txt2csv(location, training_dir, path_prefix, class_labels):", "def txt2csv(location, training_dir, path_prefix, class_labels):"]],
     "tools/label_to_csv.py:88": [["def xml2csv(location, training_dir, path_prefix):", "def xml2csv(location, training_dir, path_prefix):"]]

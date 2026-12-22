@@ -18,6 +18,9 @@ cscope*
 *.pkl
 Pipfile
 *.xml
+!tests/**/*.xml
+.pytest_cache/
+.ruff_cache/
 
 # MacOS System-Generated
 .DS_Store

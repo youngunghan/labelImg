@@ -1,7 +1,9 @@
+include CODE_OF_CONDUCT.md
 include CONTRIBUTING.rst
 include HISTORY.rst
 include LICENSE
 include README.rst
+include SECURITY.md
 include pyproject.toml
 
 include resources.qrc
@@ -10,6 +12,7 @@ recursive-include data *
 recursive-include resources *
 recursive-include libs *
 
+exclude libs/resources.py
 recursive-exclude build-tools *
 recursive-exclude tests *
 recursive-exclude * __pycache__

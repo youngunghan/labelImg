@@ -37,9 +37,9 @@
 
 `libs/resources.py`가 없거나 옛 버전이다. 리소스를 다시 컴파일한다:
 ```shell
-pyrcc5 -o libs/resources.py resources.qrc     # PyQt5
+python -m libs.build_resources --force
 ```
-PyQt5는 `pyrcc5`, 구버전 PyQt4는 `pyrcc4`다. 섞으면 안 된다. → [install-and-build.md](install-and-build.md)
+이 포크는 PyQt5와 `libs.build_resources`(SHA-256 스탬프 포함)만 지원한다. 구버전 `pyrcc4`나 직접 `pyrcc5` 호출은 사용하지 않는다(`--check`가 stale로 보고한다). → [install-and-build.md](install-and-build.md)
 
 ### YOLO 라벨 인덱스가 어긋난다
 

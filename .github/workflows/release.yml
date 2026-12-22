@@ -16,6 +16,14 @@ on:
       - 'libs/**'
       - 'data/**'
       - 'resources.qrc'
+      - 'resources/**'
+      - 'requirements/**'
+      - 'third_party_licenses/**'
+      - 'THIRD_PARTY_NOTICES.md'
+      - 'LICENSE'
+      - 'tools/check_release_version.py'
+      - 'tools/release_checksums.py'
+      - 'tests/**'
   workflow_dispatch:
 
 permissions:
@@ -121,7 +129,7 @@ jobs:
             Remove-Item -LiteralPath $dll.FullName
           }
       - name: Build Qt resources
-        run: pyrcc5 -o libs/resources.py resources.qrc
+        run: python -m libs.build_resources --force
       - name: Install test dependencies
         # Keep the four test pins on a path used only by the test step.
         shell: pwsh
@@ -155,15 +163,17 @@ jobs:
           if (-not (Test-Path $env:LABELIMG_SELF_TEST)) { throw 'Self-test report is missing' }
           $report = Get-Content $env:LABELIMG_SELF_TEST -Raw | ConvertFrom-Json
           if ($report.passed -ne $true -or $report.frozen -ne $true -or
+              $report.resources -ne 'ok' -or $report.main_window -ne 'ok' -or
+              $report.strings -ne 'ok' -or $report.predefined_classes -le 0 -or
               $report.ai -ne 'ok' -or $report.bundled_class_file -ne 'ok') {
-            throw 'Self-test did not confirm passed, frozen mode, ONNX runtime, and bundled classes'
+            throw 'Self-test did not confirm passed, resources, main_window, strings, frozen mode, ONNX runtime, and bundled classes'
           }
       - name: Verify artifact and write SHA256
         shell: pwsh
         run: |
           if (-not (Test-Path dist/labelImg.exe)) { exit 1 }
-          (Get-FileHash dist/labelImg.exe -Algorithm SHA256).Hash |
-            Out-File -Encoding ascii dist/labelImg.exe.sha256
+          python tools/release_checksums.py write dist/labelImg.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-Content dist/labelImg.exe.sha256
       - name: Inventory the final exe and collect licences
         shell: pwsh
@@ -631,18 +641,13 @@ jobs:
           if __name__ == '__main__':
               main()
           '@ | python -
-      - name: Verify the three release files and exe checksum
+      - name: Verify the four release files and checksums
         shell: pwsh
         run: |
-          $files = @('dist/labelImg.exe', 'dist/labelImg.exe.sha256', 'dist/labelImg-third-party-notices.zip')
-          foreach ($file in $files) {
-            if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing release file: $file" }
-          }
-          $expected = (Get-Content -LiteralPath 'dist/labelImg.exe.sha256' -Raw).Trim()
-          $actual = (Get-FileHash -LiteralPath 'dist/labelImg.exe' -Algorithm SHA256).Hash
-          if ($expected -notmatch '^[a-f0-9]{64}$' -or $expected -ne $actual) {
-            throw 'The published SHA256 does not match labelImg.exe'
-          }
+          python tools/release_checksums.py write dist/labelImg-third-party-notices.zip
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/release_checksums.py verify dist/labelImg.exe dist/labelImg-third-party-notices.zip
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: labelImg-windows
@@ -650,6 +655,7 @@ jobs:
             dist/labelImg.exe
             dist/labelImg.exe.sha256
             dist/labelImg-third-party-notices.zip
+            dist/labelImg-third-party-notices.zip.sha256
           if-no-files-found: error
 
   publish:
@@ -663,21 +669,42 @@ jobs:
         with:
           name: labelImg-windows
           path: dist
-      - name: Check downloaded exe for corruption
+      - name: Check downloaded release files for corruption
         shell: bash
         run: |
-          expected=$(<dist/labelImg.exe.sha256)
-          expected=${expected%$'\r'}
-          if [[ ! $expected =~ ^[[:xdigit:]]{64}$ ]]; then
-            echo 'Invalid SHA256 in labelImg.exe.sha256' >&2
-            exit 1
-          fi
-          printf '%s  %s\n' "${expected,,}" dist/labelImg.exe | sha256sum --check
+          for artifact in dist/labelImg.exe dist/labelImg-third-party-notices.zip; do
+            if [[ ! -f "$artifact" ]]; then
+              echo "Missing release file: $artifact" >&2
+              exit 1
+            fi
+            if [[ ! -f "${artifact}.sha256" ]]; then
+              echo "Missing checksum file: ${artifact}.sha256" >&2
+              exit 1
+            fi
+            if ! tr -d '\0' < "${artifact}.sha256" | cmp -s - "${artifact}.sha256"; then
+              echo "Invalid NUL byte in ${artifact}.sha256" >&2
+              exit 1
+            fi
+            size=$(wc -c < "${artifact}.sha256")
+            lines=$(wc -l < "${artifact}.sha256")
+            if [[ "$lines" -ne 1 || ( "$size" -ne 65 && "$size" -ne 66 ) ]]; then
+              echo "Invalid SHA256 length in ${artifact}.sha256" >&2
+              exit 1
+            fi
+            expected=$(<"${artifact}.sha256")
+            expected=${expected%$'\r'}
+            if [[ ! $expected =~ ^[a-f0-9]{64}$ ]]; then
+              echo "Invalid SHA256 in ${artifact}.sha256" >&2
+              exit 1
+            fi
+            printf '%s  %s\n' "$expected" "$artifact" | sha256sum --check
+          done
       - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           files: |
             dist/labelImg.exe
             dist/labelImg.exe.sha256
             dist/labelImg-third-party-notices.zip
+            dist/labelImg-third-party-notices.zip.sha256
           fail_on_unmatched_files: true
           generate_release_notes: true

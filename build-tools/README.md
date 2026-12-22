@@ -1,35 +1,13 @@
-### Deploy to PyPI
+# Legacy `build-tools/` (Deprecated)
 
-```
-cd [ROOT]
-sh build-tools/build-for-pypi.sh
-```
+The inherited Python 2 / Qt4 / PyInstaller v2.1 build scripts (`run-in-container.sh`,
+`envsetup.sh`, `build-for-pypi.sh`, `build-windows-binary.sh`,
+`build-ubuntu-binary.sh`, `build-for-macos.sh`) have been removed because this
+fork supports Python 3.8+ and PyQt5 only.
 
-### Build for Ubuntu
+Use the current packaging and release definitions instead:
 
-```
-cd build-tools
-sh run-in-container.sh
-sh envsetup.sh
-sh build-ubuntu-binary.sh
-```
-
-### Build for Windows
-
-```
-cd build-tools
-sh run-in-container.sh
-sh envsetup.sh
-sh build-windows-binary.sh
-```
-
-### Build for macOS High Sierra
-```
-cd build-tools
-./build-for-macos.sh
-```
-
-Note: If there are some problems, try to
-```
-sudo rm -rf virtual-wne venv_wine
-```
+- Build & install guide: [docs/how-to/install-and-build.md](../docs/how-to/install-and-build.md)
+- Windows executable spec: [labelImg.spec](../labelImg.spec)
+- Python packaging metadata: [pyproject.toml](../pyproject.toml) / [setup.py](../setup.py)
+- Release workflow: [.github/workflows/release.yml](../.github/workflows/release.yml)

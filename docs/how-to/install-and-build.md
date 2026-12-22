@@ -6,12 +6,12 @@
 
 ## 의존성
 
-- **Python 3.8 이상**(`setup.py:16-19`). 선택 extra `[ai]`의 `onnxruntime>=1.15` 릴리스 중 Python 3.8용
-  wheel이 있어 pip는 3.8에서 호환되는 이전 버전을 고른다. CI는 Python 3.8, 3.9, 3.12에서 기본 의존성을
+- **Python 3.8 이상**(`setup.py:15-18`). 선택 extra `[ai]`의 `onnxruntime>=1.15` 릴리스 중 Python 3.8용
+  wheel이 있어 pip는 3.8에서 호환되는 이전 버전을 고른다. CI는 Python 3.8, 3.9, 3.12, 3.13에서 기본 의존성을
   설치하고 테스트 스위트를 실행하며, `[ai]`는 3.12에서만 검증한다.
 - `pyqt5`, `lxml`.
 - `requirements/requirements-linux-python3.txt`에는 PyQt5와 lxml 의존성이 버전 고정 없이 적혀 있다.
-- **선택 extra `[ai]`**: `onnxruntime>=1.15`, `numpy`(`setup.py:28-30`, `EXTRA_DEP`). AI 자동 라벨링의
+- **선택 extra `[ai]`**: `onnxruntime>=1.15`, `numpy`(`setup.py:27-29`, `EXTRA_DEP`). AI 자동 라벨링의
   실제 ONNX 모델 백엔드(`libs/inference/yolo_onnx.py`)에만 필요하고 기본 설치(`REQUIRED_DEP`)에는
   들어가지 않는다 — 설치 안 해도 `pyqt5`+`lxml`만으로 앱은 완전히 동작한다. 다만 기본 설치는
   **백엔드가 전혀 설정되지 않은 상태**라 Model Settings 외의 AI 액션은 비활성화돼 있다.
@@ -47,7 +47,7 @@ sudo apt-get install pyqt5-dev-tools
 python3 -m venv .venv
 . .venv/bin/activate
 pip install .
-make qt5py3                 # = pyrcc5 -o libs/resources.py resources.qrc
+make qt5py3                 # = python3 -m libs.build_resources
 python3 labelImg.py
 python3 labelImg.py [IMAGE_PATH] [PRE-DEFINED CLASS FILE] [SAVE_DIR]
 ```
@@ -63,7 +63,7 @@ python3 labelImg.py
 ### Windows
 
 ```shell
-pyrcc5 -o libs/resources.py resources.qrc     # PyQt5는 pyrcc5 (pyrcc4 아님)
+python -m libs.build_resources                    # PyQt5 리소스 컴파일(SHA-256 스탬프)
 python labelImg.py
 python labelImg.py [IMAGE_PATH] [PRE-DEFINED CLASS FILE] [SAVE_DIR]
 ```
@@ -81,7 +81,7 @@ pip install -e ".[ai]"
 labelImg[ai]`(A절)를 실행하면 이 저장소와 무관한 업스트림 패키지를 받게 되므로, extra는
 반드시 위처럼 로컬 체크아웃에서 설치해야 한다. 자세한 사용법은 [auto-label.md](auto-label.md).
 
-> `make qt5py3`이 하는 일은 한 줄이다(`Makefile:23-24`): `pyrcc5 -o libs/resources.py resources.qrc`. 소스 실행·editable 설치는 이 파일이 필요하고, 일반 `pip install .`은 빌드 단계에서 이를 자동 생성한다.
+> `make qt5py3`이 하는 일은 `$(PYTHON) -m libs.build_resources` 실행이다(`Makefile:14-15`). 소스 실행·editable 설치는 이 파일이 필요하고, 일반 `pip install .`은 빌드 단계에서 이를 자동 생성한다.
 
 > 위치 인자 3개는 모두 선택적이다(`labelImg.py:3934-3938`): ① `IMAGE_PATH` — 이미지 폴더 또는 단일 이미지 파일, ② `PRE-DEFINED CLASS FILE` — 클래스 목록 파일(기본 `data/predefined_classes.txt`), ③ `SAVE_DIR` — 어노테이션 저장 폴더. `IMAGE_PATH`가 폴더여도 `SAVE_DIR`는 유효하다 — 시작 시 `open_dir_dialog(silent=True)`가 명령줄 `save_dir`를 `default_save_dir`로 유지한다(`labelImg.py:2595-2622`). 단, 실행 후 메뉴의 Open Dir로 폴더를 열면 `default_save_dir`가 그 폴더로 재설정되므로, 저장 폴더를 따로 쓰려면 Open Dir **이후에** Change Save Dir를 실행해야 한다.
 
@@ -89,21 +89,20 @@ labelImg[ai]`(A절)를 실행하면 이 저장소와 무관한 업스트림 패�
 
 | 타겟 | 동작 |
 |---|---|
-| `make qt5py3` (= `qt5`) | `pyrcc5`로 리소스 컴파일 |
-| `make testpy3` | `python3 -m pytest tests` |
+| `make qt5py3` (= `qt5`) | `$(PYTHON) -m libs.build_resources`로 SHA-256 스탬프 리소스 컴파일 |
+| `make testpy3` | `$(PYTHON) -m pytest tests` |
 | `make all` | `qt5` + `test` |
-| `make clean` | `~/.labelImgSettings.pkl`, `*.pyc`, `dist`, `labelImg.egg-info`, `__pycache__`, `build` 삭제 |
-| `make qt4py2` / `qt4py3` | (구) PyQt4용 `pyrcc4` — 레거시 |
+| `make clean` | 저장소 내부 `build`, `dist`, `labelImg.egg-info`, `libs/resources.py`, `__pycache__`, `.pytest_cache`, `.ruff_cache` 삭제 (`~/.labelImgSettings.pkl` 미삭제) |
 
 ## D. 단일 실행파일(pyinstaller)
 
 ```shell
 pip install pyinstaller
-pyrcc5 -o libs/resources.py resources.qrc
+python -m libs.build_resources --force
 pyinstaller labelImg.spec
 ```
 
-spec은 `data/`와 onnxruntime 런타임을 번들한다. 릴리스 workflow는 빌드한 exe를 최대 180초 실행해 self-test를 수행하고, frozen 모드와 AI 추론 성공을 확인한다. macOS는 `setup.py`의 `py2app` 경로로 `.app`을 만들 수 있다(`build-tools/build-for-macos.sh`).
+spec은 `data/`와 onnxruntime 런타임을 번들한다. 릴리스 workflow는 빌드한 exe를 최대 180초 실행해 self-test를 수행하고, frozen 모드와 AI 추론 성공을 확인한다. macOS는 별도로 `py2app`을 설치한 환경에서 `setup.py`의 `py2app` 경로로 `.app`을 만들 수 있다(구 `build-tools/build-for-macos.sh` 스크립트는 제거됨).
 
 `LABELIMG_SELF_TEST` 환경 변수에 JSON 보고서 경로를 지정하면 Qt 리소스, 메인 창, 문자열, 번들 `predefined_classes.txt`, ONNX 추론을 검사한다. 보고서의 `bundled_class_file`은 파일이 있고 비어 있지 않을 때 `ok`이며, ONNX 모델은 onnxruntime의 `datasets/mul_1.onnx` 데이터 파일 경로에서 찾는다(없으면 AI 상태를 `error:`로 기록). 종료 코드는 성공 0, 검사 실패 1, 보고서 쓰기 실패 2이며, `LABELIMG_SELF_TEST_REQUIRE_AI=1`이면 ONNX 검사가 필수다.
 
@@ -164,6 +163,6 @@ pytest를 먼저 설치해야 한다(`pip install pytest`).
 
 ## F. 패키징/배포(PyPI)
 
-`setup.py`가 버전을 `libs/__init__.py`(현재 `1.8.6+fork.10`)에서 동적으로 읽고, 콘솔 스크립트 진입점 `labelImg=labelImg.labelImg:main`을 등록한다. 배포는 `make pip_upload`(= `python3 setup.py upload`, `UploadCommand`가 sdist/bdist_wheel 빌드 후 twine upload + git tag — 로컬 태그만 생성하며, `git push --tags`는 `setup.py:96`에서 주석 처리돼 원격에 푸시되지 않는다). 릴리스 워크플로는 버전의 `+`를 `-`로 바꾸고 앞에 `v`를 붙인 태그와 일치하지 않으면 릴리스를 중단한다(`v`/`V` 허용).
+`setup.py`가 버전을 `libs/__init__.py`(현재 `1.8.6+fork.10`)에서 동적으로 읽고, 콘솔 스크립트 진입점 `labelImg=labelImg.labelImg:main`을 등록한다. 구 `UploadCommand` / `make pip_upload`는 제거되었다. 릴리스 워크플로는 버전의 `+`를 `-`로 바꾸고 앞에 `v`를 붙인 태그와 일치하지 않으면 릴리스를 중단하며(`v`/`V` 허용), `dist/labelImg.exe`와 `dist/labelImg-third-party-notices.zip` 모두에 대해 소문자 SHA-256 체크섬(`tools/release_checksums.py`)을 생성·검증한다.
 
 관련: [../explanation/architecture.md](../explanation/architecture.md)(리소스 파이프라인) · [reset-and-troubleshoot.md](reset-and-troubleshoot.md)

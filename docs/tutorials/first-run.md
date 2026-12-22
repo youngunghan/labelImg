@@ -20,7 +20,7 @@ labelImg
 소스에서 실행하려면(이 저장소) → [../how-to/install-and-build.md](../how-to/install-and-build.md). Windows에서 소스 실행 시 먼저 리소스를 컴파일해야 한다:
 
 ```shell
-pyrcc5 -o libs/resources.py resources.qrc
+python -m libs.build_resources
 python labelImg.py
 ```
 

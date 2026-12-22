@@ -1,9 +1,8 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
 
-from setuptools import setup, find_packages, Command
+from setuptools import setup, find_packages
 from sys import platform as _platform
-from shutil import rmtree
 from setuptools.command.build_py import build_py as _build_py
 import sys
 import os
@@ -15,7 +14,7 @@ from libs.build_resources import compile_qt_resources
 NAME = 'labelImg'
 # The [ai] extra sets the Python 3.8 floor because onnxruntime>=1.15 includes
 # 3.8 wheels. On Python 3.8, pip picks an older compatible release.
-# CI pip-installs base dependencies and runs the suite on 3.8, 3.9, and 3.12 ([ai] on 3.12 only).
+# CI pip-installs base dependencies and runs the suite on 3.8, 3.9, 3.12, and 3.13 ([ai] on 3.12 only).
 REQUIRES_PYTHON = '>=3.8'
 REQUIRED_DEP = ['pyqt5', 'lxml']
 # `pip install -e ".[ai]"`: what the ONNX model backends (libs/inference/yolo_onnx.py)
@@ -30,25 +29,16 @@ EXTRA_DEP = {
 }
 about = {}
 
-with open(os.path.join(here, 'libs', '__init__.py')) as f:
+with open(os.path.join(here, 'libs', '__init__.py'), encoding='utf-8') as f:
     exec(f.read(), about)
 
-with open("README.rst", "rb") as readme_file:
-    readme = readme_file.read().decode("UTF-8")
+with open(os.path.join(here, 'README.rst'), encoding='utf-8') as readme_file:
+    readme = readme_file.read()
 
-with open("HISTORY.rst", "rb") as history_file:
-    history = history_file.read().decode("UTF-8")
+with open(os.path.join(here, 'HISTORY.rst'), encoding='utf-8') as history_file:
+    history = history_file.read()
 
-# OS specific settings
-SET_REQUIRES = []
-if _platform == "linux" or _platform == "linux2":
-   # linux
-   print('linux')
-elif _platform == "darwin":
-   # MAC OS X
-   SET_REQUIRES.append('py2app')
-
-required_packages = find_packages()
+required_packages = find_packages(exclude=('tests', 'tests.*', 'build-tools', 'tools'))
 required_packages.append('labelImg')
 
 APP = [NAME + '.py']
@@ -57,45 +47,12 @@ OPTIONS = {
     'iconfile': 'resources/icons/app.icns'
 }
 
-class UploadCommand(Command):
-    """Support setup.py upload."""
-
-    description=readme + '\n\n' + history,
-
-    user_options = []
-
-    @staticmethod
-    def status(s):
-        """Prints things in bold."""
-        print('\033[1m{0}\033[0m'.format(s))
-
-    def initialize_options(self):
-        pass
-
-    def finalize_options(self):
-        pass
-
-    def run(self):
-        try:
-            self.status('Removing previous builds…')
-            rmtree(os.path.join(here, 'dist'))
-        except OSError:
-            self.status('Fail to remove previous builds..')
-            pass
-
-        self.status('Building Source and Wheel distribution…')
-        os.system(
-            '{0} setup.py sdist bdist_wheel'.format(sys.executable))
-
-        self.status('Uploading the package to PyPI via Twine…')
-        os.system('twine upload dist/*')
-
-        self.status('Pushing git tags…')
-        os.system('git tag -d v{0}'.format(about['__version__']))
-        os.system('git tag v{0}'.format(about['__version__']))
-        # os.system('git push --tags')
-
-        sys.exit()
+extra_setup_kwargs = {}
+if _platform == 'darwin' and 'py2app' in sys.argv:
+    # py2app is only used for dedicated manual macOS .app bundle builds, never
+    # for PEP 517 isolated sdist/wheel builds.
+    extra_setup_kwargs['app'] = APP
+    extra_setup_kwargs['options'] = {'py2app': OPTIONS}
 
 
 class BuildPyCommand(_build_py):
@@ -109,14 +66,20 @@ class BuildPyCommand(_build_py):
 
 
 setup(
-    app=APP,
     name=NAME,
     version=about['__version__'],
     description="LabelImg is a graphical image annotation tool and label object bounding boxes in images",
     long_description=readme + '\n\n' + history,
+    long_description_content_type='text/x-rst',
     author="TzuTa Lin",
     author_email='tzu.ta.lin@gmail.com',
-    url='https://github.com/tzutalin/labelImg',
+    url='https://github.com/youngunghan/labelImg',
+    project_urls={
+        'Source': 'https://github.com/youngunghan/labelImg',
+        'Issues': 'https://github.com/youngunghan/labelImg/issues',
+        'Changelog': 'https://github.com/youngunghan/labelImg/blob/master/FORK_CHANGES.md',
+        'Upstream': 'https://github.com/HumanSignal/labelImg',
+    },
     python_requires=REQUIRES_PYTHON,
     package_dir={'labelImg': '.'},
     packages=required_packages,
@@ -143,13 +106,11 @@ setup(
         'Programming Language :: Python :: 3.10',
         'Programming Language :: Python :: 3.11',
         'Programming Language :: Python :: 3.12',
+        'Programming Language :: Python :: 3.13',
     ],
     package_data={'labelImg': ['data/predefined_classes.txt']},
-    options={'py2app': OPTIONS},
-    setup_requires=SET_REQUIRES,
-    # $ setup.py publish support.
     cmdclass={
-        'upload': UploadCommand,
         'build_py': BuildPyCommand,
-    }
+    },
+    **extra_setup_kwargs,
 )

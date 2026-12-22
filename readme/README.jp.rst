@@ -87,7 +87,7 @@ VirtualenvはQtとPythonのバージョン衝突問題を解消できます。
     [任意で] rm -rf build dist; python setup.py py2app -A;mv "dist/labelImg.app" /Applications
 
 
-注意：最後のコマンドを実行すると、/ApplicationsフォルダにSVGアイコンを含む.appファイルが生成されます。build-tools/build-for-macos.shというスクリプトの仕様も検討してください。
+注意：最後のコマンドを実行すると、/Applicationsフォルダにアイコンを含む.appファイルが生成されます（旧スクリプト ``build-tools/build-for-macos.sh`` は削除済みです）。
 
 
 Windowsの場合

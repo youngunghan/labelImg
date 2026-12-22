@@ -124,7 +124,7 @@ Canvas는 윈도우에 **9개 시그널**로 보고한다(`libs/canvas.py:24-33`
 
 ## 리소스 파이프라인
 
-아이콘 PNG와 다국어 `strings*.properties`는 `resources.qrc` 매니페스트에 묶여 `pyrcc5 -o libs/resources.py resources.qrc`(= `make qt5py3`)로 `libs/resources.py`에 임베드된다. 런타임에 `MainWindow`는 아이콘을, `StringBundle`은 문자열을 `:/...` 경로로 읽는다. → [../how-to/install-and-build.md](../how-to/install-and-build.md)
+아이콘 PNG와 다국어 `strings*.properties`는 `resources.qrc` 매니페스트에 묶여 `python -m libs.build_resources`(= `make qt5py3`)로 SHA-256 스탬프와 함께 `libs/resources.py`에 임베드된다. 런타임에 `MainWindow`는 아이콘을, `StringBundle`은 문자열을 `:/...` 경로로 읽는다. → [../how-to/install-and-build.md](../how-to/install-and-build.md)
 
 ## 진입점
 

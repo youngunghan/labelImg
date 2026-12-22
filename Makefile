@@ -1,35 +1,20 @@
 # ex: set ts=8 noet:
 
+PYTHON ?= python3
+
 all: qt5 test
 
 test: testpy3
 
-testpy2:
-	python -m pytest tests
-
 testpy3:
-	python3 -m pytest tests
-
-qt4: qt4py2
+	$(PYTHON) -m pytest tests
 
 qt5: qt5py3
 
-qt4py2:
-	pyrcc4 -py2 -o libs/resources.py resources.qrc
-
-qt4py3:
-	pyrcc4 -py3 -o libs/resources.py resources.qrc
-
 qt5py3:
-	pyrcc5 -o libs/resources.py resources.qrc
+	$(PYTHON) -m libs.build_resources
 
 clean:
-	rm -rf ~/.labelImgSettings.pkl *.pyc dist labelImg.egg-info __pycache__ build
+	rm -rf build dist labelImg.egg-info libs/resources.py __pycache__ .pytest_cache .ruff_cache
 
-pip_upload:
-	python3 setup.py upload
-
-long_description:
-	restview --long-description
-
-.PHONY: all
+.PHONY: all test testpy3 qt5 qt5py3 clean
