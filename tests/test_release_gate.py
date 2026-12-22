@@ -433,8 +433,19 @@ def test_release_workflow_provenance_and_finalization_gate():
     assert 'tools/select_msvc_redist.py' in rel_text
     assert 'tools/finalize_icon_and_cleanup.py' in rel_text
     assert 'python tools/finalize_icon_and_cleanup.py --check' in rel_text
-    assert "if ($env:RELEASE_REF -like 'refs/tags/v*')" in rel_text
-    assert '$global:LASTEXITCODE = 0' in rel_text
+    assert '$global:LASTEXITCODE = 0' not in rel_text
+    assert 'non-tag builds continue' not in rel_text
+    gate_marker = '      - name: Check icon and dormant-notice finalization\n'
+    assert gate_marker in rel_text
+    gate_block = rel_text.split(gate_marker, 1)[1].split('\n      - name:', 1)[0]
+    gate_lines = [line.strip() for line in gate_block.splitlines() if line.strip()]
+    assert gate_lines == [
+        'shell: pwsh',
+        'run: python tools/finalize_icon_and_cleanup.py --check',
+    ], f'Unexpected finalization gate step lines: {gate_lines!r}'
+    assert not any(line.startswith('if:') for line in gate_lines)
+    assert not any(line.startswith('continue-on-error:') for line in gate_lines)
+    assert 'if (' not in gate_block
     assert 'System32\\msvcp140.dll' not in rel_text
 
     head = 'a' * 40

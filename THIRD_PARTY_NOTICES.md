@@ -109,16 +109,9 @@ alone and requires independent review before public redistribution.
 ## Application icon artwork and dormant notice cleanup
 
 `resources/icons/app.svg` is an original geometric icon authored for this fork
-and licensed under the MIT License. Replacing the legacy binary icons
-(`resources/icons/app.png` and `resources/icons/app.icns`) from `app.svg` and
-removing the dormant `third_party_licenses/sqlite-3.49.1.0/sqlite3.h` header
-(and its `SOURCES.tsv` row) are performed by running:
-
-```shell
-python tools/finalize_icon_and_cleanup.py
-python -m libs.build_resources --force
-```
-
-Tag-triggered release builds in `.github/workflows/release.yml` run
-`python tools/finalize_icon_and_cleanup.py --check` before packaging and fail
-closed if those binary icons or the dormant header cleanup are still pending.
+and licensed under the MIT License. The binary icons (`resources/icons/app.png`
+and `resources/icons/app.icns`) have been rendered from `app.svg`, and the
+dormant `third_party_licenses/sqlite-3.49.1.0/sqlite3.h` header (along with its
+`SOURCES.tsv` row) has been removed via `tools/finalize_icon_and_cleanup.py`.
+`.github/workflows/release.yml` unconditionally enforces
+`python tools/finalize_icon_and_cleanup.py --check` before packaging.

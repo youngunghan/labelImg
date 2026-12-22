@@ -135,8 +135,8 @@ python.org Python on Windows에서 다른 코드가 onnxruntime보다 먼저 PyQ
 
 아이콘 소스(`resources/icons/app.svg`)는 MIT 라이선스 원본 기하 SVG이며, 바이너리 `app.png`/`app.icns` 재생성과
 휴면 `third_party_licenses/sqlite-3.49.1.0/sqlite3.h` 및 `SOURCES.tsv` 행 정리는
-`python tools/finalize_icon_and_cleanup.py` 후 `python -m libs.build_resources --force`로 수행한다.
-`release.yml`의 태그(`refs/tags/v*`) 빌드는 패키징 전에 `python tools/finalize_icon_and_cleanup.py --check`를 강제 통과시킨다.
+`python tools/finalize_icon_and_cleanup.py` 후 `python -m libs.build_resources --force`로 완료되었다.
+`release.yml`의 모든 빌드는 패키징 전에 `python tools/finalize_icon_and_cleanup.py --check`를 무조건 강제 통과시킨다.
 
 `collect_all('onnxruntime')`으로 통째로 긁는 방식은 시도했지만 빌드 자체가 깨진다: 그 방식이 함께 끌어오는
 `onnxruntime.transformers.torch_onnx_export_helper`(`import torch` 포함)를 PyInstaller가 정적 분석하려는

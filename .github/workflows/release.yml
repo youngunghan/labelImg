@@ -114,18 +114,7 @@ jobs:
         run: python tools/select_msvc_redist.py --github-env "$env:GITHUB_ENV" --github-path "$env:GITHUB_PATH" --clean-pyqt5
       - name: Check icon and dormant-notice finalization
         shell: pwsh
-        env:
-          RELEASE_REF: ${{ github.ref }}
-        run: |
-          python tools/finalize_icon_and_cleanup.py --check
-          if ($LASTEXITCODE -ne 0) {
-            if ($env:RELEASE_REF -like 'refs/tags/v*') {
-              throw 'Finalization check failed on a release tag; run tools/finalize_icon_and_cleanup.py before tagging.'
-            }
-            Write-Output '::warning::Icon/sqlite3.h finalization is still pending; non-tag builds continue, tag releases are blocked.'
-            $global:LASTEXITCODE = 0
-            exit 0
-          }
+        run: python tools/finalize_icon_and_cleanup.py --check
       - name: Build Qt resources
         run: python -m libs.build_resources --force
       - name: Install test dependencies

@@ -467,11 +467,9 @@ Related and additional tools
 2. `ImageNet Utils <https://github.com/tzutalin/ImageNet_Utils>`__ to
    download image, create a label text for machine learning, etc
 3. `Generating the PASCAL VOC TFRecord files <https://github.com/tensorflow/models/blob/4f32535fe7040bb1e429ad0e3c948a492a89482d/research/object_detection/g3doc/preparing_inputs.md#generating-the-pascal-voc-tfrecord-files>`__
-4. Application icon: original MIT-licensed geometric SVG source in
-   ``resources/icons/app.svg``. Legacy binary ``app.png`` / ``app.icns`` remain
-   pending replacement via ``python tools/finalize_icon_and_cleanup.py`` and
-   are still based on the `Icon by Nick Roach (GPL) <https://www.elegantthemes.com/>`__
-   until regenerated.
+4. Application icon: original MIT-licensed geometric icon in
+   ``resources/icons/app.svg``, with binary ``app.png`` and ``app.icns``
+   rendered from it via ``tools/finalize_icon_and_cleanup.py``.
 5. `Setup python development in vscode <https://tzutalin.blogspot.com/2019/04/set-up-visual-studio-code-for-python-in.html>`__
 6. `The link of this project on iHub platform <https://code.ihub.org.cn/projects/260/repository/labelImg>`__
 7. `Convert annotation files to CSV format or format for Google Cloud AutoML <https://github.com/tzutalin/labelImg/tree/master/tools>`__

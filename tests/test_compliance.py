@@ -323,14 +323,28 @@ def test_third_party_notices_and_readme_disclosures():
         'tools/finalize_icon_and_cleanup.py',
         'does not self-host',
         '§4(d)(0)',
+        'have been rendered from `app.svg`',
+        'has been removed via `tools/finalize_icon_and_cleanup.py`',
+        'unconditionally enforces',
     ):
         assert required in notices, f'Missing disclosure in THIRD_PARTY_NOTICES.md: {required}'
+    assert 'still pending' not in notices.lower()
+    assert 'remain pending' not in notices.lower()
 
     readme = (REPO_ROOT / 'README.rst').read_text(encoding='utf-8')
-    assert 'Nick Roach' in readme
-    assert 'pending replacement' in readme
+    readme_ws = ' '.join(readme.split())
+    assert 'Nick Roach' not in readme
+    assert 'pending replacement' not in readme
     assert 'kept in\nthe repository only' not in readme
     assert 'THIRD_PARTY_NOTICES.md' in readme
     assert 'GPL v3' in readme
+    assert 'with binary ``app.png`` and ``app.icns`` rendered from it via ``tools/finalize_icon_and_cleanup.py``.' in readme_ws
     assert 'resources/icons/app.svg' in readme
+    assert 'app.png' in readme
+    assert 'app.icns' in readme
     assert 'tools/finalize_icon_and_cleanup.py' in readme
+
+
+def test_repo_icons_and_sources_are_finalized():
+    tool = _load_tool('finalize_icon_and_cleanup')
+    assert tool.main(['--repo-root', str(REPO_ROOT), '--check']) == 0
