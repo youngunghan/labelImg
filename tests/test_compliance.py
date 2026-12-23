@@ -348,3 +348,209 @@ def test_third_party_notices_and_readme_disclosures():
 def test_repo_icons_and_sources_are_finalized():
     tool = _load_tool('finalize_icon_and_cleanup')
     assert tool.main(['--repo-root', str(REPO_ROOT), '--check']) == 0
+
+
+def _make_square_rgba(size=32):
+    bg = bytes((30, 40, 60, 255))
+    fg = bytes((20, 180, 120, 255))
+    buf = bytearray(size * size * 4)
+    for y in range(size):
+        for x in range(size):
+            color = fg if (8 <= x <= 23 and 8 <= y <= 23) else bg
+            idx = (y * size + x) * 4
+            buf[idx:idx + 4] = color
+    return bytes(buf)
+
+
+def _set_px(buf, size, x, y, delta):
+    idx = (y * size + x) * 4
+    for ch, d in enumerate(delta):
+        buf[idx + ch] = max(0, min(255, buf[idx + ch] + d))
+
+
+def test_rgba_matches_downscaled_allows_edge_aa_and_enforces_bounds():
+    tool = _load_tool('finalize_icon_and_cleanup')
+    size = 32
+    expected = _make_square_rgba(size)
+    edge_coords = [
+        (x, y)
+        for y in range(size)
+        for x in range(size)
+        if any(
+            (expected[(ny * size + nx) * 4:(ny * size + nx) * 4 + 4]
+             != expected[(y * size + x) * 4:(y * size + x) * 4 + 4])
+            for dy in (-1, 0, 1)
+            for dx in (-1, 0, 1)
+            for nx, ny in ((x + dx, y + dy),)
+            if 0 <= nx < size and 0 <= ny < size
+        )
+    ]
+    assert len(edge_coords) >= 60
+
+    # Exact match passes.
+    ok, stats = tool._rgba_matches_downscaled(expected, expected, size)
+    assert ok is True
+    assert stats['mean_abs'] == 0.0
+    assert stats['flat_violations'] == 0
+    assert stats['edge_violations'] == 0
+    assert stats['differing_ratio'] == 0.0
+
+    # Edge-only AA jitter (+1..+4 on 10 edge pixels) passes.
+    aa = bytearray(expected)
+    for i, (x, y) in enumerate(edge_coords[:10]):
+        step = (i % 4) + 1
+        _set_px(aa, size, x, y, (step, step, 0, 0))
+    ok, stats = tool._rgba_matches_downscaled(bytes(aa), expected, size)
+    assert ok is True
+    assert stats['flat_violations'] == 0
+    assert stats['edge_violations'] == 0
+    assert 0 < stats['max_edge_diff'] <= 4
+    assert stats['mean_abs'] <= tool.IC07_MAX_MEAN_ABS_CHANNEL_DIFF
+    assert stats['differing_ratio'] <= tool.IC07_MAX_DIFFERING_EDGE_PIXEL_RATIO
+
+    # Single flat interior pixel perturbed by +1 fails.
+    flat_1 = bytearray(expected)
+    _set_px(flat_1, size, 0, 0, (1, 0, 0, 0))
+    ok, stats = tool._rgba_matches_downscaled(bytes(flat_1), expected, size)
+    assert ok is False
+    assert stats['flat_violations'] == 1
+    assert stats['max_flat_diff'] == 1
+
+    # Localized 4x4 contrasting patch on flat interior fails.
+    flat_patch = bytearray(expected)
+    for py in range(1, 5):
+        for px in range(1, 5):
+            _set_px(flat_patch, size, px, py, (120, 0, 0, 0))
+    ok, stats = tool._rgba_matches_downscaled(bytes(flat_patch), expected, size)
+    assert ok is False
+    assert stats['flat_violations'] == 16
+
+    # Localized 4x4 contrasting patch straddling edge fails.
+    edge_patch = bytearray(expected)
+    for py in range(7, 11):
+        for px in range(12, 16):
+            _set_px(edge_patch, size, px, py, (120, 0, 0, 0))
+    ok, stats = tool._rgba_matches_downscaled(bytes(edge_patch), expected, size)
+    assert ok is False
+    assert stats['edge_violations'] > 0
+
+    # Single edge pixel perturbed by +5 fails.
+    ex, ey = edge_coords[0]
+    edge_5 = bytearray(expected)
+    _set_px(edge_5, size, ex, ey, (5, 0, 0, 0))
+    ok, stats = tool._rgba_matches_downscaled(bytes(edge_5), expected, size)
+    assert ok is False
+    assert stats['edge_violations'] == 1
+    assert stats['max_edge_diff'] == 5
+    assert stats['flat_violations'] == 0
+
+    # Aggregate differing_ratio > 0.05 (52 edge px +1 on R only, mean_abs <= 0.05) fails.
+    ratio_fail = bytearray(expected)
+    for x, y in edge_coords[:52]:
+        _set_px(ratio_fail, size, x, y, (1, 0, 0, 0))
+    ok, stats = tool._rgba_matches_downscaled(bytes(ratio_fail), expected, size)
+    assert ok is False
+    assert stats['flat_violations'] == 0
+    assert stats['edge_violations'] == 0
+    assert stats['mean_abs'] <= tool.IC07_MAX_MEAN_ABS_CHANNEL_DIFF
+    assert stats['differing_ratio'] > tool.IC07_MAX_DIFFERING_EDGE_PIXEL_RATIO
+
+    # Aggregate mean_abs > 0.05 (40 edge px +4/+4/+4/-4, differing_ratio <= 0.05) fails.
+    mean_fail = bytearray(expected)
+    for x, y in edge_coords[:40]:
+        _set_px(mean_fail, size, x, y, (4, 4, 4, -4))
+    ok, stats = tool._rgba_matches_downscaled(bytes(mean_fail), expected, size)
+    assert ok is False
+    assert stats['flat_violations'] == 0
+    assert stats['edge_violations'] == 0
+    assert stats['differing_ratio'] <= tool.IC07_MAX_DIFFERING_EDGE_PIXEL_RATIO
+    assert stats['mean_abs'] > tool.IC07_MAX_MEAN_ABS_CHANNEL_DIFF
+
+    # Invalid sizes and mismatched buffer lengths raise FinalizeError.
+    with pytest.raises(tool.FinalizeError):
+        tool._rgba_matches_downscaled(b'', b'', 0)
+    with pytest.raises(tool.FinalizeError):
+        tool._rgba_matches_downscaled(expected[:-1], expected, size)
+    with pytest.raises(tool.FinalizeError):
+        tool._rgba_matches_downscaled(expected, expected[:-4], size)
+
+
+def _rgba_to_png_bytes(tool, rgba, size):
+    img = QImage(rgba, size, size, size * 4, QImage.Format_RGBA8888).copy()
+    return tool.image_to_png_bytes(img)
+
+
+def test_check_finalized_keeps_png_and_ic08_exact_and_bounds_ic07(tmp_path):
+    tool = _load_tool('finalize_icon_and_cleanup')
+    icons, _licenses, _sqlite_dir, _raw = _setup_finalize_fixture(tmp_path)
+    assert tool.main(['--repo-root', str(tmp_path)]) == 0
+    assert tool.check_finalized(tmp_path) == []
+
+    orig_png = (icons / 'app.png').read_bytes()
+    orig_icns = (icons / 'app.icns').read_bytes()
+    orig_chunks = tool.parse_icns_chunks(orig_icns)
+
+    # +1 channel tweak on app.png must fail (remains pixel-exact).
+    png_rgba = bytearray(tool._decode_png_rgba(orig_png, 256))
+    _set_px(png_rgba, 256, 0, 0, (1, 0, 0, 0))
+    (icons / 'app.png').write_bytes(_rgba_to_png_bytes(tool, bytes(png_rgba), 256))
+    probs = tool.check_finalized(tmp_path)
+    assert any('app.png pixels do not match' in p for p in probs)
+    (icons / 'app.png').write_bytes(orig_png)
+
+    # +1 channel tweak on ic08 must fail (remains pixel-exact).
+    ic08_rgba = bytearray(tool._decode_png_rgba(orig_chunks[b'ic08'], 256))
+    _set_px(ic08_rgba, 256, 0, 0, (1, 0, 0, 0))
+    (icons / 'app.icns').write_bytes(tool.build_icns_bytes([
+        (b'ic07', orig_chunks[b'ic07']),
+        (b'ic08', _rgba_to_png_bytes(tool, bytes(ic08_rgba), 256)),
+    ]))
+    probs = tool.check_finalized(tmp_path)
+    assert any('ic08 pixels do not match' in p for p in probs)
+
+    # Find one edge pixel in ic07 and verify +1 passes.
+    ic07_orig_rgba = tool._decode_png_rgba(orig_chunks[b'ic07'], 128)
+    edge_xy = None
+    for y in range(1, 127):
+        for x in range(1, 127):
+            c = ic07_orig_rgba[(y * 128 + x) * 4:(y * 128 + x) * 4 + 4]
+            if any(
+                ic07_orig_rgba[((y + dy) * 128 + (x + dx)) * 4:((y + dy) * 128 + (x + dx)) * 4 + 4] != c
+                for dy in (-1, 0, 1)
+                for dx in (-1, 0, 1)
+            ):
+                edge_xy = (x, y)
+                break
+        if edge_xy is not None:
+            break
+    assert edge_xy is not None
+
+    ic07_edge = bytearray(ic07_orig_rgba)
+    _set_px(ic07_edge, 128, edge_xy[0], edge_xy[1], (1, 0, 0, 0))
+    (icons / 'app.icns').write_bytes(tool.build_icns_bytes([
+        (b'ic07', _rgba_to_png_bytes(tool, bytes(ic07_edge), 128)),
+        (b'ic08', orig_chunks[b'ic08']),
+    ]))
+    assert tool.check_finalized(tmp_path) == []
+
+    # +1 channel tweak on flat corner (0, 0) of ic07 must fail with flat_violations=1.
+    ic07_flat = bytearray(ic07_orig_rgba)
+    _set_px(ic07_flat, 128, 0, 0, (1, 0, 0, 0))
+    (icons / 'app.icns').write_bytes(tool.build_icns_bytes([
+        (b'ic07', _rgba_to_png_bytes(tool, bytes(ic07_flat), 128)),
+        (b'ic08', orig_chunks[b'ic08']),
+    ]))
+    probs = tool.check_finalized(tmp_path)
+    assert any('ic07 pixels do not match' in p and 'flat_violations=1' in p for p in probs)
+
+    # 4x4 contrasting patch on ic07 must fail with diagnostic stats.
+    ic07_patch = bytearray(ic07_orig_rgba)
+    for py in range(10, 14):
+        for px in range(10, 14):
+            _set_px(ic07_patch, 128, px, py, (120, 0, 0, 255))
+    (icons / 'app.icns').write_bytes(tool.build_icns_bytes([
+        (b'ic07', _rgba_to_png_bytes(tool, bytes(ic07_patch), 128)),
+        (b'ic08', orig_chunks[b'ic08']),
+    ]))
+    probs = tool.check_finalized(tmp_path)
+    assert any('ic07 pixels do not match' in p and 'mean_abs=' in p and 'max_diff=' in p for p in probs)

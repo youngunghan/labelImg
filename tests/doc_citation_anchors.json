@@ -752,7 +752,7 @@
     "libs/yolo_io.py:30": [["def parse_yolo_classes(text):", "def parse_yolo_classes(text):"]],
     "libs/zoomWidget.py:10": [["class ZoomWidget(QSpinBox):", "class ZoomWidget(QSpinBox):"]],
     "setup.py:15-18": [["# The [ai] extra sets the Python 3.8 floor because onnxruntime>=1.15 includes", "REQUIRES_PYTHON = '>=3.8'"]],
-    "setup.py:19": [["REQUIRED_DEP = ['pyqt5', 'lxml']", "REQUIRED_DEP = ['pyqt5', 'lxml']"]],
+    "setup.py:19": [["REQUIRED_DEP = ['pyqt5!=5.15.12', 'lxml']", "REQUIRED_DEP = ['pyqt5!=5.15.12', 'lxml']"]],
     "setup.py:27-29": [["EXTRA_DEP = {", "}"]],
     "tools/label_to_csv.py:150": [["if __name__ == \"__main__\":", "if __name__ == \"__main__\":"]],
     "tools/label_to_csv.py:18": [["def txt2csv(location, training_dir, path_prefix, class_labels):", "def txt2csv(location, training_dir, path_prefix, class_labels):"]],

@@ -125,7 +125,7 @@ jobs:
             libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 \
             libxcb-render-util0 libxcb-shape0 libxcb-xinerama0
       - name: Install dependencies
-        run: pip install pyqt5 lxml pytest 'setuptools>=70.1' wheel
+        run: pip install 'pyqt5!=5.15.12' lxml pytest 'setuptools>=70.1' wheel
       - name: Build Qt resources
         run: python -m libs.build_resources --force
       - name: Run tests
@@ -158,7 +158,7 @@ jobs:
       # (rather than `pip install ".[ai]"`) so the tests still run against the repo
       # tree, exactly like the core matrix. Quoted: `>` is a shell redirect.
       - name: Install dependencies (base + [ai] extra)
-        run: pip install pyqt5 lxml 'onnxruntime>=1.15' numpy pandas pytest 'setuptools>=70.1' wheel
+        run: pip install 'pyqt5!=5.15.12' lxml 'onnxruntime>=1.15' numpy pandas pytest 'setuptools>=70.1' wheel
       - name: Build Qt resources
         run: python -m libs.build_resources --force
       - name: Run tests

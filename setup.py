@@ -16,7 +16,7 @@ NAME = 'labelImg'
 # 3.8 wheels. On Python 3.8, pip picks an older compatible release.
 # CI pip-installs base dependencies and runs the suite on 3.8, 3.9, 3.12, and 3.13 ([ai] on 3.12 only).
 REQUIRES_PYTHON = '>=3.8'
-REQUIRED_DEP = ['pyqt5', 'lxml']
+REQUIRED_DEP = ['pyqt5!=5.15.12', 'lxml']
 # `pip install -e ".[ai]"`: what the ONNX model backends (libs/inference/yolo_onnx.py)
 # need, and nothing else. Deliberately OUT of REQUIRED_DEP -- labelImg stays a plain
 # annotation tool on a base install, where build_backend() simply returns None and the

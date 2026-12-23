@@ -233,7 +233,7 @@ def test_sdist_to_extracted_wheel_and_offline_clean_venv(tmp_path):
         assert meta['Requires-Python'] == '>=3.8'
         assert meta['Home-page'] == 'https://github.com/youngunghan/labelImg'
         requires = meta.get_all('Requires-Dist', [])
-        assert any(r.lower().startswith('pyqt5') for r in requires)
+        assert any(r.lower().replace(' ', '') == 'pyqt5!=5.15.12' for r in requires)
         assert any(r.lower().startswith('lxml') for r in requires)
         assert 'ai' in meta.get_all('Provides-Extra', [])
 
@@ -333,6 +333,11 @@ def test_publish_checksum_bash_snippet_and_workflow_structure(tmp_path):
     assert banned_cmd not in ci_text
     assert 'docutils' in ci_text
     assert 'pygments' in ci_text
+    assert 'pip install pyqt5 ' not in ci_text
+    assert ci_text.count("'pyqt5!=5.15.12'") == 2
+    assert 'pyqt5!=5.15.12' in (REPO_ROOT / 'setup.py').read_text(encoding='utf-8')
+    assert 'pyqt5!=5.15.12' in (REPO_ROOT / 'pyproject.toml').read_text(encoding='utf-8')
+    assert 'pyqt5!=5.15.12' in (REPO_ROOT / 'requirements' / 'requirements-linux-python3.txt').read_text(encoding='utf-8')
 
     for expected_path in (
         'resources/**', 'requirements/**', 'third_party_licenses/**',
