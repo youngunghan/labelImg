@@ -1,9 +1,12 @@
 # Fork changes vs upstream
 
 - **Upstream**: [HumanSignal/labelImg](https://github.com/HumanSignal/labelImg) @ `b33f965` — archived February 2024 (read-only), so these changes cannot be merged back.
-- **This fork**: [youngunghan/labelImg](https://github.com/youngunghan/labelImg) — maintained independently. Releases are listed on the [Releases page](https://github.com/youngunghan/labelImg/releases). Master is versioned `1.8.6+fork.10`, whose release tag is `v1.8.6-fork.10`. AI-assist work first shipped in [`v1.8.6-fork.3`](https://github.com/youngunghan/labelImg/releases/tag/v1.8.6-fork.3) (Phase 1–4 + COCO).
+- **This fork**: [youngunghan/labelImg](https://github.com/youngunghan/labelImg) — maintained independently. Releases are listed on the [Releases page](https://github.com/youngunghan/labelImg/releases). Master is versioned `1.8.6+fork.11`, whose release tag is `v1.8.6-fork.11`. AI-assist work first shipped in [`v1.8.6-fork.3`](https://github.com/youngunghan/labelImg/releases/tag/v1.8.6-fork.3) (Phase 1–4 + COCO).
 
-## 2026-12-22 — OSS hardening (audit/oss-hardening)
+## 2026-12-25 — v1.8.6-fork.11
+
+- Version `1.8.6+fork.11`.
+- **Cross-CPU icon check & PyQt5 wheel guard (Phase 5).** Kept `app.png` and `ic08` pixel-exact while adding measured cross-CPU/Qt edge tolerance exclusively for downscaled `ic07` in `tools/finalize_icon_and_cleanup.py`, and excluded broken upstream `pyqt5==5.15.12` across `setup.py`, `pyproject.toml`, `requirements/requirements-linux-python3.txt`, and `.github/workflows/ci.yml`.
 
 - **Data integrity, security & runtime (Phase 2).** Hardened annotation readers/writers, atomic writes, path/sidecar safety, and runtime guards across `labelImg.py` and `libs/`.
 - **CI, packaging, resource compiler & governance (Phase 3).** Added `libs/build_resources.py` (SHA-256 stamped Qt resource compiler with strict path/XML/reparse-point checks), `tools/release_checksums.py` (strict lowercase 64-hex SHA-256 for both `labelImg.exe` and `labelImg-third-party-notices.zip`), isolated `sdist` → `wheel` verification in `ci.yml`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, and updated GitHub issue/PR templates.

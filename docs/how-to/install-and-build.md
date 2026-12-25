@@ -173,6 +173,6 @@ pytest를 먼저 설치해야 한다(`pip install pytest`).
 
 ## F. 패키징/배포(PyPI)
 
-`setup.py`가 버전을 `libs/__init__.py`(현재 `1.8.6+fork.10`)에서 동적으로 읽고, 콘솔 스크립트 진입점 `labelImg=labelImg.labelImg:main`을 등록한다. 구 `UploadCommand` / `make pip_upload`는 제거되었다. 릴리스 워크플로는 버전의 `+`를 `-`로 바꾸고 앞에 `v`를 붙인 태그와 일치하지 않으면 릴리스를 중단하며(`v`/`V` 허용), `dist/labelImg.exe`와 `dist/labelImg-third-party-notices.zip` 모두에 대해 소문자 SHA-256 체크섬(`tools/release_checksums.py`)을 생성·검증한다.
+`setup.py`가 버전을 `libs/__init__.py`(현재 `1.8.6+fork.11`)에서 동적으로 읽고, 콘솔 스크립트 진입점 `labelImg=labelImg.labelImg:main`을 등록한다. 구 `UploadCommand` / `make pip_upload`는 제거되었다. 릴리스 워크플로는 버전의 `+`를 `-`로 바꾸고 앞에 `v`를 붙인 태그와 일치하지 않으면 릴리스를 중단하며(`v`/`V` 허용), `dist/labelImg.exe`와 `dist/labelImg-third-party-notices.zip` 모두에 대해 소문자 SHA-256 체크섬(`tools/release_checksums.py`)을 생성·검증한다.
 
 관련: [../explanation/architecture.md](../explanation/architecture.md)(리소스 파이프라인) · [reset-and-troubleshoot.md](reset-and-troubleshoot.md)
