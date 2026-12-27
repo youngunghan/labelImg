@@ -1,9 +1,11 @@
 # Fork changes vs upstream
 
 - **Upstream**: [HumanSignal/labelImg](https://github.com/HumanSignal/labelImg) @ `b33f965` — archived February 2024 (read-only), so these changes cannot be merged back.
-- **This fork**: [youngunghan/labelImg](https://github.com/youngunghan/labelImg) — maintained independently. Releases are listed on the [Releases page](https://github.com/youngunghan/labelImg/releases). Master is versioned `1.8.6+fork.12`, whose release tag is `v1.8.6-fork.12`. AI-assist work first shipped in [`v1.8.6-fork.3`](https://github.com/youngunghan/labelImg/releases/tag/v1.8.6-fork.3) (Phase 1–4 + COCO).
+- **This fork**: [youngunghan/labelImg](https://github.com/youngunghan/labelImg) — maintained independently. Releases are listed on the [Releases page](https://github.com/youngunghan/labelImg/releases). Master is versioned `1.8.6+fork.13`, whose release tag is `v1.8.6-fork.13`. AI-assist work first shipped in [`v1.8.6-fork.3`](https://github.com/youngunghan/labelImg/releases/tag/v1.8.6-fork.3) (Phase 1–4 + COCO).
 
-## Unreleased (branch `feat/phase3-i18n-linux-attest`)
+## 2026-12-28 — v1.8.6-fork.13
+
+- Version `1.8.6+fork.13`.
 
 - **Phase 3 ML Assist.** Added per-suggestion Accept/Reject (`Ctrl+Shift+Return` / `Ctrl+Shift+Backspace`, AI menu, canvas and label-list context menus) reusing `AssistController.promote_shape()` and non-dirty index dismissal, plus Safe Auto-label Folder (`libs/assist/batch_label.py`, `'autolabel'` FIFO request kind) that skips all existing readable/unreadable sidecars and COCO entries by default, blocks on dirty state or active scoring, supports cancellation, and reloads the current clean image when labeled.
 - **Full i18n + Korean (`ko-KR`).** Completed 181/181 key and printf-placeholder parity across `ja-JP`, `zh-CN`, `zh-TW`, and new `ko-KR` (`resources/strings/strings-ko-KR.properties`, registered in `resources.qrc`), fixed duplicate/mistranslated entries, made `StringBundle` skip blank/`#` comment/no-`=` lines, pinned default `LC_ALL=C` in `tests/conftest.py` for locale-independent tests, and added `tests/test_i18n_completeness.py`.

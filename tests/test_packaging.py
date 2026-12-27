@@ -403,8 +403,8 @@ def test_publish_checksum_bash_snippet_and_workflow_structure(tmp_path):
         notices = dist / 'labelImg-third-party-notices.zip'
         linux_tar = dist / 'labelImg-linux-x86_64.tar.gz'
         linux_notices = dist / 'labelImg-linux-x86_64-third-party-notices.zip'
-        whl = py_dist / 'labelImg-1.8.6+fork.12-py3-none-any.whl'
-        sdist = py_dist / 'labelimg-1.8.6+fork.12.tar.gz'
+        whl = py_dist / 'labelImg-1.8.6+fork.13-py3-none-any.whl'
+        sdist = py_dist / 'labelimg-1.8.6+fork.13.tar.gz'
         targets = (exe, notices, linux_tar, linux_notices, whl, sdist)
         for target in targets:
             target.write_bytes(target.name.encode('ascii'))
