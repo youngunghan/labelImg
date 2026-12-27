@@ -177,7 +177,7 @@ pytest를 먼저 설치해야 한다(`pip install pytest`).
 
 - **Windows PyInstaller 번들** (`build`): `dist/labelImg.exe` + `dist/labelImg-third-party-notices.zip` + 각 `.sha256`.
   - 선택적 **Authenticode 서명 훅**: 저장소 시크릿 `WINDOWS_SIGNING_CERT_PFX_BASE64`와 `WINDOWS_SIGNING_CERT_PASSWORD`(선택 변수 `WINDOWS_SIGNING_TIMESTAMP_URL`)가 모두 설정된 경우에만 `signtool.exe` SHA-256 서명 및 검증을 실행하고 임시 PFX를 `always()` 단계에서 삭제한다. 둘 중 하나만 설정되면 fail-closed로 중단한다.
-- **Linux PyInstaller 번들** (`build-linux`, `ubuntu-latest`): 고정 `requirements/release-linux-py312.txt` 기반으로 `dist/labelImg-linux-x86_64.tar.gz`를 빌드·스모크 테스트(`LABELIMG_SELF_TEST_REQUIRE_AI=1`)하고 `tools/collect_linux_notices.py`로 `dist/labelImg-linux-x86_64-third-party-notices.zip`과 각 `.sha256`을 생성한다.
+- **Linux PyInstaller 번들** (`build-linux`, `ubuntu-24.04`): 고정 `requirements/release-linux-py312.txt` 기반으로 `dist/labelImg-linux-x86_64.tar.gz`를 빌드·스모크 테스트(`LABELIMG_SELF_TEST_REQUIRE_AI=1`)하고 `tools/collect_linux_notices.py`로 `dist/labelImg-linux-x86_64-third-party-notices.zip`과 각 `.sha256`을 생성한다.
 - **Python 배포판** (`build-dist`): 깨끗한 `sdist` 압축 해제본에서 격리 `wheel`을 빌드·오프라인 스모크 테스트하고 `dist/python/*.whl`, `dist/python/*.tar.gz`와 각 `.sha256`을 생성한다.
 - **GitHub Artifact Attestation** (`publish`): `actions/attest-build-provenance`로 6개 배포 아카이브/바이너리에 무료 출처 증명을 발급한다. 사용자는 다음 명령으로 검증할 수 있다:
 
