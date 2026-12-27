@@ -3,6 +3,13 @@
 - **Upstream**: [HumanSignal/labelImg](https://github.com/HumanSignal/labelImg) @ `b33f965` — archived February 2024 (read-only), so these changes cannot be merged back.
 - **This fork**: [youngunghan/labelImg](https://github.com/youngunghan/labelImg) — maintained independently. Releases are listed on the [Releases page](https://github.com/youngunghan/labelImg/releases). Master is versioned `1.8.6+fork.12`, whose release tag is `v1.8.6-fork.12`. AI-assist work first shipped in [`v1.8.6-fork.3`](https://github.com/youngunghan/labelImg/releases/tag/v1.8.6-fork.3) (Phase 1–4 + COCO).
 
+## Unreleased (branch `feat/phase3-i18n-linux-attest`)
+
+- **Phase 3 ML Assist.** Added per-suggestion Accept/Reject (`Ctrl+Shift+Return` / `Ctrl+Shift+Backspace`, AI menu, canvas and label-list context menus) reusing `AssistController.promote_shape()` and non-dirty index dismissal, plus Safe Auto-label Folder (`libs/assist/batch_label.py`, `'autolabel'` FIFO request kind) that skips all existing readable/unreadable sidecars and COCO entries by default, blocks on dirty state or active scoring, supports cancellation, and reloads the current clean image when labeled.
+- **Full i18n + Korean (`ko-KR`).** Completed 181/181 key and printf-placeholder parity across `ja-JP`, `zh-CN`, `zh-TW`, and new `ko-KR` (`resources/strings/strings-ko-KR.properties`, registered in `resources.qrc`), fixed duplicate/mistranslated entries, made `StringBundle` skip blank/`#` comment/no-`=` lines, pinned default `LC_ALL=C` in `tests/conftest.py` for locale-independent tests, and added `tests/test_i18n_completeness.py`.
+- **Cross-platform release artifacts.** Added `requirements/release-linux-py312.txt`, `tools/collect_linux_notices.py`, a `build-linux` job (`labelImg-linux-x86_64.tar.gz` + third-party notices ZIP + SHA-256), and a `build-dist` job (clean `sdist` → isolated `wheel` + smoke-test + SHA-256) to `.github/workflows/release.yml`.
+- **Attestation & optional Authenticode hook.** Added `actions/attest-build-provenance` (Node 24 pinned SHA) in `release.yml` `publish` covering all six release binaries/archives, plus an optional fail-closed `signtool.exe` Authenticode signing step activated only when `WINDOWS_SIGNING_CERT_PFX_BASE64` and `WINDOWS_SIGNING_CERT_PASSWORD` secrets are both set (with `always()` PFX cleanup).
+
 ## 2026-12-27 — v1.8.6-fork.12
 
 - Version `1.8.6+fork.12`.
@@ -32,14 +39,14 @@
 - **ONNX output checks.** End-to-end/NMS exports are rejected when ONNX metadata marks `end2end`/`nms`, or a six-column output has a candidate count that matches none of the supported raw heads. The error names the output shape and asks for a raw export without NMS (`libs/inference/yolo_onnx.py:296-359`). A configured `max_det` equal to a listed head count can pass the candidate-count check; raw head geometries absent from the supported stride sets are rejected.
 - **CSV class inputs.** `label_to_csv` reads the dataset-root `classes.txt` when present, otherwise the bundled root class list; it accepts BOMs and whitespace-separated YOLO rows, and rejects out-of-range class IDs (`tools/label_to_csv.py:34-52, 175-194`).
 - **COCO image binding.** Dataset rows use paths relative to the dataset JSON, bind to the named image, and read annotations by image ID. Ambiguous owners, unresolved identities, and collisions refuse the save with the affected row names. Bare-name rows migrate on first save when uniquely bindable; generated names that are unbindable or collide are refused. Same-file checks use real file identity; network probes stay within the dataset share/remote drive (`libs/coco_io.py:62-93, 212-217, 324-338, 372-386, 478-526, 676-707`).
-- **Release and notices.** CI separates install, test, AI test, and lint jobs; the release workflow uses a fresh pinned build environment, runs tests before packaging, and only publishes for a `v*` tag. Both release and CI workflows pin their actions to commit SHAs and set `contents: read` permissions (`.github/workflows/release.yml:3-45`; `.github/workflows/ci.yml:9-185`). The release archive includes the third-party notices and licence texts; the completeness gate checks the manifest. The universal wheel flag was removed. The Linux requirements file now leaves `pyqt5` and `lxml` unpinned.
-- **Sidecar ownership.** A same-stem sidecar that belongs to another image is not loaded or overwritten. Ownership checks account for case-insensitive paths and aliases; zero file IDs are treated as unknown. Dialogs name sharing images. Moving unreadable or empty shared CreateML asks first (`labelImg.py:345-357, 360-416, 2871-2921`).
-- **Change Save Dir and text files.** Change Save Dir asks before discarding edits. Yes saves; No discards edits and reloads the current image from the selected folder. YOLO labels and class files are read as `utf-8-sig`. Staged YOLO writes fsync and retry (`labelImg.py:2523-2555`; `libs/yolo_io.py:17, 114-173, 299-314, 335`).
-- **List navigation.** List mutations reload the intended image after classify, delete, and undo; classify refuses a destination inside the open tree. Empty lists and failed loads leave the list state consistent. After File > Close, Next/Prev move from the closed image's index. A command-line image path that does not exist shows an error dialog. Reset All confirms once and restarts through `sys.executable` (`labelImg.py:2839-2846, 2727-2775, 2184-2194, 3353-3376`).
+- **Release and notices.** CI separates install, test, AI test, and lint jobs; the release workflow uses a fresh pinned build environment, runs tests before packaging, and only publishes for a `v*` tag. Both release and CI workflows pin their actions to commit SHAs and set `contents: read` permissions (`.github/workflows/release.yml:3-46`; `.github/workflows/ci.yml:9-185`). The release archive includes the third-party notices and licence texts; the completeness gate checks the manifest. The universal wheel flag was removed. The Linux requirements file now leaves `pyqt5` and `lxml` unpinned.
+- **Sidecar ownership.** A same-stem sidecar that belongs to another image is not loaded or overwritten. Ownership checks account for case-insensitive paths and aliases; zero file IDs are treated as unknown. Dialogs name sharing images. Moving unreadable or empty shared CreateML asks first (`labelImg.py:345-357, 360-416, 2961-3011`).
+- **Change Save Dir and text files.** Change Save Dir asks before discarding edits. Yes saves; No discards edits and reloads the current image from the selected folder. YOLO labels and class files are read as `utf-8-sig`. Staged YOLO writes fsync and retry (`labelImg.py:2613-2645`; `libs/yolo_io.py:26, 130-397, 531-546, 567`).
+- **List navigation.** List mutations reload the intended image after classify, delete, and undo; classify refuses a destination inside the open tree. Empty lists and failed loads leave the list state consistent. After File > Close, Next/Prev move from the closed image's index. A command-line image path that does not exist shows an error dialog. Reset All confirms once and restarts through `sys.executable` (`labelImg.py:2929-2936, 2817-2865, 2274-2284, 3443-3466`).
 - **AI suggestions and names.** Results wait while a label dialog or drawing blocks suggestion updates. Stale results are dropped. Editing a suggestion promotes it to a committed box; this includes a drag that returns to its starting coordinates when the points changed during the gesture. A sibling `classes.txt` supplies positional class names when model metadata is absent; interior blank slots are skipped and the status bar reports `N skipped: blank class name`. Generic `class_N` names are created by the ONNX backend (`libs/inference/yolo_onnx.py:665-666, 897-899, 932-948`).
-- **Shutdown and settings.** Closing waits for inference for a bounded time. Settings are written atomically and restored in memory after a failed write. List changes invalidate cached ranks. A rejected close does not save settings (`labelImg.py:2433-2441, 2498-2504, 3989-4004`; `libs/settings.py:25-31`; `libs/inference/service.py:259-260, 323-326`).
-- **Canvas input.** Verify is present in both beginner and advanced toolbar action lists. Canvas rejects drawn boxes smaller than one canvas pixel. Saving checks only new or edited boxes; if format conversion or edge clamping would leave one smaller than one pixel, the error names the box and coordinates and says to resize it. Return only finalises a closable multi-point shape. Key, wheel, selection, coordinate, and square-drawing focus handling were updated (`labelImg.py:991-999, 1896-1914`; `libs/canvas.py:597-614, 632-676`).
-- **Predefined class file.** Source, pip, and frozen installs resolve the default class file differently. Missing explicit paths are not created; the app reports the missing file and loads no classes. Empty class arguments are treated as omitted. Edit Default Classes writes atomically (`labelImg.py:3455-3474, 3476-3533`).
+- **Shutdown and settings.** Closing waits for inference for a bounded time. Settings are written atomically and restored in memory after a failed write. List changes invalidate cached ranks. A rejected close does not save settings (`labelImg.py:2523-2531, 2588-2594, 4079-4094`; `libs/settings.py:25-31`; `libs/inference/service.py:259-260, 323-326`).
+- **Canvas input.** Verify is present in both beginner and advanced toolbar action lists. Canvas rejects drawn boxes smaller than one canvas pixel. Saving checks only new or edited boxes; if format conversion or edge clamping would leave one smaller than one pixel, the error names the box and coordinates and says to resize it. Return only finalises a closable multi-point shape. Key, wheel, selection, coordinate, and square-drawing focus handling were updated (`labelImg.py:994-1002, 1986-2004`; `libs/canvas.py:597-614, 632-676`).
+- **Predefined class file.** Source, pip, and frozen installs resolve the default class file differently. Missing explicit paths are not created; the app reports the missing file and loads no classes. Empty class arguments are treated as omitted. Edit Default Classes writes atomically (`labelImg.py:3545-3564, 3566-3623`).
 - **Menu and action strings.** Fork menu and action text is in the English string bundle, including the canvas Copy here/Move here actions, COCO crowd tooltip, annotation chooser dialog, AI status-bar messages, and uncertainty score label/tooltip; the English text is unchanged. The “No model backend configured” / “Model backend … is unavailable” hints and annotation chooser state words (readable, unreadable, not read, etc.) remain hard-coded. Translations have not yet been supplied.
 
 ### Residual risks / disclosures
@@ -66,35 +73,35 @@
   from the old model are dropped, prior uncertainty scores and ranks are cleared,
   sorted images return to their original order, and the status bar reports this.
   A non-string persisted `model/backend` is ignored with a warning and removed
-  when the app closes (`libs/assist/controller.py:338-360, 185-199`, `labelImg.py:2433-2504`).
+  when the app closes (`libs/assist/controller.py:360-384, 189-203`, `labelImg.py:2523-2594`).
 - If closing is refused (Cancel or a failed save), settings are no longer written
-  (`labelImg.py:2433-2441`).
+  (`labelImg.py:2523-2531`).
 - Delete Image (`Ctrl+Shift+D`) asks for confirmation (default No) and names the
   file, then shows the unsaved-changes prompt. It removes only the image; label
-  files stay (`labelImg.py:2848-2869`). Folder refresh does not prompt a second time
-  (`labelImg.py:2633-2677`).
+  files stay (`labelImg.py:2938-2959`). Folder refresh does not prompt a second time
+  (`labelImg.py:2723-2767`).
 - Double-clicking a file in the list autosaves or shows the unsaved-changes
   prompt before switching. Cancel keeps the current image, edits, and selection
-  (`labelImg.py:1440-1472`).
+  (`labelImg.py:1528-1560`).
 - Undo Classify (`Ctrl+Z`) checks every original path before moving anything and
   refuses the whole undo if a path is occupied or a moved file is missing; no
   files move and history stays available. It checks the original paths, prompts about unsaved changes, then checks the paths again; no files move before the prompt.
   This prevents overwriting a label created at the original path after classify
-  (`labelImg.py:3174-3255`).
+  (`labelImg.py:3264-3345`).
 - Classify (`g`/`b`) checks destination collisions across image and label
   extensions sharing a stem, and moves/renames the image and labels together.
   YOLO copies `classes.txt` byte-for-byte to a fresh destination when the label
   has reader-valid rows; an existing destination dictionary must match every
   class index used by that label or classify is refused before any move. Undo
   removes a copied dictionary only if it is unchanged and no other label needs
-  it (`labelImg.py:2957-3172`, `2869-2919`, `labelImg.py:254-310, 317-333`).
-- YOLO row parsing moved into `parse_yolo_row` (`libs/yolo_io.py:364-372`), so
+  it (`labelImg.py:3047-3262`, `2869-2919`, `labelImg.py:254-310, 317-333`).
+- YOLO row parsing moved into `parse_yolo_row` (`libs/yolo_io.py:596-604`), so
   classify uses the reader's exact rules; reader behaviour is unchanged
-  (`libs/yolo_io.py:326-350`).
+  (`libs/yolo_io.py:558-582`).
 - `libs/__init__.py` now reports `1.8.6+fork.9` (PEP 440 local version). Tags
   replace `+` with `-` after prefixing `v` (`v1.8.6-fork.9`). `release.yml`
   rejects a mismatching tag via `tools/check_release_version.py` and passes the
-  ref through the environment (`.github/workflows/release.yml:58-62`, `tools/check_release_version.py:1-34`).
+  ref through the environment (`.github/workflows/release.yml:59-63`, `tools/check_release_version.py:1-34`).
 
 ### Residual risks / disclosures
 
@@ -248,7 +255,7 @@ plus capability flags):
   pure display filter).
 - **`libs/shape.py`** gained `provisional` / `confidence` / `shape_type`. A
   model's guess is drawn dashed and translucent and is **never written to disk** — one
-  filter at the single save choke point (`save_labels`, `labelImg.py:1884-1891`) drops every
+  filter at the single save choke point (`save_labels`, `labelImg.py:1974-1981`) drops every
   provisional shape, so accepting one is exactly "clear the flag" and every existing
   VOC/YOLO/CreateML/COCO writer stays byte-for-byte the same for real annotations.
 - **No model weights ship with this fork.** Ultralytics YOLOv5/v8 weights are
@@ -286,7 +293,7 @@ fourth `<stem>.json` writer:
   is COCO, a top-level list is CreateML.
 - COCO has no schema slot for `difficult` or `verified`. Both are dropped on write
   and read back `False`; `difficult` is dropped silently. Verify alone posts the
-  status-bar note (`labelImg.py:2704-2725`).
+  status-bar note (`labelImg.py:2794-2815`).
 - COCO is **not** wired into per-image autosave in the sense of writing a
   `<stem>.json` sidecar — it never does that — but `Ctrl+S`/Save As/next-prev
   autosave/verify all merge into the same dataset file, so "I saved but the box isn't
@@ -353,7 +360,7 @@ Single Class Mode moved from `Ctrl+Shift+S` — which upstream double-bound to
 - 자동 로드는 기본 위치를 먼저 검사한다. 별도 플랫 위치의 VOC는 일치하는 절대 경로 또는 경로가 없을 때 유일한 스캔 stem으로 식별한다. YOLO·CreateML도 유일한 스캔 stem이 필요하다. 재스캔하면 유일성이 달라질 수 있다. 일반 저장 후에도 기존 플랫 파일이 남아 해당 경로 또는 glob을 사용하는 학습 파이프라인에 보인다. 분류 시 선택된 경로 일치 VOC는 옮길 수 있고, 남은 플랫 파일은 경로를 표시한다. 플랫 위치와 기본 위치가 같은 최상위 파일은 일반 기본 사이드카 규칙을 따른다. `classes.txt`는 사전 전용이며, `classes.png`를 열거나 분류할 때도 라벨로 사용하지 않는다.
 - 플랫 VOC의 기록된 경로가 현재 시스템에서 절대 경로가 아니거나, 데이터셋을 이동하거나 복사해 현재 이미지 경로와 달라지면 해당 XML은 자동 로드에서 제외된다. 다른 라벨이 없으면 빈 캔버스를 열고 상태바에 `Flat label <file> not loaded: …`로 사유를 표시한다. 현재 시스템에서 절대 경로가 아니면 기록된 값과 함께 다른 컴퓨터나 OS에서 작성했을 가능성을 알린다.
 - 클래스와 박스가 모두 없는 YOLO 저장은 사전 없이 빈 TXT를 쓴다. YOLO를 저장할 때 교체 대상이 심볼릭 링크라면 `os.replace`는 링크 자체를 일반 파일로 바꾼다. Windows에서는 더 깊은 미러링 경로가 `MAX_PATH` 한도를 넘기 쉽다. 경로 길이로 저장이 실패하면 오류를 표시하고 편집을 유지한다.
-- 파일 목록 더블 클릭은 autosave를 하거나 미저장 확인을 먼저 한다. 취소하면 현재 이미지, 편집, 선택을 유지한다(`labelImg.py:1440-1472`).
+- 파일 목록 더블 클릭은 autosave를 하거나 미저장 확인을 먼저 한다. 취소하면 현재 이미지, 편집, 선택을 유지한다(`labelImg.py:1528-1560`).
 
 ## Defects caught by cross-engine review before merge
 
@@ -368,11 +375,11 @@ process is actually worth catching:
 | 2 | Two images sharing a basename in different subfolders (`train/0001.jpg`, `val/0001.jpg`) silently cross-contaminate each other's boxes in the shared COCO dataset json | `images[]` entries were keyed on bare basename; labelImg scans directories recursively, so both images collapsed onto one dataset entry and their annotations were unioned on read | images are keyed on the path relative to the dataset json (`dataset_relative_name`), with a guarded one-candidate-only migration for datasets written by other tools | `libs/coco_io.py`, `a32acd3` |
 | 3 | Every detected box lands ~0.6–0.8px off in the original image on any image whose letterbox padding is an odd number of pixels | the forward preprocessing rounded the pad to a whole pixel for the actual array paste, while the inverse mapping subtracted the unrounded float pad — a half-model-pixel bias that a self-consistency round-trip test couldn't catch (it only checked the inverse against itself, never against the numpy paste) | forward paste and inverse mapping now derive from one `_letterbox_geometry()` call, so they cannot disagree; new tests read the paste offset off the actual tensor | `libs/inference/yolo_onnx.py`, `c2ecf8e` |
 | 4 | `DEFAULT_BACKEND` was fixed from `'stub'` to `None` (fresh installs no longer light up the AI menu with `StubBackend`'s fabricated, image-dimension-derived boxes) — but anyone who had run an earlier build of this branch and closed it even once now has `'stub'` sitting explicitly in `~/.labelImgSettings.pkl`, because `closeEvent` wrote `self.assist.backend_name` unconditionally on every close. `AssistController.__init__` read that persisted value back and rebuilt `StubBackend`, completely bypassing the `DEFAULT_BACKEND=None` fix for exactly the users it was meant to protect | (a) the fix addressed the default, not the settings file it had already written; (b) `closeEvent` never distinguished "nothing configured" from "the constructor's own fallback value" when persisting | two-part fix: `AssistController.__init__` now treats a persisted `'stub'` as unset at read time, permanently (`_LEGACY_IMPLICIT_DEFAULT_BACKEND`, robust across repeated save/load cycles since it re-checks on every construction); `closeEvent` now only writes `SETTING_MODEL_BACKEND` when a backend was actually configured, and drops a stale key instead of leaving it, so this class of bug cannot recur | `libs/assist/controller.py`, `labelImg.py` |
-| 5 | Scoring a folder while a slow (Ctrl+I) interactive request for the same, currently-open image was still outstanding could swap the two results: the interactive prediction got consumed as the batch's own progress, and the batch's real result for that image leaked into the interactive suggestion flow instead | routing a result to "interactive" vs. "batch" by comparing its image path against `_batch_current_path` breaks the instant both flows target the same path at once — `InferenceService`'s single-worker pool queues rather than rejects the second request | every `predict_async` dispatch is now tagged 'interactive'/'batch' in a FIFO queue at submit time (`_dispatch_request`/`_pop_request_kind`), so results are attributed by **submission order**, not by path | `libs/assist/controller.py:752-793` |
-| 6 | A folder of many consecutive unreadable/vanished images could crash the whole app with `RecursionError` during Score Folder | the load-failure branch of `_batch_step` recorded the score and called the next `_batch_step()` **inline**, in the same stack frame — unlike the async predict path (always a fresh Qt signal frame), a long run of back-to-back failures chained unboundedly on the call stack | the next step is deferred via `QTimer.singleShot(0, ...)` (`_advance_batch(..., synchronous=False)`), posting it as a new event-loop iteration instead of a nested call | `libs/assist/controller.py:1172-1251`, regression test `TestBatchLoadFailureDoesNotRecurse` |
-| 7 | If every remaining image in the folder got classified away *while* a batch scan was still running, Score Folder — the only control that can cancel a running batch — could grey itself out, leaving the run uncancellable | the action's enabled state was gated on `has_folder` alone; `m_img_list` emptying mid-batch made that `False` even though the batch (walking its own frozen snapshot) was still active | gate widened to `(available and has_folder) or batch_running` | `libs/assist/controller.py:635-655`, regression test `TestScoreFolderStaysEnabledWhenFolderEmptiesMidBatch` |
-| 8 | After a genuine Open Directory, the newly-opened image's row in the file list was not highlighted | `import_dir_images` clears `file_list_widget` before loading the first image, so `load_file`'s own highlight attempt ran against an still-empty widget; nothing re-selected the row once `refresh_file_list` repopulated it afterwards | `refresh_file_list` re-selects the current image's row itself, after repopulating | `libs/assist/controller.py:1487-1492`, regression test `TestFileListSelectionAfterOpenDirectory` |
-| 9 | The displayed uncertainty rank / "scored N" total kept counting an image after it left the folder (classified out, deleted) | `_ranks()` counted every entry in `_uncertainty`, which deliberately keeps an out-of-folder image's score around so undo can restore it | `_ranks()`/the displayed total now count only the intersection of `_uncertainty` and the current `m_img_list` (the score itself is still retained, not deleted, for undo) | `libs/assist/controller.py:1526-1550`, regression tests `TestRankAndTotalExcludeAbsentImages` |
+| 5 | Scoring a folder while a slow (Ctrl+I) interactive request for the same, currently-open image was still outstanding could swap the two results: the interactive prediction got consumed as the batch's own progress, and the batch's real result for that image leaked into the interactive suggestion flow instead | routing a result to "interactive" vs. "batch" by comparing its image path against `_batch_current_path` breaks the instant both flows target the same path at once — `InferenceService`'s single-worker pool queues rather than rejects the second request | every `predict_async` dispatch is now tagged 'interactive'/'batch' in a FIFO queue at submit time (`_dispatch_request`/`_pop_request_kind`), so results are attributed by **submission order**, not by path | `libs/assist/controller.py:811-852` |
+| 6 | A folder of many consecutive unreadable/vanished images could crash the whole app with `RecursionError` during Score Folder | the load-failure branch of `_batch_step` recorded the score and called the next `_batch_step()` **inline**, in the same stack frame — unlike the async predict path (always a fresh Qt signal frame), a long run of back-to-back failures chained unboundedly on the call stack | the next step is deferred via `QTimer.singleShot(0, ...)` (`_advance_batch(..., synchronous=False)`), posting it as a new event-loop iteration instead of a nested call | `libs/assist/controller.py:1471-1550`, regression test `TestBatchLoadFailureDoesNotRecurse` |
+| 7 | If every remaining image in the folder got classified away *while* a batch scan was still running, Score Folder — the only control that can cancel a running batch — could grey itself out, leaving the run uncancellable | the action's enabled state was gated on `has_folder` alone; `m_img_list` emptying mid-batch made that `False` even though the batch (walking its own frozen snapshot) was still active | gate widened to `(available and has_folder) or batch_running` | `:693-714`, regression test `TestScoreFolderStaysEnabledWhenFolderEmptiesMidBatch` |
+| 8 | After a genuine Open Directory, the newly-opened image's row in the file list was not highlighted | `import_dir_images` clears `file_list_widget` before loading the first image, so `load_file`'s own highlight attempt ran against an still-empty widget; nothing re-selected the row once `refresh_file_list` repopulated it afterwards | `refresh_file_list` re-selects the current image's row itself, after repopulating | `libs/assist/controller.py:1801-1806`, regression test `TestFileListSelectionAfterOpenDirectory` |
+| 9 | The displayed uncertainty rank / "scored N" total kept counting an image after it left the folder (classified out, deleted) | `_ranks()` counted every entry in `_uncertainty`, which deliberately keeps an out-of-folder image's score around so undo can restore it | `_ranks()`/the displayed total now count only the intersection of `_uncertainty` and the current `m_img_list` (the score itself is still retained, not deleted, for undo) | `libs/assist/controller.py:1840-1864`, regression tests `TestRankAndTotalExcludeAbsentImages` |
 
 Two more come from the same review passes and are handled the same way (`load_labels`
 appending instead of clearing on `Import COCO...`, and the `setup.py` support floor
@@ -399,16 +406,16 @@ Effort: **S** small / **M** medium / **L** large.
 
 1. ~~**[M] YOLO reader crash-safety**~~ — **done (2026-07-07)**: missing `classes.txt`
    raises `YoloParseError` → error dialog; malformed lines are skipped and counted
-   (`libs/yolo_io.py:299-350`, `labelImg.py:2310-2312, 2375-2384, 3671-3675`), with regression tests.
+   (`libs/yolo_io.py:531-582`, `labelImg.py:2400-2402, 2465-2474, 3761-3765`), with regression tests.
 2. ~~**[S] Consistent text encodings**~~ — **done (2026-07-08)**: all YOLO and
    CreateML I/O call sites now read/write UTF-8; non-ASCII labels round-trip
    (regression-tested with Korean labels).
 3. ~~**[S] CreateML `verified` read from the wrong entry**~~ — **done (2026-07-08)**:
    read from the matching entry (`create_ml_io.py:210-221`), with multi-image tests.
 4. ~~**[S] Surface CreateML read errors**~~ — **fixed**: malformed JSON and invalid entries raise a read error rather than appearing as an empty annotation (`libs/create_ml_io.py:66-94`).
-5. ~~**[S] Working *Reset All* restart**~~ — **done**: `reset_all` restarts through `sys.executable` (`labelImg.py:3353-3376`).
+5. ~~**[S] Working *Reset All* restart**~~ — **done**: `reset_all` restarts through `sys.executable` (`labelImg.py:3443-3466`).
 6. **[S] Revisit the 1-px minimum-coordinate clamp** — boxes drawn at the image edge are
-   silently shifted from 0 to 1 on save (VOC/YOLO path, `libs/labelFile.py:219`), a
+   silently shifted from 0 to 1 on save (VOC/YOLO path, `libs/labelFile.py:221`), a
    2015-era faster-rcnn workaround that degrades edge annotations.
 
 ### Triage workflow
@@ -476,14 +483,14 @@ Effort: **S** small / **M** medium / **L** large.
     `AssistController.score_folder` batch-runs the model across every image in
     `m_img_list`, one at a time, records an uncertainty score for each image (so a large
     folder never blocks the UI thread), and is cancellable mid-run by triggering the
-    same action again (`libs/assist/controller.py:1093-1170`). It scores the folder for
+    same action again (`libs/assist/controller.py:1389-1469`). It scores the folder for
     active-learning review; it does not create suggestions or labels on each image.
 23. ~~**[S/M] Active learning (uncertainty-sorted review queue)**~~ — **done (2026-07-15,
     Phase 4)**: `sort_by_uncertainty` (`Ctrl+Shift+U`) reorders `m_img_list` by
     `least_confidence`, most-uncertain-first, so the existing `g`/`b` triage walks the
-    reordered stream (`libs/assist/controller.py:1305-1328`); `Restore Filesystem Order`
+    reordered stream (`libs/assist/controller.py:1618-1641`); `Restore Filesystem Order`
     undoes it. File-list rows show a live rank/score suffix and heat-map tint
-    (`refresh_file_list`, `:1445-1492`).
+    (`refresh_file_list`, `:1759-1806`).
 24. **[L] Polygon / keypoint annotation modes** — `Shape.shape_type` exists as a label
     but the rectangle assumption is still load-bearing throughout `Canvas`
     (4-point vertex arithmetic, bbox-reducing writers); this is the most expensive

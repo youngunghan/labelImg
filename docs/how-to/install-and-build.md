@@ -83,7 +83,7 @@ labelImg[ai]`(A절)를 실행하면 이 저장소와 무관한 업스트림 패�
 
 > `make qt5py3`이 하는 일은 `$(PYTHON) -m libs.build_resources` 실행이다(`Makefile:14-15`). 소스 실행·editable 설치는 이 파일이 필요하고, 일반 `pip install .`은 빌드 단계에서 이를 자동 생성한다.
 
-> 위치 인자 3개는 모두 선택적이다(`labelImg.py:3944-3948`): ① `IMAGE_PATH` — 이미지 폴더 또는 단일 이미지 파일, ② `PRE-DEFINED CLASS FILE` — 클래스 목록 파일(기본 `data/predefined_classes.txt`), ③ `SAVE_DIR` — 어노테이션 저장 폴더. `IMAGE_PATH`가 폴더여도 `SAVE_DIR`는 유효하다 — 시작 시 `open_dir_dialog(silent=True)`가 명령줄 `save_dir`를 `default_save_dir`로 유지한다(`labelImg.py:2595-2622`). 단, 실행 후 메뉴의 Open Dir로 폴더를 열면 `default_save_dir`가 그 폴더로 재설정되므로, 저장 폴더를 따로 쓰려면 Open Dir **이후에** Change Save Dir를 실행해야 한다.
+> 위치 인자 3개는 모두 선택적이다(`labelImg.py:4034-4038`): ① `IMAGE_PATH` — 이미지 폴더 또는 단일 이미지 파일, ② `PRE-DEFINED CLASS FILE` — 클래스 목록 파일(기본 `data/predefined_classes.txt`), ③ `SAVE_DIR` — 어노테이션 저장 폴더. `IMAGE_PATH`가 폴더여도 `SAVE_DIR`는 유효하다 — 시작 시 `open_dir_dialog(silent=True)`가 명령줄 `save_dir`를 `default_save_dir`로 유지한다(`labelImg.py:2685-2712`). 단, 실행 후 메뉴의 Open Dir로 폴더를 열면 `default_save_dir`가 그 폴더로 재설정되므로, 저장 폴더를 따로 쓰려면 Open Dir **이후에** Change Save Dir를 실행해야 한다.
 
 ## C. 빌드 타겟(Makefile)
 
@@ -106,7 +106,7 @@ spec은 `data/`와 onnxruntime 런타임을 번들한다. 릴리스 workflow는 
 
 `LABELIMG_SELF_TEST` 환경 변수에 JSON 보고서 경로를 지정하면 Qt 리소스, 메인 창, 문자열, 번들 `predefined_classes.txt`, ONNX 추론을 검사한다. 보고서의 `bundled_class_file`은 파일이 있고 비어 있지 않을 때 `ok`이며, ONNX 모델은 onnxruntime의 `datasets/mul_1.onnx` 데이터 파일 경로에서 찾는다(없으면 AI 상태를 `error:`로 기록). 종료 코드는 성공 0, 검사 실패 1, 보고서 쓰기 실패 2이며, `LABELIMG_SELF_TEST_REQUIRE_AI=1`이면 ONNX 검사가 필수다.
 
-> 참고: frozen exe는 암묵 실행에서 사용자 클래스 파일을 먼저 찾고, 없으면 exe 옆 `predefined_classes.txt`를 사용한다. 명시 클래스 파일 경로를 주면 exe 옆 파일을 읽고 편집하며, exe 옆 파일이 없을 때만 명시 파일을 초기 복사 원본으로 쓴다. 클래스 선택과 저장 경로는 [`more-features.md`](more-features.md#사전-정의-클래스-앱에서-편집-ctrlshifte)에 정리돼 있다(`labelImg.py:3476-3520`).
+> 참고: frozen exe는 암묵 실행에서 사용자 클래스 파일을 먼저 찾고, 없으면 exe 옆 `predefined_classes.txt`를 사용한다. 명시 클래스 파일 경로를 주면 exe 옆 파일을 읽고 편집하며, exe 옆 파일이 없을 때만 명시 파일을 초기 복사 원본으로 쓴다. 클래스 선택과 저장 경로는 [`more-features.md`](more-features.md#사전-정의-클래스-앱에서-편집-ctrlshifte)에 정리돼 있다(`labelImg.py:3566-3610`).
 
 ### onnxruntime(ONNX 런타임) 번들
 
@@ -173,6 +173,17 @@ pytest를 먼저 설치해야 한다(`pip install pytest`).
 
 ## F. 패키징/배포(PyPI)
 
-`setup.py`가 버전을 `libs/__init__.py`(현재 `1.8.6+fork.12`)에서 동적으로 읽고, 콘솔 스크립트 진입점 `labelImg=labelImg.labelImg:main`을 등록한다. 구 `UploadCommand` / `make pip_upload`는 제거되었다. 릴리스 워크플로는 버전의 `+`를 `-`로 바꾸고 앞에 `v`를 붙인 태그와 일치하지 않으면 릴리스를 중단하며(`v`/`V` 허용), `dist/labelImg.exe`와 `dist/labelImg-third-party-notices.zip` 모두에 대해 소문자 SHA-256 체크섬(`tools/release_checksums.py`)을 생성·검증한다.
+`setup.py`가 버전을 `libs/__init__.py`(현재 `1.8.6+fork.12`)에서 동적으로 읽고, 콘솔 스크립트 진입점 `labelImg=labelImg.labelImg:main`을 등록한다. 구 `UploadCommand` / `make pip_upload`는 제거되었다. 릴리스 워크플로(`.github/workflows/release.yml`)는 버전의 `+`를 `-`로 바꾸고 앞에 `v`를 붙인 태그와 일치하지 않으면 릴리스를 중단하며(`v`/`V` 허용), 다음 산출물을 모두 빌드·검증한다:
+
+- **Windows PyInstaller 번들** (`build`): `dist/labelImg.exe` + `dist/labelImg-third-party-notices.zip` + 각 `.sha256`.
+  - 선택적 **Authenticode 서명 훅**: 저장소 시크릿 `WINDOWS_SIGNING_CERT_PFX_BASE64`와 `WINDOWS_SIGNING_CERT_PASSWORD`(선택 변수 `WINDOWS_SIGNING_TIMESTAMP_URL`)가 모두 설정된 경우에만 `signtool.exe` SHA-256 서명 및 검증을 실행하고 임시 PFX를 `always()` 단계에서 삭제한다. 둘 중 하나만 설정되면 fail-closed로 중단한다.
+- **Linux PyInstaller 번들** (`build-linux`, `ubuntu-latest`): 고정 `requirements/release-linux-py312.txt` 기반으로 `dist/labelImg-linux-x86_64.tar.gz`를 빌드·스모크 테스트(`LABELIMG_SELF_TEST_REQUIRE_AI=1`)하고 `tools/collect_linux_notices.py`로 `dist/labelImg-linux-x86_64-third-party-notices.zip`과 각 `.sha256`을 생성한다.
+- **Python 배포판** (`build-dist`): 깨끗한 `sdist` 압축 해제본에서 격리 `wheel`을 빌드·오프라인 스모크 테스트하고 `dist/python/*.whl`, `dist/python/*.tar.gz`와 각 `.sha256`을 생성한다.
+- **GitHub Artifact Attestation** (`publish`): `actions/attest-build-provenance`로 6개 배포 아카이브/바이너리에 무료 출처 증명을 발급한다. 사용자는 다음 명령으로 검증할 수 있다:
+
+```shell
+gh attestation verify labelImg.exe --repo youngunghan/labelImg
+gh attestation verify labelImg-linux-x86_64.tar.gz --repo youngunghan/labelImg
+```
 
 관련: [../explanation/architecture.md](../explanation/architecture.md)(리소스 파이프라인) · [reset-and-troubleshoot.md](reset-and-troubleshoot.md)

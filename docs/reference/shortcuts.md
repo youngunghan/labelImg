@@ -14,11 +14,11 @@
 | `Ctrl+U` | 디렉터리 열기(Open Dir) — 모든 이미지 로드 |
 | `Ctrl+R` | 기본 어노테이션 저장 디렉터리 변경 |
 | `Ctrl+Shift+O` | 어노테이션 파일 열기 |
-| (메뉴 전용) | **File > Import COCO...** — COCO 데이터셋 json을 골라 현재 이미지의 박스를 불러옴(`labelImg.py:721-724, 3797-3826`) |
-| (메뉴 전용) | **File > Export COCO...** — COCO 데이터셋 json을 골라(또는 새로 만들어) 현재 이미지를 병합 저장(`labelImg.py:723-724, 3828-3855`) |
+| (메뉴 전용) | **File > Import COCO...** — COCO 데이터셋 json을 골라 현재 이미지의 박스를 불러옴(`labelImg.py:721-724, 3887-3916`) |
+| (메뉴 전용) | **File > Export COCO...** — COCO 데이터셋 json을 골라(또는 새로 만들어) 현재 이미지를 병합 저장(`labelImg.py:723-724, 3918-3945`) |
 | `Ctrl+S` | 저장 |
 | `Ctrl+Shift+S` | 다른 이름으로 저장(Save As) |
-| `Ctrl+Y` | 저장 포맷 전환(PascalVOC→YOLO→CreateML→COCO 순환, `labelImg.py:768-771, 1129-1140`) |
+| `Ctrl+Y` | 저장 포맷 전환(PascalVOC→YOLO→CreateML→COCO 순환, `labelImg.py:768-771, 1132-1143`) |
 | `Ctrl+W` | 현재 파일 닫기 |
 | `Ctrl+Shift+D` | Delete Image — 파일명과 미저장 편집을 확인한 뒤 이미지 파일만 영구 삭제 |
 | `d` / `a` | 다음 / 이전 이미지 |
@@ -69,21 +69,24 @@
 
 ## AI (모델 보조 라벨링, `&AI` 메뉴)
 
-구현: `libs/assist/controller.py`(`AssistController`). 이미지가 열려 있고 사용 가능한 모델 백엔드가 있을 때만 활성화된다(`refresh_actions`, `controller.py:602-682`) — 백엔드가 없으면(base install 등) 툴팁에 설치 안내가 뜬다.
+구현: `libs/assist/controller.py`(`AssistController`). 이미지가 열려 있고 사용 가능한 모델 백엔드가 있을 때만 활성화된다(`refresh_actions`, `controller.py:647-741`) — 백엔드가 없으면(base install 등) 툴팁에 설치 안내가 뜬다.
 
 | 키 | 동작 |
 |---|---|
-| `Ctrl+I` | **Auto-label Image** — 현재 이미지에 모델을 실행해 결과를 점선·반투명 박스(제안)로 표시(`SHORTCUT_AUTO_LABEL`, `controller.py:63, 513-516`) |
-| `Ctrl+Return` | **Accept All Suggestions** — 이 이미지의 모든 제안을 실제 박스로 확정(`SHORTCUT_ACCEPT_ALL`, `controller.py:64, 517-520`) |
-| `Ctrl+Backspace` | **Reject All Suggestions** — 이 이미지의 모든 제안을 폐기(`SHORTCUT_REJECT_ALL`, `controller.py:65, 521-524`) |
-| (메뉴 전용, 슬라이더) | **Confidence Threshold** — 이 값 미만의 제안은 화면에서 숨김(재추론 없이 필터만 재적용, `controller.py:554-586, 702-719`) |
-| `Ctrl+Shift+U` | **Sort by Uncertainty** (Phase 4) — 폴더 전체 배치 채점 결과로 `m_img_list`를 불확실성 내림차순 재정렬(`SHORTCUT_SORT_BY_UNCERTAINTY`, `controller.py:75`; `sort_by_uncertainty`, `:1305-1328`). 현재 열린 이미지는 그대로 선택 유지 |
-| (메뉴 전용) | **Score Folder for Active Learning** — 폴더의 모든 이미지를 배치 추론해 이미지별 불확실성 점수를 매김. 두 번째 트리거는 **취소**(`score_folder`/`cancel_batch_scoring`, `controller.py:1093-1146, 1148-1170`). 배치가 도는 동안은 `m_img_list`가 비거나 `available`이 `False`여도(예: 배치 도중 Model Settings에서 AI를 꺼도) 이 액션(취소 컨트롤)이 켜져 있다(`refresh_actions`의 `batch_running`, `:635-655` — 교차엔진 리뷰로 발견: 이전에는 `available`이 전체 식에 AND로 걸려 있어 배치 도중 AI를 끄면 취소 컨트롤 자체가 회색으로 죽었다) |
-| (메뉴 전용) | **Restore Filesystem Order** — Sort by Uncertainty를 되돌려 원래 스캔 순서로 복원(`restore_original_order`, `controller.py:1345-1367`) |
+| `Ctrl+I` | **Auto-label Image** — 현재 이미지에 모델을 실행해 결과를 점선·반투명 박스(제안)로 표시(`SHORTCUT_AUTO_LABEL`, `controller.py:65, 537-540`) |
+| `Ctrl+Shift+Return` | **Accept Selected Suggestion** (Phase 3) — 선택한 제안 1개만 실제 박스로 확정(`SHORTCUT_ACCEPT_SELECTED`; `AI` 메뉴·캔버스/라벨 목록 컨텍스트 메뉴) |
+| `Ctrl+Shift+Backspace` | **Reject Selected Suggestion** (Phase 3) — 선택한 제안 1개만 폐기하고 임계값 이동 시 복원되지 않게 은퇴(`SHORTCUT_REJECT_SELECTED`; `AI` 메뉴·캔버스/라벨 목록 컨텍스트 메뉴) |
+| `Ctrl+Return` | **Accept All Suggestions** — 이 이미지의 모든 제안을 실제 박스로 확정(`SHORTCUT_ACCEPT_ALL`, `controller.py:68, 551-554`) |
+| `Ctrl+Backspace` | **Reject All Suggestions** — 이 이미지의 모든 제안을 폐기(`SHORTCUT_REJECT_ALL`, `controller.py:69, 555-558`) |
+| (메뉴 전용, 슬라이더) | **Confidence Threshold** — 이 값 미만의 제안은 화면에서 숨김(재추론 없이 필터만 재적용, `controller.py:598-630, 761-778`) |
+| (메뉴 전용) | **Auto-label Folder** (Phase 3) — 기존 어노테이션을 덮어쓰지 않고 라벨 없는 이미지에만 배치 자동 라벨링을 수행. 두 번째 트리거는 **취소** |
+| `Ctrl+Shift+U` | **Sort by Uncertainty** (Phase 4) — 폴더 전체 배치 채점 결과로 `m_img_list`를 불확실성 내림차순 재정렬(`SHORTCUT_SORT_BY_UNCERTAINTY`, `controller.py:79`; `sort_by_uncertainty`, `:1618-1641`). 현재 열린 이미지는 그대로 선택 유지 |
+| (메뉴 전용) | **Score Folder for Active Learning** — 폴더의 모든 이미지를 배치 추론해 이미지별 불확실성 점수를 매김. 두 번째 트리거는 **취소**(`score_folder`/`cancel_batch_scoring`, `controller.py:1389-1445, 1447-1469`). 배치가 도는 동안은 `m_img_list`가 비거나 `available`이 `False`여도(예: 배치 도중 Model Settings에서 AI를 꺼도) 이 액션(취소 컨트롤)이 켜져 있다(`refresh_actions`의 `batch_running`, `:693-714` — 교차엔진 리뷰로 발견: 이전에는 `available`이 전체 식에 AND로 걸려 있어 배치 도중 AI를 끄면 취소 컨트롤 자체가 회색으로 죽었다) |
+| (메뉴 전용) | **Restore Filesystem Order** — Sort by Uncertainty를 되돌려 원래 스캔 순서로 복원(`restore_original_order`, `controller.py:1658-1680`) |
 
-> 제안(provisional) 박스는 사용자가 Accept하기 전까지 저장 파일에 절대 기록되지 않는다(`MainWindow.save_labels`의 단일 필터, `labelImg.py:1884-1891`) → [formats.md](formats.md) · [modules.md](modules.md).
+> 제안(provisional) 박스는 사용자가 Accept하기 전까지 저장 파일에 절대 기록되지 않는다(`MainWindow.save_labels`의 단일 필터, `labelImg.py:1974-1981`) → [formats.md](formats.md) · [modules.md](modules.md).
 >
-> **Score/Sort/Restore Order에 단축키를 하나만 준 이유**: 이 포크는 이미 단축키 이중바인딩 버그를 한 번 겪었다(Single Class Mode가 Ctrl+Shift+S에서 옮겨진 이력, `controller.py:54-62` 주석 참조). `Ctrl+Shift+U`("Uncertainty")는 그 주석이 열거한 기존 바인딩 전부와 겹치지 않는 것을 확인하고 골랐다. Score Folder/Restore Order는 자주 쓰는 액션이 아니라 메뉴 전용으로 남겨, 사용자 정의 분류 카테고리(File > Edit Classify Categories)가 임의의 단일 키를 계속 자유롭게 쓸 수 있는 여지를 줄이지 않는다.
+> **Score/Sort/Restore Order에 단축키를 하나만 준 이유**: 이 포크는 이미 단축키 이중바인딩 버그를 한 번 겪었다(Single Class Mode가 Ctrl+Shift+S에서 옮겨진 이력, `controller.py:56-64` 주석 참조). `Ctrl+Shift+U`("Uncertainty")는 그 주석이 열거한 기존 바인딩 전부와 겹치지 않는 것을 확인하고 골랐다. Score Folder/Restore Order는 자주 쓰는 액션이 아니라 메뉴 전용으로 남겨, 사용자 정의 분류 카테고리(File > Edit Classify Categories)가 임의의 단일 키를 계속 자유롭게 쓸 수 있는 여지를 줄이지 않는다.
 
 ## ⚠️ 이미지 분류 (파일 이동 — 주의)
 

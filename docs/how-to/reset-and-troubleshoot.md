@@ -15,7 +15,7 @@
    del %USERPROFILE%\.labelImgSettings.pkl   # Windows
    ```
 
-`Reset All`은 미저장 편집이 있으면 저장·폐기·취소를 묻는다. 취소하면 설정을 바꾸지 않는다. 계속하면 창을 닫고 설정 파일을 초기화한 뒤 앱을 다시 연다(`labelImg.py:3353-3376`).
+`Reset All`은 미저장 편집이 있으면 저장·폐기·취소를 묻는다. 취소하면 설정을 바꾸지 않는다. 계속하면 창을 닫고 설정 파일을 초기화한 뒤 앱을 다시 연다(`labelImg.py:3443-3466`).
 
 > 설정 로더(`Settings.load`)는 손상된 pkl을 무시하고 빈 설정으로 동작한다(GUI에는 에러가 뜨지 않고, 콘솔 실행 시에만 `Loading setting failed`가 출력된다 — `libs/settings.py:47`). "왜 설정이 안 먹지" 싶으면 파일 삭제가 가장 확실하다.
 
@@ -57,14 +57,14 @@ YOLO와 CreateML은 difficult를 저장하지 않으며, 읽을 때 모든 박�
 
 ### Open으로 단일 파일을 열었더니 File List가 사라짐
 
-`load_file`은 열려는 파일이 현재 이미지 목록(`m_img_list`)에 없으면 File List를 비운다(`labelImg.py:2172-2180`). 폴더 단위로 작업하려면 `Open Dir`을 쓰라.
+`load_file`은 열려는 파일이 현재 이미지 목록(`m_img_list`)에 없으면 File List를 비운다(`labelImg.py:2262-2270`). 폴더 단위로 작업하려면 `Open Dir`을 쓰라.
 
-명령줄에서 지정한 이미지 경로가 존재하지 않거나 이미지로 읽히지 않으면 오류 대화상자가 표시된다(`labelImg.py:2184-2194`).
+명령줄에서 지정한 이미지 경로가 존재하지 않거나 이미지로 읽히지 않으면 오류 대화상자가 표시된다(`labelImg.py:2274-2284`).
 
-File > Close로 이미지를 닫아도 이미지 목록과 현재 인덱스는 유지된다. Next/Prev는 닫힌 이미지의 인덱스를 기준으로 다음/이전 이미지를 연다(`labelImg.py:2839-2846, 2727-2750, 2752-2775`).
+File > Close로 이미지를 닫아도 이미지 목록과 현재 인덱스는 유지된다. Next/Prev는 닫힌 이미지의 인덱스를 기준으로 다음/이전 이미지를 연다(`labelImg.py:2929-2936, 2817-2840, 2842-2865`).
 
 ### 한글(비ASCII) 클래스명이 깨진다
 
-(2026-07-08 해결) YOLO 라벨 txt와 `classes.txt`는 읽을 때 `utf-8-sig`를 사용해 BOM을 제거하고, 저장할 때 UTF-8을 쓴다. CreateML JSON은 UTF-8로 읽고 쓴다. 이전 버전에서 cp949 같은 인코딩으로 저장한 파일은 읽기 오류가 날 수 있다. 기존 클래스 순서를 보존한 채 UTF-8로 변환한다(`libs/yolo_io.py:313-314,335-337`).
+(2026-07-08 해결) YOLO 라벨 txt와 `classes.txt`는 읽을 때 `utf-8-sig`를 사용해 BOM을 제거하고, 저장할 때 UTF-8을 쓴다. CreateML JSON은 UTF-8로 읽고 쓴다. 이전 버전에서 cp949 같은 인코딩으로 저장한 파일은 읽기 오류가 날 수 있다. 기존 클래스 순서를 보존한 채 UTF-8로 변환한다(`libs/yolo_io.py:545-546,567-569`).
 
 관련: [../reference/settings.md](../reference/settings.md) · [../reference/modules.md](../reference/modules.md)
