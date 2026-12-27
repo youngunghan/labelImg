@@ -3705,10 +3705,17 @@ class MainWindow(QMainWindow, WindowMixin):
             layout.addWidget(QLabel(self.string_bundle.get_string('str5ChooseAnnotationUnsaved'), dialog))
         choices = QListWidget(dialog)
         primary = any(choice.location == 'primary' for choice in self._annotation_choices)
+        state_keys = {
+            'readable': 'str5AnnotationReadable',
+            'readable with skips': 'str5AnnotationReadableWithSkips',
+            'not read': 'str5AnnotationNotRead',
+            'uninspectable': 'str5AnnotationUninspectable',
+            'unreadable': 'str5AnnotationUnreadable',
+        }
         for item in self._annotation_choices:
-            state = item.state
+            state = self.string_bundle.get_string(state_keys[item.state]) if item.state in state_keys else item.state
             if item.location == 'legacy' and primary:
-                state = self.string_bundle.get_string('str5LegacyMaskedByPrimary') + (', ' + state if state != 'not read' else '')
+                state = self.string_bundle.get_string('str5LegacyMaskedByPrimary') + (', ' + state if item.state != 'not read' else '')
             choices.addItem('%s (%s, %s)' % (item.path, _FORMAT_NAMES[item.format], state))
         choices.setCurrentRow(0)
         layout.addWidget(choices)

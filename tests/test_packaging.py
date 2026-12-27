@@ -325,6 +325,16 @@ def test_publish_checksum_bash_snippet_and_workflow_structure(tmp_path):
 
     assert 'permissions:\n  contents: read' in ci_text
     assert not re.search(r'uses:\s*actions/[^@\s]+@v\d+', ci_text)
+    for deprecated_sha in ('11d5960a', 'a26af69b', 'ea165f8d', 'd3f86a10', '3bb12739'):
+        assert deprecated_sha not in ci_text
+        assert deprecated_sha not in rel_text
+    assert '3d3c42e5aac5ba805825da76410c181273ba90b1' in ci_text
+    assert '6d4fd22b20465ccc0f7354476588e8df7c9ca0e0' in ci_text
+    assert '3d3c42e5aac5ba805825da76410c181273ba90b1' in rel_text
+    assert '6d4fd22b20465ccc0f7354476588e8df7c9ca0e0' in rel_text
+    assert 'cf430e030ddbb5b0abf93d22962f4752f3646cd9' in rel_text
+    assert '9000827ccba6bdab643e8b6fd33ac0654aef8333' in rel_text
+    assert '4b16ca36ffa01f3b44351ceb81325d21f48602d5' in rel_text
     assert "'3.13'" in ci_text
     assert 'python -m build --sdist' in ci_text
     assert 'python -m build --wheel' in ci_text

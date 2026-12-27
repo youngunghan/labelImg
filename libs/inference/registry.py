@@ -94,7 +94,7 @@ def register_backend(name: str, factory: BackendFactory) -> None:
     This is also the merge point for third-party backends (see the entry-point
     seam in ``available_backends`` / below).
     """
-    if not name:
+    if not isinstance(name, str) or not name.strip():
         raise ValueError('backend name must be a non-empty string')
     _BACKENDS[name] = factory
 

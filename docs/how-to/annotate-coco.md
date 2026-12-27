@@ -24,7 +24,7 @@ COCO는 이 포크가 지원하는 4번째 포맷이며, 나머지 셋(PascalVOC
   (`coco_dataset_target`, `labelImg.py:1220-1237`).
 - **File → Import COCO...** / **File → Export COCO...**(`labelImg.py:721-724`, 단축키 없음)로 다른 json을
   명시적으로 고를 수 있다. 한 번 고르면 그 파일이 이후 저장·자동저장의 대상으로 세션 내내 고정된다
-  (`self.coco_dataset_path`, `labelImg.py:567, 3810-3819, 3839-3848`).
+  (`self.coco_dataset_path`, `labelImg.py:567, 3817-3826, 3846-3855`).
   - **Import COCO...**에서 현재 이미지의 항목을 불러온다. 이미지 항목이 없으면 상태바에 `No annotations for ...`를 표시하고, 현재 캔버스를 유지한 채 가져온 파일을 COCO 저장 대상으로 지정한다.
   - **Export COCO...**: 저장 대상 json을 고른 뒤(없는 파일이면 새로 만들어짐) **즉시 현재 이미지를 그 파일에
     병합 저장**한다.

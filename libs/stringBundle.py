@@ -136,6 +136,8 @@ class StringBundle:
                     line = ustr(text.readLine())
                     key_value = line.split(PROP_SEPERATOR)
                     key = key_value[0].strip()
-                    value = PROP_SEPERATOR.join(key_value[1:]).strip().strip('"')
+                    value = PROP_SEPERATOR.join(key_value[1:]).strip()
+                    if len(value) >= 2 and value[0] == '"' and value[-1] == '"':
+                        value = value[1:-1]
                     self.id_to_message[key] = value
                 f.close()

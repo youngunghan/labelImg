@@ -487,8 +487,8 @@ class AssistController(QObject):
         also picked a backend and a model path.
         """
         if not self.backend_name:
-            return NO_BACKEND_CONFIGURED_HINT
-        return BACKEND_UNAVAILABLE_HINT % (self.backend_name,)
+            return _get_string(self.app, 'str5NoBackendConfiguredHint')
+        return _get_string(self.app, 'str5BackendUnavailableHint') % (self.backend_name,)
 
     # -- actions -----------------------------------------------------------
 

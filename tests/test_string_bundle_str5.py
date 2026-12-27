@@ -52,9 +52,17 @@ OLD_STRINGS = {
     'str5Unranked': 'unranked',
     'str5RankLabel': 'rank %d/%d',
     'str5UncertaintyScoreTooltip': 'Active-learning uncertainty score for the open image -- higher means the model is less sure, i.e. more worth reviewing.',
+    'str5NoBackendConfiguredHint': "No model backend configured — set a backend (e.g. 'yolo_onnx') and a model path in Settings; installing the extras alone is not enough. This fork isn't on PyPI: install from your checkout with pip install -e \".[ai]\"",
+    'str5BackendUnavailableHint': "Model backend %r is unavailable — install from your checkout with pip install -e \".[ai]\" (this fork isn't on PyPI) and check that the configured model path is valid",
+    'str5AnnotationReadable': 'readable',
+    'str5AnnotationReadableWithSkips': 'readable with skips',
+    'str5AnnotationNotRead': 'not read',
+    'str5AnnotationUninspectable': 'uninspectable',
+    'str5AnnotationUnreadable': 'unreadable',
 }
 
 FORMATTED = {
+    'str5BackendUnavailableHint': ('yolo_onnx',),
     'str5RunningModelOn': ('/tmp/example.png',),
     'str5AiModelApplied': ('yolov8', '/tmp/model.onnx'),
     'str5ModelFailed': ('model unavailable',),
@@ -163,6 +171,51 @@ def test_choose_annotation_load_button_has_exact_text(tmp_path, monkeypatch):
         assert 'Load selected' in seen['labels']
     finally:
         _close_string_test_window(qt_app, window)
+
+
+def test_unavailable_hints_and_annotation_states_use_string_bundle(tmp_path, monkeypatch):
+    qt_app, window = _open_string_test_window(tmp_path, monkeypatch)
+    controller = window.assist
+    try:
+        controller.backend_name = None
+        assert controller._unavailable_hint() == assist_controller.NO_BACKEND_CONFIGURED_HINT
+        controller.backend_name = 'yolo_onnx'
+        assert controller._unavailable_hint() == assist_controller.BACKEND_UNAVAILABLE_HINT % ('yolo_onnx',)
+
+        window._annotation_choices = [
+            SimpleNamespace(location='primary', state='readable', path='a.xml', format=window.label_file_format),
+            SimpleNamespace(location='legacy', state='not read', path='b.xml', format=window.label_file_format),
+            SimpleNamespace(location='legacy', state='unreadable', path='c.xml', format=window.label_file_format),
+        ]
+        captured = []
+
+        def inspect_dialog(dialog):
+            from PyQt5.QtWidgets import QListWidget
+            lw = dialog.findChild(QListWidget)
+            captured.extend(lw.item(i).text() for i in range(lw.count()))
+            return QDialog.Rejected
+
+        monkeypatch.setattr(QDialog, 'exec_', inspect_dialog)
+        assert window._choose_annotation() is None
+        assert captured[0].endswith(', readable)')
+        assert captured[1].endswith(', legacy, masked by primary)')
+        assert captured[2].endswith(', legacy, masked by primary, unreadable)')
+    finally:
+        _close_string_test_window(qt_app, window)
+
+
+def test_string_bundle_strips_only_matched_wrapping_quotes(tmp_path):
+    # Verify our bundled hint ending with a literal quote keeps it intact.
+    assert _bundle().get_string('str5NoBackendConfiguredHint').endswith('".[ai]"')
+
+    # Verify matched outer quotes are still stripped.
+    sample = tmp_path / 'sample.properties'
+    sample.write_text('wrapped="hello"\ntrailing=run "cmd"\n', encoding='utf-8')
+    sb = StringBundle(StringBundle._StringBundle__create_key, None)
+    sb.id_to_message.clear()
+    sb._StringBundle__load_bundle(str(sample))
+    assert sb.get_string('wrapped') == 'hello'
+    assert sb.get_string('trailing') == 'run "cmd"'
 
 
 def test_interactive_model_statuses_render_exact_text(tmp_path, monkeypatch):
