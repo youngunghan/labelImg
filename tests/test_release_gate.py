@@ -1443,3 +1443,25 @@ def test_collect_linux_notices_ubuntu24_fixes(tmp_path, monkeypatch):
     )
     assert resolved == rl_copy
     assert str(real_so) in queried
+
+    # 5. _parse_dpkg_s_owners skips only DEP17 .usr-is-merged diversion pairs.
+    dep17_stdout = (
+        'diversion by libreadline8t64 from: /lib/x86_64-linux-gnu/libreadline.so.8\n'
+        'diversion by libreadline8t64 to: /lib/x86_64-linux-gnu/libreadline.so.8.usr-is-merged\n'
+        'libreadline8t64:amd64: /usr/lib/x86_64-linux-gnu/libreadline.so.8\n'
+    )
+    assert mod._parse_dpkg_s_owners(dep17_stdout) == {'libreadline8t64:amd64'}
+
+    local_div_stdout = (
+        'local diversion from: /usr/lib/x86_64-linux-gnu/libfoo.so.1\n'
+        'local diversion to: /usr/lib/x86_64-linux-gnu/libfoo.so.1.distrib\n'
+        'libfoo1:amd64: /usr/lib/x86_64-linux-gnu/libfoo.so.1\n'
+    )
+    assert len(mod._parse_dpkg_s_owners(local_div_stdout)) > 1
+
+    non_usrmerge_div_stdout = (
+        'diversion by otherpkg from: /usr/lib/x86_64-linux-gnu/libfoo.so.1\n'
+        'diversion by otherpkg to: /usr/lib/x86_64-linux-gnu/libfoo.so.1.orig\n'
+        'libfoo1:amd64: /usr/lib/x86_64-linux-gnu/libfoo.so.1\n'
+    )
+    assert len(mod._parse_dpkg_s_owners(non_usrmerge_div_stdout)) > 1

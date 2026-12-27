@@ -68,6 +68,8 @@ SYSTEM_LIB_SEARCH_DIRS = (
     '/usr/lib',
     '/lib',
 )
+DPKG_DIVERSION_FROM_RE = re.compile(r'^diversion by (\S+) from: (.+)$')
+DPKG_DIVERSION_TO_RE = re.compile(r'^diversion by (\S+) to: (.+)$')
 
 
 class LinuxNoticeError(RuntimeError):
@@ -508,7 +510,21 @@ def _parse_dpkg_s_owners(
 ) -> set:
     """Parse ``dpkg -S`` output preserving all comma-separated arch-qualified owners."""
     pkgs = set()
-    for line in stdout.splitlines():
+    lines = stdout.splitlines()
+    idx = 0
+    while idx < len(lines):
+        line = lines[idx]
+        m_from = DPKG_DIVERSION_FROM_RE.match(line)
+        if m_from and idx + 1 < len(lines):
+            m_to = DPKG_DIVERSION_TO_RE.match(lines[idx + 1])
+            if (
+                m_to
+                and m_to.group(1) == m_from.group(1)
+                and m_to.group(2) == m_from.group(2) + '.usr-is-merged'
+            ):
+                idx += 2
+                continue
+        idx += 1
         if ': ' not in line:
             continue
         pkg_part, path_part = line.split(': ', 1)
