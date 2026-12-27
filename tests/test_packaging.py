@@ -325,16 +325,29 @@ def test_publish_checksum_bash_snippet_and_workflow_structure(tmp_path):
 
     assert 'permissions:\n  contents: read' in ci_text
     assert not re.search(r'uses:\s*actions/[^@\s]+@v\d+', ci_text)
-    for deprecated_sha in ('11d5960a', 'a26af69b', 'ea165f8d', 'd3f86a10', '3bb12739'):
-        assert deprecated_sha not in ci_text
-        assert deprecated_sha not in rel_text
-    assert '3d3c42e5aac5ba805825da76410c181273ba90b1' in ci_text
-    assert '6d4fd22b20465ccc0f7354476588e8df7c9ca0e0' in ci_text
-    assert '3d3c42e5aac5ba805825da76410c181273ba90b1' in rel_text
-    assert '6d4fd22b20465ccc0f7354476588e8df7c9ca0e0' in rel_text
-    assert 'cf430e030ddbb5b0abf93d22962f4752f3646cd9' in rel_text
-    assert '9000827ccba6bdab643e8b6fd33ac0654aef8333' in rel_text
-    assert '4b16ca36ffa01f3b44351ceb81325d21f48602d5' in rel_text
+    expected_pins = {
+        'actions/checkout': '3d3c42e5aac5ba805825da76410c181273ba90b1',
+        'actions/setup-python': '6d4fd22b20465ccc0f7354476588e8df7c9ca0e0',
+        'actions/upload-artifact': 'cf430e030ddbb5b0abf93d22962f4752f3646cd9',
+        'actions/download-artifact': '9000827ccba6bdab643e8b6fd33ac0654aef8333',
+        'softprops/action-gh-release': '4b16ca36ffa01f3b44351ceb81325d21f48602d5',
+    }
+    for wf_name, wf_text, expected_actions in (
+        ('ci.yml', ci_text, {'actions/checkout', 'actions/setup-python'}),
+        ('release.yml', rel_text, set(expected_pins.keys())),
+    ):
+        uses_refs = re.findall(r'^\s*(?:-\s+)?uses:\s*([^\s#]+)', wf_text, re.MULTILINE)
+        assert uses_refs, f'No uses: entries found in {wf_name}'
+        seen_actions = set()
+        for ref in uses_refs:
+            assert '@' in ref, f'Unpinned action ref in {wf_name}: {ref!r}'
+            action, sha = ref.split('@', 1)
+            assert action in expected_pins, f'Unexpected action in {wf_name}: {action!r}'
+            assert sha == expected_pins[action], (
+                f'{wf_name} {action} pinned to {sha!r}, expected {expected_pins[action]!r}'
+            )
+            seen_actions.add(action)
+        assert seen_actions == expected_actions
     assert "'3.13'" in ci_text
     assert 'python -m build --sdist' in ci_text
     assert 'python -m build --wheel' in ci_text
