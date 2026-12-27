@@ -96,6 +96,10 @@ def register_backend(name: str, factory: BackendFactory) -> None:
     """
     if not isinstance(name, str) or not name.strip():
         raise ValueError('backend name must be a non-empty string')
+    try:
+        hash(name)
+    except TypeError as exc:
+        raise ValueError('backend name must be hashable') from exc
     _BACKENDS[name] = factory
 
 
@@ -158,7 +162,11 @@ def build_backend(config: Optional[Mapping[str, Any]] = None) -> Optional[ModelB
         # it is the ordinary, expected state of an unconfigured install.
         return None
 
-    factory = _BACKENDS.get(name)
+    try:
+        factory = _BACKENDS.get(name)
+    except TypeError:
+        logger.warning('Ignoring unhashable backend name: %r', name)
+        return None
     if factory is None:
         logger.warning('Unknown inference backend %r; available: %s',
                        name, ', '.join(available_backends()))

@@ -310,14 +310,20 @@ class TestRegistry(unittest.TestCase):
             register_backend('', lambda config: StubBackend())
 
     def test_register_backend_rejects_non_string_and_unhashable_names(self):
+        class UnhashableStr(str):
+            __hash__ = None
+
         before = available_backends()
-        for bad_name in ('   ', None, 123, ['bad'], {'k': 'v'}):
+        for bad_name in ('   ', None, 123, ['bad'], {'k': 'v'}, UnhashableStr('backend')):
             with self.assertRaises(ValueError):
                 register_backend(bad_name, lambda config: StubBackend())
         self.assertEqual(before, available_backends())
 
     def test_build_backend_handles_unhashable_and_non_string_names(self):
-        for bad_name in (['stub'], {'name': 'stub'}, 123):
+        class UnhashableStr(str):
+            __hash__ = None
+
+        for bad_name in (['stub'], {'name': 'stub'}, 123, UnhashableStr('stub')):
             self.assertIsNone(build_backend({'backend': bad_name}))
 
 

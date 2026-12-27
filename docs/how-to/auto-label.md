@@ -129,7 +129,7 @@ BOM은 허용되고 내부 빈 줄은 클래스 ID 위치로 남으며 이름의
 **기본 상태**에서 `AssistController`는 **어떤 백엔드도 자동으로 띄우지 않는다**:
 `libs/inference/registry.py`의 `DEFAULT_BACKEND`는 `'stub'`가 아니라 **`None`**이고
 (`registry.py:39`), 설정 파일에 `model/backend`가 없으면 `build_backend()`는 그냥 `None`을 반환한다
-(`registry.py:127-190`). 즉:
+(`registry.py:131-198`). 즉:
 
 - 기본 설치 상태(`pyqt5`+`lxml`만, `[ai]` extras도 설정도 없음)에서는 `Ctrl+I`를 눌러도 아무 일도
   일어나지 않는다 — Model Settings 외의 AI 액션은 처음부터 비활성화되어 있고, 액션 툴팁에 "No model backend
