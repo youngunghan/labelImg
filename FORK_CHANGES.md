@@ -1,9 +1,11 @@
 # Fork changes vs upstream
 
 - **Upstream**: [HumanSignal/labelImg](https://github.com/HumanSignal/labelImg) @ `b33f965` — archived February 2024 (read-only), so these changes cannot be merged back.
-- **This fork**: [youngunghan/labelImg](https://github.com/youngunghan/labelImg) — maintained independently. Releases are listed on the [Releases page](https://github.com/youngunghan/labelImg/releases). Master is versioned `1.8.6+fork.11`, whose release tag is `v1.8.6-fork.11`. AI-assist work first shipped in [`v1.8.6-fork.3`](https://github.com/youngunghan/labelImg/releases/tag/v1.8.6-fork.3) (Phase 1–4 + COCO).
+- **This fork**: [youngunghan/labelImg](https://github.com/youngunghan/labelImg) — maintained independently. Releases are listed on the [Releases page](https://github.com/youngunghan/labelImg/releases). Master is versioned `1.8.6+fork.12`, whose release tag is `v1.8.6-fork.12`. AI-assist work first shipped in [`v1.8.6-fork.3`](https://github.com/youngunghan/labelImg/releases/tag/v1.8.6-fork.3) (Phase 1–4 + COCO).
 
-## 2026-12-27 — Backlog hardening (post-v1.8.6-fork.11)
+## 2026-12-27 — v1.8.6-fork.12
+
+- Version `1.8.6+fork.12`.
 
 - **Registry validation.** `libs/inference/registry.py` `register_backend()` now rejects non-string, whitespace-only, and unhashable backend names with `ValueError` instead of raising `TypeError` or mutating `_BACKENDS`.
 - **Node 24 GitHub Actions.** Pinned `.github/workflows/ci.yml` and `.github/workflows/release.yml` to Node 24 releases (`actions/checkout` v7.0.1, `actions/setup-python` v7.1.0, `actions/upload-artifact` v7.0.2, `actions/download-artifact` v8.0.2, `softprops/action-gh-release` v3.1.1) and guarded against deprecated Node 20 SHAs in `tests/test_packaging.py`.
