@@ -146,7 +146,7 @@
 | 파일 | 내용 |
 |---|---|
 | `tools/label_to_csv.py` (243줄) | `txt2csv`(`:18`)/`xml2csv`(`:88`)/CLI(`:150`) — VOC/YOLO → AutoML CSV. → [../how-to/export-to-csv.md](../how-to/export-to-csv.md) |
-| `tools/collect_linux_notices.py` (915줄) | Linux PyInstaller CArchive 검사, 고정 런타임 패키지 라이선스 수집, 시스템 `.so`의 `dpkg -S` copyright 매핑 및 `index.json` 출처 검증 |
+| `tools/collect_linux_notices.py` (960줄) | Linux PyInstaller CArchive 검사, 고정 런타임 패키지 라이선스 수집, 시스템 `.so`의 `dpkg -S` copyright 매핑 및 `index.json` 출처 검증 |
 | `tools/release_checksums.py` | `write` / `verify` — 릴리스 산출물(`labelImg.exe`, `labelImg-third-party-notices.zip`, Linux tarball/notices, Python wheel/sdist)의 소문자 SHA-256 체크섬 생성·검증 |
 | `tools/select_msvc_redist.py` | `vswhere.exe` 전용 Visual Studio x64 MSVC Redistributable(`>= 14.40`, `System32` 폴백 없음) 선택·검증 및 Qt 중복 런타임 정리 |
 | `tools/finalize_icon_and_cleanup.py` | MIT `resources/icons/app.svg` → `app.png`/`app.icns` 렌더링 및 휴면 `sqlite3.h`/`SOURCES.tsv` 정리(`--dry-run`/`--check`) |

@@ -1267,3 +1267,179 @@ def test_read_carchive_contents_scans_scripts_and_base_library(tmp_path, monkeyp
     assert 'unmapped bundled Python module: rogue_third_party' in msg
     assert 'unmapped bundled Python module: labelImg' not in msg
     assert 'unmapped bundled Python module: json' not in msg
+
+
+def test_collect_linux_notices_ubuntu24_fixes(tmp_path, monkeypatch):
+    import os
+    import sys
+
+    mod = _load_collect_linux_notices()
+    head = 'e' * 40
+
+    class _FakePath:
+        def __init__(self, rel):
+            self._rel = rel
+
+        def as_posix(self):
+            return self._rel
+
+    # 1. PyInstaller rthooks helper package preserves exact dotted module names.
+    class _FakePyInstallerDist:
+        files = [
+            _FakePath('PyInstaller/hooks/rthooks/_pyi_rth_utils/__init__.py'),
+            _FakePath('PyInstaller/hooks/rthooks/_pyi_rth_utils/qt.py'),
+            _FakePath('PyInstaller/fake-modules/_pyi_fake_helper.py'),
+        ]
+
+    pyi_mods = mod._collect_dist_modules('pyinstaller', _FakePyInstallerDist())
+    assert '_pyi_rth_utils' in pyi_mods
+    assert '_pyi_rth_utils.qt' in pyi_mods
+    assert '_pyi_fake_helper' in pyi_mods
+    assert '__init__' not in pyi_mods
+    assert 'qt' not in pyi_mods
+
+    # 2. Repo-owned data/predefined_classes.txt passes only with exact SHA-256 (and never for .so).
+    repo_root = tmp_path / 'repo'
+    (repo_root / 'data').mkdir(parents=True)
+    classes_file = repo_root / 'data' / 'predefined_classes.txt'
+    classes_file.write_text('cat\ndog\n', encoding='utf-8')
+    fake_data_so = repo_root / 'data' / 'libbad.so.1'
+    fake_data_so.write_bytes(b'BAD_SO')
+    (repo_root / 'THIRD_PARTY_NOTICES.md').write_text('notices\n', encoding='utf-8')
+    (repo_root / 'LICENSE').write_text('MIT\n', encoding='utf-8')
+    fb = repo_root / 'third_party_licenses' / 'cpython-license-rst-3.12.10'
+    fb.mkdir(parents=True)
+    (fb / 'license.rst').write_text('PSF\n', encoding='utf-8')
+
+    req_file = tmp_path / 'reqs.txt'
+    req_file.write_text('demo-pkg==1.0.0\n', encoding='utf-8')
+    pkg_dir = tmp_path / 'site'
+    lic = pkg_dir / 'demo_pkg-1.0.0.dist-info' / 'LICENSE'
+    lic.parent.mkdir(parents=True)
+    lic.write_text('MIT\n', encoding='utf-8')
+    wheel_so = pkg_dir / 'demo_pkg' / 'mod.so'
+    wheel_so.parent.mkdir(parents=True)
+    wheel_so.write_bytes(b'SO')
+    bin_path = tmp_path / 'labelImg'
+    bin_path.write_bytes(b'BIN')
+
+    class _FakeDist:
+        version = '1.0.0'
+        files = [_FakePath('demo_pkg-1.0.0.dist-info/LICENSE'), _FakePath('demo_pkg/mod.so')]
+
+        def locate_file(self, entry):
+            return pkg_dir / entry.as_posix()
+
+    classes_sha = mod.sha256_file(classes_file)
+    wheel_sha = mod.sha256_file(wheel_so)
+    data_so_sha = mod.sha256_file(fake_data_so)
+
+    mod.collect_linux_notices(
+        binary_path=bin_path,
+        output_zip=tmp_path / 'ok_data.zip',
+        requirements_path=req_file,
+        repo_root=repo_root,
+        release_ref=head,
+        git_commit=head,
+        archive_reader=lambda _p: (
+            ['demo_pkg/mod.so', 'data/predefined_classes.txt'],
+            [],
+            {'demo_pkg/mod.so': wheel_sha, 'data/predefined_classes.txt': classes_sha},
+        ),
+        dpkg_lookup=lambda _m, _sha=None: None,
+        dist_lookup=lambda _name: _FakeDist(),
+    )
+
+    with pytest.raises(mod.LinuxNoticeError, match='unmapped bundled binary: data/predefined_classes.txt'):
+        mod.collect_linux_notices(
+            binary_path=bin_path,
+            output_zip=tmp_path / 'bad_data_sha.zip',
+            requirements_path=req_file,
+            repo_root=repo_root,
+            release_ref=head,
+            git_commit=head,
+            archive_reader=lambda _p: (
+                ['demo_pkg/mod.so', 'data/predefined_classes.txt'],
+                [],
+                {'demo_pkg/mod.so': wheel_sha, 'data/predefined_classes.txt': '0' * 64},
+            ),
+            dpkg_lookup=lambda _m, _sha=None: None,
+            dist_lookup=lambda _name: _FakeDist(),
+        )
+
+    with pytest.raises(mod.LinuxNoticeError, match='unmapped bundled binary: data/libbad.so.1'):
+        mod.collect_linux_notices(
+            binary_path=bin_path,
+            output_zip=tmp_path / 'bad_data_so.zip',
+            requirements_path=req_file,
+            repo_root=repo_root,
+            release_ref=head,
+            git_commit=head,
+            archive_reader=lambda _p: (
+                ['demo_pkg/mod.so', 'data/libbad.so.1'],
+                [],
+                {'demo_pkg/mod.so': wheel_sha, 'data/libbad.so.1': data_so_sha},
+            ),
+            dpkg_lookup=lambda _m, _sha=None: None,
+            dist_lookup=lambda _name: _FakeDist(),
+        )
+
+    # 3. Versioned Linux stdlib dynload path pythonX.Y/lib-dynload/*.so matches SHA-256 only.
+    dynload_dir = tmp_path / 'dynload'
+    dynload_dir.mkdir()
+    dyn_so = dynload_dir / 'fake.so'
+    dyn_so.write_bytes(b'DYNLOAD_SO')
+    dyn_sha = mod.sha256_file(dyn_so)
+    ver_prefix = f'python{sys.version_info.major}.{sys.version_info.minor}/lib-dynload'
+
+    assert mod.is_wheel_bundled_binary(
+        f'{ver_prefix}/fake.so', {}, dyn_sha, stdlib_dynload_dir=dynload_dir,
+    ) is True
+    assert mod.is_wheel_bundled_binary(
+        f'{ver_prefix}/fake.so', {}, 'f' * 64, stdlib_dynload_dir=dynload_dir,
+    ) is False
+    assert mod.is_wheel_bundled_binary(
+        f'{ver_prefix}/sub/fake.so', {}, dyn_sha, stdlib_dynload_dir=dynload_dir,
+    ) is False
+
+    # 4. _default_dpkg_lookup resolves symlinked .so via realpath (e.g. libreadline.so.8 -> .8.2).
+    syslib_dir = tmp_path / 'syslib'
+    syslib_dir.mkdir()
+    link_so = syslib_dir / 'libreadline.so.8'
+    real_so = syslib_dir / 'libreadline.so.8.2'
+    real_so.write_bytes(b'READLINE_BYTES')
+    link_so.write_bytes(b'READLINE_BYTES')
+    rl_sha = mod.sha256_file(real_so)
+
+    doc_root = tmp_path / 'doc'
+    rl_copy = doc_root / 'libreadline8t64' / 'copyright'
+    rl_copy.parent.mkdir(parents=True)
+    rl_copy.write_text('GPL-3+\n', encoding='utf-8')
+
+    orig_realpath = os.path.realpath
+
+    def _fake_realpath(p):
+        if str(p) == str(link_so):
+            return str(real_so)
+        return orig_realpath(p)
+
+    monkeypatch.setattr(os.path, 'realpath', _fake_realpath)
+    queried = []
+
+    def _fake_runner(cmd, **_kwargs):
+        queried.append(cmd[-1])
+        if cmd[-1] == str(real_so):
+            return subprocess.CompletedProcess(
+                cmd, 0, stdout=f'libreadline8t64:amd64: {real_so}\n', stderr='',
+            )
+        return subprocess.CompletedProcess(cmd, 1, stdout='', stderr='no path found')
+
+    resolved = mod._default_dpkg_lookup(
+        'libreadline.so.8',
+        rl_sha,
+        search_dirs=(str(syslib_dir),),
+        doc_root=doc_root,
+        runner=_fake_runner,
+    )
+    assert resolved == rl_copy
+    assert str(real_so) in queried

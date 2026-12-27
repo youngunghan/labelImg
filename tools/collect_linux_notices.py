@@ -78,6 +78,14 @@ def normalize_distribution(name: str) -> str:
     return re.sub(r'[-_.]+', '-', name).casefold()
 
 
+def _is_within(path: Path, root: Path) -> bool:
+    try:
+        path.relative_to(root)
+        return True
+    except ValueError:
+        return False
+
+
 def sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open('rb') as handle:
@@ -200,10 +208,15 @@ def _collect_dist_modules(norm_name: str, dist: metadata.Distribution) -> set:
         if posix is None:
             continue
         modules.update(_module_names_from_relative_path(posix))
-        if norm_name == 'pyinstaller' and posix.startswith(
-            ('PyInstaller/loader/', 'PyInstaller/hooks/rthooks/')
-        ) and posix.endswith('.py'):
-            modules.add(Path(posix).stem)
+        if norm_name == 'pyinstaller':
+            for pyi_prefix in (
+                'PyInstaller/loader/',
+                'PyInstaller/hooks/rthooks/',
+                'PyInstaller/fake-modules/',
+            ):
+                if posix.startswith(pyi_prefix):
+                    modules.update(_module_names_from_relative_path(posix[len(pyi_prefix):]))
+                    break
     return modules
 
 
@@ -430,7 +443,7 @@ def is_wheel_bundled_binary(
             if libdir:
                 try:
                     resolved_libdir = Path(libdir).resolve()
-                    if resolved_libdir.is_relative_to(base_prefix):
+                    if _is_within(resolved_libdir, base_prefix):
                         candidates.append(str(resolved_libdir))
                 except OSError:
                     pass
@@ -444,19 +457,47 @@ def is_wheel_bundled_binary(
                     continue
         return False
     base = norm.rsplit('/', 1)[-1]
-    if norm.startswith('lib-dynload/') and '/' not in norm[len('lib-dynload/'):]:
-        dynload_dir = (
-            stdlib_dynload_dir
-            if stdlib_dynload_dir is not None
-            else Path(sys.base_prefix) / 'lib' / f'python{sys.version_info.major}.{sys.version_info.minor}' / 'lib-dynload'
-        )
-        candidate = dynload_dir / base
-        if candidate.is_file():
-            try:
-                return sha256_file(candidate) == expected_sha256
-            except OSError:
-                return False
+    dynload_prefixes = (
+        'lib-dynload/',
+        f'python{sys.version_info.major}.{sys.version_info.minor}/lib-dynload/',
+    )
+    if any(norm.startswith(prefix) and '/' not in norm[len(prefix):] for prefix in dynload_prefixes):
+        if stdlib_dynload_dir is not None:
+            dynload_dirs = [stdlib_dynload_dir]
+        else:
+            dynload_dirs = [
+                Path(sys.base_prefix) / 'lib' / f'python{sys.version_info.major}.{sys.version_info.minor}' / 'lib-dynload',
+            ]
+            platstdlib = sysconfig.get_path('platstdlib')
+            if platstdlib:
+                dynload_dirs.append(Path(platstdlib) / 'lib-dynload')
+        for dynload_dir in dict.fromkeys(dynload_dirs):
+            candidate = dynload_dir / base
+            if candidate.is_file():
+                try:
+                    if sha256_file(candidate) == expected_sha256:
+                        return True
+                except OSError:
+                    continue
+        return False
     return False
+
+
+def _is_repo_data_file(
+    norm_member: str,
+    expected_sha256: Optional[str],
+    repo_root: Path,
+) -> bool:
+    if not expected_sha256 or not norm_member.startswith('data/') or is_shared_library_name(norm_member):
+        return False
+    try:
+        data_root = (repo_root / 'data').resolve()
+        candidate = (repo_root / norm_member).resolve()
+        if not _is_within(candidate, data_root) or not candidate.is_file():
+            return False
+        return sha256_file(candidate) == expected_sha256
+    except OSError:
+        return False
 
 
 def _parse_dpkg_s_owners(
@@ -488,6 +529,7 @@ def _default_dpkg_lookup(
     expected_sha256: Optional[str] = None,
     *,
     search_dirs: Sequence[str] = SYSTEM_LIB_SEARCH_DIRS,
+    doc_root: Path = Path('/usr/share/doc'),
     runner: Optional[Callable[..., subprocess.CompletedProcess]] = None,
 ) -> Optional[Path]:
     base = member_name.replace('\\', '/').rsplit('/', 1)[-1]
@@ -511,14 +553,15 @@ def _default_dpkg_lookup(
     query_targets = []
     for candidate in verified_candidates:
         candidate_real = os.path.realpath(candidate)
-        query_targets.append(candidate)
-        alt = None
-        if candidate.startswith('/usr/lib/'):
-            alt = '/lib/' + candidate[len('/usr/lib/'):]
-        elif candidate.startswith('/lib/'):
-            alt = '/usr/lib/' + candidate[len('/lib/'):]
-        if alt is not None and os.path.exists(alt) and os.path.realpath(alt) == candidate_real:
-            query_targets.append(alt)
+        for path in dict.fromkeys((candidate, candidate_real)):
+            query_targets.append(path)
+            alt = None
+            if path.startswith('/usr/lib/'):
+                alt = '/lib/' + path[len('/usr/lib/'):]
+            elif path.startswith('/lib/'):
+                alt = '/usr/lib/' + path[len('/lib/'):]
+            if alt is not None and os.path.exists(alt) and os.path.realpath(alt) == candidate_real:
+                query_targets.append(alt)
 
     pkgs = set()
     for target in dict.fromkeys(query_targets):
@@ -536,7 +579,7 @@ def _default_dpkg_lookup(
     pkg = next(iter(pkgs))
     pkg_base = pkg.split(':', 1)[0]
     for doc_name in (pkg, pkg_base):
-        copyright_path = Path('/usr/share/doc') / doc_name / 'copyright'
+        copyright_path = doc_root / doc_name / 'copyright'
         if copyright_path.is_file():
             return copyright_path
     return None
@@ -801,6 +844,8 @@ def collect_linux_notices(
                 expected_sha,
                 libpython_dirs=libpython_dirs,
             ):
+                continue
+            if _is_repo_data_file(norm_member, expected_sha, repo_root):
                 continue
             copyright_path = dpkg_fn(member, expected_sha)
             if copyright_path is None or not copyright_path.is_file():
