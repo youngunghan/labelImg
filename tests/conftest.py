@@ -10,6 +10,7 @@ from PyQt5.QtWidgets import QColorDialog, QDialog, QFileDialog, QInputDialog, QM
 def isolated_profile(tmp_path, monkeypatch):
     for variable in ('HOME', 'USERPROFILE', 'APPDATA', 'XDG_CONFIG_HOME'):
         monkeypatch.setenv(variable, str(tmp_path))
+    monkeypatch.setenv('LC_ALL', 'C')
 
 
 @pytest.fixture(autouse=True)

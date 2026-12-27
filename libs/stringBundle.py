@@ -134,8 +134,13 @@ class StringBundle:
                 text.setCodec("UTF-8")
                 while not text.atEnd():
                     line = ustr(text.readLine())
+                    stripped = line.strip()
+                    if not stripped or stripped.startswith('#') or PROP_SEPERATOR not in line:
+                        continue
                     key_value = line.split(PROP_SEPERATOR)
                     key = key_value[0].strip()
+                    if not key:
+                        continue
                     value = PROP_SEPERATOR.join(key_value[1:]).strip()
                     if len(value) >= 2 and value[0] == '"' and value[-1] == '"':
                         value = value[1:-1]

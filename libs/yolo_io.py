@@ -1,13 +1,22 @@
 #!/usr/bin/env python
 # -*- coding: utf8 -*-
+import contextlib
+import hashlib
 import io
 import math
 import os
 import stat
+import tempfile
+import threading
 from collections.abc import Mapping
 from decimal import Decimal, InvalidOperation
 from itertools import chain
 from uuid import uuid4
+
+if os.name == 'nt':
+    import msvcrt
+else:
+    import fcntl
 
 from libs.atomic_io import replace_with_retry
 from libs.constants import DEFAULT_ENCODING
@@ -39,12 +48,14 @@ def _classes_path(annotation_path):
     return os.path.join(os.path.dirname(os.path.abspath(annotation_path)), 'classes.txt')
 
 
-def _read_classes(path):
+def _read_classes_with_bytes(path):
     try:
-        with open(path, 'r', encoding='utf-8-sig', newline=None) as classes_file:
-            entries = parse_yolo_classes(classes_file.read())
+        with open(path, 'rb') as classes_file:
+            raw = classes_file.read()
+        with io.TextIOWrapper(io.BytesIO(raw), encoding='utf-8-sig', newline=None) as wrapper:
+            entries = parse_yolo_classes(wrapper.read())
     except FileNotFoundError:
-        return None
+        return None, None
     except (UnicodeDecodeError, OSError) as error:
         raise YoloSaveError(
             ('Cannot save YOLO: cannot read class dictionary "%s": %s. '
@@ -54,6 +65,11 @@ def _read_classes(path):
         raise YoloSaveError(
             'Cannot save YOLO: "%s" has no non-whitespace class names. '
             'Existing class indices may be in use.' % path + SAVE_REFUSAL_HINT)
+    return entries, raw
+
+
+def _read_classes(path):
+    entries, _raw = _read_classes_with_bytes(path)
     return entries
 
 
@@ -130,9 +146,134 @@ def _open_stage_file(directory, mode):
         raise
 
 
-def _publish_outputs(outputs):
+_THREAD_LOCKS_GUARD = threading.Lock()
+_THREAD_LOCKS = {}
+
+
+def _private_lock_dir():
+    if hasattr(os, 'getuid'):
+        lock_dir = os.path.join(tempfile.gettempdir(), 'labelimg-yolo-locks-%d' % os.getuid())
+        os.makedirs(lock_dir, mode=0o700, exist_ok=True)
+        try:
+            st = os.lstat(lock_dir)
+        except OSError as error:
+            raise YoloSaveError('Cannot inspect YOLO lock directory "%s": %s' % (lock_dir, error)) from error
+        if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or (st.st_mode & 0o022) != 0:
+            raise YoloSaveError('Unsafe YOLO lock directory "%s".' % lock_dir)
+        return lock_dir
+    lock_dir = os.path.join(tempfile.gettempdir(), 'labelimg-yolo-locks')
+    os.makedirs(lock_dir, exist_ok=True)
+    return lock_dir
+
+
+def _get_thread_lock(key):
+    with _THREAD_LOCKS_GUARD:
+        lock = _THREAD_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _THREAD_LOCKS[key] = lock
+        return lock
+
+
+@contextlib.contextmanager
+def _dictionary_locks(paths):
+    keys = sorted({
+        hashlib.sha256(os.path.normcase(os.path.realpath(path)).encode('utf-8')).hexdigest()
+        for path in paths
+    })
+    if not keys:
+        yield
+        return
+    lock_dir = _private_lock_dir()
+    acquired_thread_locks = []
+    acquired_fds = []
+    try:
+        for key in keys:
+            tlock = _get_thread_lock(key)
+            tlock.acquire()
+            acquired_thread_locks.append(tlock)
+            lock_path = os.path.join(lock_dir, key + '.lock')
+            flags = os.O_CREAT | os.O_RDWR | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_BINARY', 0)
+            fd = os.open(lock_path, flags, 0o600)
+            try:
+                if os.name == 'nt':
+                    if os.fstat(fd).st_size == 0:
+                        os.write(fd, b'\x00')
+                    os.lseek(fd, 0, os.SEEK_SET)
+                    msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+                else:
+                    fcntl.flock(fd, fcntl.LOCK_EX)
+            except BaseException:
+                os.close(fd)
+                raise
+            acquired_fds.append(fd)
+        yield
+    finally:
+        for fd in reversed(acquired_fds):
+            try:
+                if os.name == 'nt':
+                    os.lseek(fd, 0, os.SEEK_SET)
+                    msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+                else:
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        for tlock in reversed(acquired_thread_locks):
+            tlock.release()
+
+
+def _rollback_dictionaries(published_dicts):
+    """Best-effort rollback of dictionary updates when Pass 3 fails under lock.
+
+    Only touches a dictionary if its on-disk inode (when available) AND exact
+    bytes still match the file we placed in Pass 2.
+    """
+    for dict_path, old_bytes, placed_id, mode, written_bytes in reversed(published_dicts):
+        try:
+            cur_st = os.lstat(dict_path)
+            if placed_id[1] != 0 and (cur_st.st_dev, cur_st.st_ino) != placed_id:
+                continue
+            with open(dict_path, 'rb') as current_file:
+                if current_file.read() != written_bytes:
+                    continue
+            if old_bytes is None:
+                os.unlink(dict_path)
+            else:
+                abs_dest = os.path.abspath(dict_path)
+                directory = os.path.dirname(abs_dest) or '.'
+                tmp_file, tmp_path = _open_stage_file(directory, mode)
+                try:
+                    with tmp_file:
+                        tmp_file.write(old_bytes)
+                        tmp_file.flush()
+                        if mode is not None:
+                            try:
+                                os.chmod(tmp_path, mode)
+                            except OSError:
+                                pass
+                        os.fsync(tmp_file.fileno())
+                    replace_with_retry(tmp_path, dict_path)
+                except BaseException:
+                    try:
+                        os.unlink(tmp_path)
+                    except OSError:
+                        pass
+                    raise
+        except OSError:
+            pass
+
+
+def _publish_outputs(outputs, *, before_publish=None, no_overwrite_destinations=(), expected_bytes=None):
     staged = {}
+    modes = {}
+    data_by_dest = dict(outputs)
+    published_dicts = []
     failure = None
+    no_overwrite = set(no_overwrite_destinations)
     try:
         for destination, data in outputs:
             abs_dest = os.path.abspath(destination)
@@ -143,6 +284,7 @@ def _publish_outputs(outputs):
                     mode = stat.S_IMODE(os.stat(abs_dest).st_mode)
                 except FileNotFoundError:
                     pass
+            modes[destination] = mode
             temporary, temp_path = _open_stage_file(directory, mode)
             staged[destination] = temp_path
             with temporary:
@@ -154,9 +296,91 @@ def _publish_outputs(outputs):
                     except OSError:
                         pass
                 os.fsync(temporary.fileno())
-        for destination, _ in outputs:
-            replace_with_retry(staged[destination], destination)
-            del staged[destination]
+        lock_ctx = _dictionary_locks(expected_bytes.keys()) if expected_bytes is not None else contextlib.nullcontext()
+        with lock_ctx:
+            # Pass 1: validate every destination before publishing any dictionary
+            # (also keeps dictionary creation FAT32/exFAT-compatible via replace_with_retry).
+            if before_publish is not None:
+                before_publish()
+            if no_overwrite:
+                for target_dest in no_overwrite:
+                    if os.path.lexists(target_dest):
+                        raise FileExistsError(target_dest)
+                if any(destination not in no_overwrite for destination, _ in outputs):
+                    for target_dest in no_overwrite:
+                        target_dir = os.path.dirname(os.path.abspath(target_dest)) or '.'
+                        probe_path = os.path.join(target_dir, '.labelimg-yolo-linkprobe-%s.tmp' % uuid4().hex)
+                        try:
+                            os.link(staged[target_dest], probe_path)
+                        except OSError as error:
+                            raise YoloSaveError(
+                                'Cannot save YOLO without overwrite: filesystem does not support '
+                                'hard links in "%s": %s' % (target_dir, error)
+                            ) from error
+                        finally:
+                            try:
+                                os.unlink(probe_path)
+                            except FileNotFoundError:
+                                pass
+            if expected_bytes is not None:
+                for dict_path, expected in expected_bytes.items():
+                    if expected is None:
+                        if os.path.lexists(dict_path):
+                            raise YoloSaveError(
+                                'Cannot save YOLO: dictionary "%s" was created concurrently.' % dict_path
+                            )
+                    else:
+                        try:
+                            with open(dict_path, 'rb') as current_file:
+                                current = current_file.read()
+                        except FileNotFoundError as error:
+                            raise YoloSaveError(
+                                'Cannot save YOLO: dictionary "%s" changed concurrently.' % dict_path
+                            ) from error
+                        if current != expected:
+                            raise YoloSaveError(
+                                'Cannot save YOLO: dictionary "%s" changed concurrently.' % dict_path
+                            )
+            # Pass 2: publish all dictionaries first so readers can always resolve
+            # class IDs the instant the annotation file becomes visible.
+            try:
+                for destination, _ in outputs:
+                    if destination in no_overwrite:
+                        continue
+                    st = os.lstat(staged[destination])
+                    placed_id = (st.st_dev, st.st_ino)
+                    replace_with_retry(staged[destination], destination)
+                    del staged[destination]
+                    old_bytes = expected_bytes.get(destination) if expected_bytes is not None else None
+                    published_dicts.append((
+                        destination,
+                        old_bytes,
+                        placed_id,
+                        modes.get(destination),
+                        data_by_dest[destination],
+                    ))
+            except BaseException:
+                if no_overwrite and published_dicts:
+                    _rollback_dictionaries(published_dicts)
+                raise
+            # Pass 3: publish no-overwrite annotation targets last via atomic os.link;
+            # on failure, roll back only dictionaries whose inode still matches ours.
+            for destination, _ in outputs:
+                if destination in no_overwrite:
+                    try:
+                        os.link(staged[destination], destination)
+                    except OSError as error:
+                        if published_dicts:
+                            _rollback_dictionaries(published_dicts)
+                            if isinstance(error, FileExistsError):
+                                raise YoloSaveError(
+                                    'YOLO annotation "%s" appeared concurrently after updating class dictionary.'
+                                    % destination
+                                ) from error
+                            raise YoloSaveError(
+                                'Cannot publish YOLO annotation "%s": %s' % (destination, error)
+                            ) from error
+                        raise
     except BaseException as error:
         failure = error
         raise
@@ -207,7 +431,8 @@ class YOLOWriter:
         return class_index, x_center, y_center, w, h
 
     def save(self, class_list=None, target_file=None, *, dataset_classes_paths=(),
-             root_classes_path=None, orphan_annotation_paths=()):
+             root_classes_path=None, orphan_annotation_paths=(),
+             before_publish=None, no_overwrite_target=False):
         """Publish an annotation with its adjacent dictionary and optional root allocator.
 
         Orphan candidates can be a flat iterable or grouped by normalized dictionary path.
@@ -229,8 +454,10 @@ class YOLOWriter:
         for path in dataset_classes_paths:
             dictionaries.setdefault(_path_key(path), path)
         existing = {}
+        existing_raw_bytes = {}
         for key in sorted(dictionaries):
-            entries = _read_classes(dictionaries[key])
+            entries, raw_bytes = _read_classes_with_bytes(dictionaries[key])
+            existing_raw_bytes[key] = raw_bytes
             if entries is not None:
                 existing[key] = entries
 
@@ -242,8 +469,10 @@ class YOLOWriter:
                 classes.append(name)
                 seen.add(name)
 
+        no_overwrite = (target_file,) if no_overwrite_target else ()
         if not classes and not self.box_list:
-            _publish_outputs([(target_file, b'')])
+            _publish_outputs([(target_file, b'')], before_publish=before_publish,
+                             no_overwrite_destinations=no_overwrite)
             return
 
         missing = {key: path for key, path in publish_paths.items() if key not in existing}
@@ -275,7 +504,10 @@ class YOLOWriter:
             row, original_bounds = _normalize_yolo_box(self, box, classes)
             rows.append(_format_yolo_row(*row, self.img_size[1], self.img_size[0], original_bounds))
         outputs.append((target_file, ''.join(rows).encode(ENCODE_METHOD)))
-        _publish_outputs(outputs)
+        expected = {path: existing_raw_bytes[key] for key, path in dictionaries.items()}
+        _publish_outputs(outputs, before_publish=before_publish,
+                         no_overwrite_destinations=no_overwrite,
+                         expected_bytes=expected)
 
 
 class YoloReader:

@@ -35,12 +35,14 @@ except ImportError:  # pragma: no cover - the app's PyQt4 fallback path
     from PyQt4.QtGui import (QColor, QHBoxLayout, QImageReader, QLabel,
                              QListWidgetItem, QSlider, QWidget, QWidgetAction)
 
+from libs.assist.batch_label import has_existing_annotation, write_auto_labels
 from libs.assist.suggestion import detection_to_shape, style_as_committed
 from libs.constants import (SETTING_CONF_THRESHOLD, SETTING_MODEL_BACKEND,
                             SETTING_MODEL_PATH)
 from libs.inference.registry import DEFAULT_BACKEND, build_backend
 from libs.inference.service import to_model_image
 from libs.inference.types import least_confidence
+from libs.labelFile import LabelFileFormat
 from libs.utils import generate_color_by_text, new_action
 
 logger = logging.getLogger(__name__)
@@ -61,6 +63,8 @@ UNCERTAINTY_MIN_SCORE = 0.1
 #   Ctrl+E/Ctrl+Shift+E, a/d/w/g/b/space, Ctrl+{O,Q,R,U,V,W,Y,Z,J,L,F},
 #   Ctrl+Shift+{A,C,D,F,L,O,P,R}, Ctrl+{+,-,=} and Ctrl+Shift+{+,-,=}.
 SHORTCUT_AUTO_LABEL = 'Ctrl+I'
+SHORTCUT_ACCEPT_SELECTED = 'Ctrl+Shift+Return'
+SHORTCUT_REJECT_SELECTED = 'Ctrl+Shift+Backspace'
 SHORTCUT_ACCEPT_ALL = 'Ctrl+Return'
 SHORTCUT_REJECT_ALL = 'Ctrl+Backspace'
 # Phase 4 (active-learning triage). Ctrl+Shift+U is free against the same
@@ -217,9 +221,12 @@ class AssistController(QObject):
         self._removing = None
 
         self.action_auto = None
+        self.action_accept_selected = None
+        self.action_reject_selected = None
         self.action_accept = None
         self.action_reject = None
         self.action_threshold = None
+        self.action_auto_label_folder = None
         self._threshold_slider = None
         self._threshold_value_label = None
         self._actions = []
@@ -271,6 +278,20 @@ class AssistController(QObject):
         # detectable -- see on_prediction_ready/on_prediction_failed.
         self._batch_generation = 0
 
+        # -- safe batch auto-label (Phase 3) --------------------------------
+        self._autolabel_active = False
+        self._autolabel_snapshot = []
+        self._autolabel_index = 0
+        self._autolabel_total = 0
+        self._autolabel_labeled = 0
+        self._autolabel_skipped = 0
+        self._autolabel_empty = 0
+        self._autolabel_failed = 0
+        self._autolabel_current_path = None
+        self._autolabel_current_qimage = None
+        self._autolabel_context = None
+        self._autolabel_generation = 0
+
         # Bumped for each interactive request and backend swap. Each dispatch
         # carries its generation so a superseded result or failure is dropped
         # even if it still targets the current image.
@@ -313,6 +334,7 @@ class AssistController(QObject):
             return
         self._shutting_down = True
         self.cancel_batch_scoring()
+        self.cancel_auto_label_folder()
         self.reset_document()
         self._pending_requests.clear()
         self.service.predictionReady.disconnect(self.on_prediction_ready)
@@ -345,6 +367,8 @@ class AssistController(QObject):
         """
         if self._batch_active:
             self.cancel_batch_scoring()
+        if self._autolabel_active:
+            self.cancel_auto_label_folder()
         self.service.set_backend(backend)
         self._uncertainty.clear()
         self._failed_scores.clear()
@@ -514,6 +538,16 @@ class AssistController(QObject):
             app, get_str('aiAutoLabelImage'), self.auto_label_image, SHORTCUT_AUTO_LABEL, 'new',
             get_str('aiAutoLabelImageDetail'),
             enabled=False)
+        self.action_accept_selected = new_action(
+            app, get_str('aiAcceptSelectedSuggestion'), self.accept_selected_suggestion,
+            SHORTCUT_ACCEPT_SELECTED, 'done',
+            get_str('aiAcceptSelectedSuggestionDetail'),
+            enabled=False)
+        self.action_reject_selected = new_action(
+            app, get_str('aiRejectSelectedSuggestion'), self.reject_selected_suggestion,
+            SHORTCUT_REJECT_SELECTED, 'delete',
+            get_str('aiRejectSelectedSuggestionDetail'),
+            enabled=False)
         self.action_accept = new_action(
             app, get_str('aiAcceptAllSuggestions'), self.accept_all, SHORTCUT_ACCEPT_ALL, 'done',
             get_str('aiAcceptAllSuggestionsDetail'),
@@ -524,6 +558,10 @@ class AssistController(QObject):
             enabled=False)
         self.action_threshold = self._create_threshold_action()
 
+        self.action_auto_label_folder = new_action(
+            app, get_str('aiAutoLabelFolder'), self.auto_label_folder, None, 'new',
+            get_str('aiAutoLabelFolderDetail'),
+            enabled=False)
         self.action_score_folder = new_action(
             app, get_str('aiScoreFolder'), self.score_folder, None, 'new',
             get_str('aiScoreFolderDetail'),
@@ -538,8 +576,10 @@ class AssistController(QObject):
             get_str('aiRestoreFilesystemOrderDetail'),
             enabled=False)
 
-        self._actions = [self.action_auto, self.action_accept, self.action_reject,
-                         self.action_threshold, self.action_score_folder,
+        self._actions = [self.action_auto, self.action_accept_selected,
+                         self.action_reject_selected, self.action_accept,
+                         self.action_reject, self.action_threshold,
+                         self.action_auto_label_folder, self.action_score_folder,
                          self.action_sort, self.action_restore_order]
         # Captured before refresh_actions ever runs, so the very first refresh
         # (which may find no backend and stamp the hint over everything) still
@@ -550,6 +590,10 @@ class AssistController(QObject):
         # self._actions (see its construction above) -- it stays enabled and
         # keeps its own tooltip regardless of backend availability.
         return [self.action_model_settings] + list(self._actions)
+
+    def context_menu_actions(self):
+        """Per-suggestion actions spliced into canvas and label-list context menus."""
+        return (self.action_accept_selected, self.action_reject_selected)
 
     def _create_threshold_action(self):
         """A slider embedded in the menu (QWidgetAction), like the zoom widget.
@@ -596,7 +640,8 @@ class AssistController(QObject):
         / folder-closed transitions this app has -- so it is still the right
         base gate; refresh_actions narrows each one further.
         """
-        return (self.action_auto, self.action_accept, self.action_reject,
+        return (self.action_auto, self.action_accept_selected, self.action_reject_selected,
+                self.action_accept, self.action_reject, self.action_auto_label_folder,
                 self.action_score_folder, self.action_sort, self.action_restore_order)
 
     def refresh_actions(self):
@@ -612,8 +657,11 @@ class AssistController(QObject):
         available = self.is_available()
         has_image = bool(getattr(self.app, 'file_path', None))
         has_suggestions = bool(self.provisional_shapes())
+        has_selected_provisional = self.selected_provisional_shape() is not None
         has_folder = bool(getattr(self.app, 'm_img_list', None))
         batch_running = self._batch_active
+        autolabel_running = self._autolabel_active
+        any_batch = batch_running or autolabel_running
 
         # Auto-label/accept/reject are suspended for the duration of a batch
         # run: auto_label_image would otherwise queue a SECOND request behind
@@ -626,11 +674,21 @@ class AssistController(QObject):
         # walking its own frozen snapshot would not corrupt anything (the
         # snapshot is independent), but the result would silently apply to
         # whatever order existed when scoring finishes, which is confusing.
-        self.action_auto.setEnabled(available and has_image and not batch_running)
-        self.action_accept.setEnabled(available and has_image and has_suggestions and not batch_running)
-        self.action_reject.setEnabled(available and has_image and has_suggestions and not batch_running)
+        self.action_auto.setEnabled(available and has_image and not any_batch)
+        if self.action_accept_selected is not None:
+            self.action_accept_selected.setEnabled(
+                available and has_image and has_selected_provisional and not any_batch)
+        if self.action_reject_selected is not None:
+            self.action_reject_selected.setEnabled(
+                available and has_image and has_selected_provisional and not any_batch)
+        self.action_accept.setEnabled(available and has_image and has_suggestions and not any_batch)
+        self.action_reject.setEnabled(available and has_image and has_suggestions and not any_batch)
         if self.action_threshold is not None:
-            self.action_threshold.setEnabled(available)
+            self.action_threshold.setEnabled(available and not autolabel_running)
+
+        if self.action_auto_label_folder is not None:
+            self.action_auto_label_folder.setEnabled(
+                (available and has_folder and not batch_running) or autolabel_running)
 
         # Score Folder stays enabled WHILE a batch is running (see above) --
         # triggering it again is exactly how the run is cancelled. Gating
@@ -652,12 +710,13 @@ class AssistController(QObject):
         # moment it is needed most, stranding the user with a batch they can
         # no longer stop.
         if self.action_score_folder is not None:
-            self.action_score_folder.setEnabled((available and has_folder) or batch_running)
+            self.action_score_folder.setEnabled(
+                (available and has_folder and not autolabel_running) or batch_running)
         if self.action_sort is not None:
-            self.action_sort.setEnabled(available and self._has_successful_scores() and not batch_running)
+            self.action_sort.setEnabled(available and self._has_successful_scores() and not any_batch)
         if self.action_restore_order is not None:
             self.action_restore_order.setEnabled(
-                available and self._original_order is not None and not batch_running)
+                available and self._original_order is not None and not any_batch)
 
         # A greyed-out menu with no explanation reads as a bug; say why.
         #
@@ -721,7 +780,7 @@ class AssistController(QObject):
     # -- inference ---------------------------------------------------------
 
     def auto_label_image(self, _value=False):
-        if self._shutting_down:
+        if self._shutting_down or self._batch_active or self._autolabel_active:
             return False
         if not self.is_available():
             self.app.status(self._unavailable_hint())
@@ -807,6 +866,14 @@ class AssistController(QObject):
                             'finished/was cancelled, or superseded by a newer '
                             'run)', image_path)
             return
+        if kind == 'autolabel':
+            if self._autolabel_active and generation == self._autolabel_generation:
+                self._handle_autolabel_ready(image_path, detections)
+            else:
+                logger.info('Dropping late auto-label result for %r (batch already '
+                            'finished/was cancelled, or superseded by a newer '
+                            'run)', image_path)
+            return
         if not (self._request_is_current(generation, token) and self._is_current(image_path)):
             return
         if self._suggestions_blocked():
@@ -849,6 +916,17 @@ class AssistController(QObject):
                 self._advance_batch(image_path, 1.0, failed=True)
             else:
                 logger.info('Dropping late failed batch result for %r (batch '
+                            'already finished/was cancelled, or superseded by '
+                            'a newer run)', image_path)
+            return
+        if kind == 'autolabel':
+            if self._autolabel_active and generation == self._autolabel_generation:
+                logger.warning('Auto-label folder: %r failed (%s)', image_path, reason)
+                self._autolabel_failed += 1
+                self._autolabel_current_qimage = None
+                self._advance_autolabel(synchronous=False)
+            else:
+                logger.info('Dropping late failed auto-label result for %r (batch '
                             'already finished/was cancelled, or superseded by '
                             'a newer run)', image_path)
             return
@@ -978,6 +1056,46 @@ class AssistController(QObject):
                 self.app.add_label(shape)
             canvas.update()
 
+    def selected_provisional_shape(self):
+        """Return the currently selected provisional shape on the canvas, or None."""
+        canvas = getattr(self.app, 'canvas', None)
+        if canvas is None:
+            return None
+        shape = getattr(canvas, 'selected_shape', None)
+        if shape is not None and shape in getattr(canvas, 'shapes', ()) and getattr(shape, 'provisional', False):
+            return shape
+        return None
+
+    def accept_selected_suggestion(self, _value=False):
+        """Promote only the currently selected provisional shape."""
+        if self._shutting_down or self._batch_active or self._autolabel_active:
+            return False
+        shape = self.selected_provisional_shape()
+        if shape is None:
+            self.app.status(_get_string(self.app, 'str5NoSelectedSuggestionToAccept'))
+            return False
+        label = shape.label
+        self.promote_shape(shape)
+        self.app.status(_get_string(self.app, 'str5AcceptedSelectedSuggestion') % label)
+        return True
+
+    def reject_selected_suggestion(self, _value=False):
+        """Remove only the currently selected provisional shape and retire its index."""
+        if self._shutting_down or self._batch_active or self._autolabel_active:
+            return False
+        shape = self.selected_provisional_shape()
+        if shape is None:
+            self.app.status(_get_string(self.app, 'str5NoSelectedSuggestionToReject'))
+            return False
+        label = shape.label
+        # Untrack and dismiss BEFORE removing so lowering the threshold cannot
+        # resurrect this suggestion, while mark_dirty=False keeps clean files clean.
+        self._untrack_shape(shape, dismiss=True)
+        self._remove_shape(shape, mark_dirty=False)
+        self.app.status(_get_string(self.app, 'str5RejectedSelectedSuggestion') % label)
+        self.refresh_actions()
+        return True
+
     def promote_shape(self, shape):
         """Commit an edited suggestion and retire its detection index."""
         if not shape.provisional:
@@ -1079,6 +1197,184 @@ class AssistController(QObject):
             app.dirty = False
             app.actions.save.setEnabled(False)
 
+    # -- safe auto-label folder (Phase 3) -----------------------------------
+
+    def _capture_autolabel_context(self):
+        return (
+            getattr(self.app, 'label_file_format', None),
+            getattr(self.app, 'default_save_dir', None),
+            getattr(self.app, 'coco_dataset_path', None),
+            getattr(self.app, 'dir_name', None),
+        )
+
+    def auto_label_folder(self, _value=False):
+        """Batch-label unlabeled images in ``m_img_list`` without overwriting."""
+        if self._shutting_down:
+            return False
+        if self._autolabel_active:
+            return self.cancel_auto_label_folder()
+        if self._batch_active:
+            self.app.status(_get_string(self.app, 'str5WaitBeforeAutoLabel'))
+            return False
+        if not self.is_available():
+            self.app.status(self._unavailable_hint())
+            return False
+        if getattr(self.app, 'dirty', False):
+            self.app.status(_get_string(self.app, 'str5SaveBeforeAutoLabelFolder'))
+            return False
+        images = list(self.app.m_img_list)
+        if not images:
+            self.app.status(_get_string(self.app, 'str5OpenDirectoryBeforeAutoLabel'))
+            return False
+        if self.app.label_file_format == LabelFileFormat.COCO:
+            if self.app.coco_dataset_target(images[0]) is None:
+                self.app.status(_get_string(self.app, 'str5NoCocoDatasetTarget'))
+                return False
+
+        self._autolabel_snapshot = images
+        self._autolabel_index = 0
+        self._autolabel_total = len(images)
+        self._autolabel_labeled = 0
+        self._autolabel_skipped = 0
+        self._autolabel_empty = 0
+        self._autolabel_failed = 0
+        self._autolabel_current_path = None
+        self._autolabel_current_qimage = None
+        self._autolabel_context = self._capture_autolabel_context()
+        self._autolabel_active = True
+        self._autolabel_generation += 1
+        self.refresh_actions()
+        self._autolabel_step(self._autolabel_generation)
+        return True
+
+    def cancel_auto_label_folder(self, _value=False):
+        """Stop an active auto-label batch, keeping already-saved files intact."""
+        if not self._autolabel_active:
+            return False
+        counts = (self._autolabel_labeled, self._autolabel_skipped,
+                  self._autolabel_empty, self._autolabel_failed)
+        self._autolabel_active = False
+        self._autolabel_snapshot = []
+        self._autolabel_index = 0
+        self._autolabel_current_path = None
+        self._autolabel_current_qimage = None
+        self._autolabel_context = None
+        self._autolabel_generation += 1
+        self.app.status(_get_string(self.app, 'str5AutoLabelCancelled') % counts)
+        self.refresh_actions()
+        return True
+
+    def _autolabel_step(self, generation=None):
+        if not self._autolabel_active:
+            return
+        if generation is not None and generation != self._autolabel_generation:
+            return
+        if self._capture_autolabel_context() != self._autolabel_context:
+            logger.info('Auto-label folder: cancelling because format or destination changed')
+            self.cancel_auto_label_folder()
+            return
+        if self._autolabel_index >= len(self._autolabel_snapshot):
+            self._finish_autolabel()
+            return
+
+        path = self._autolabel_snapshot[self._autolabel_index]
+        self._autolabel_current_path = path
+        self.app.status(
+            _get_string(self.app, 'str5AutoLabelProgress')
+            % (self._autolabel_index + 1, self._autolabel_total))
+
+        try:
+            exists, _reason = has_existing_annotation(self.app, path)
+        except Exception as exc:
+            logger.warning('Auto-label folder: cannot inspect %r (%s)', path, exc)
+            self._autolabel_failed += 1
+            self._advance_autolabel(synchronous=False)
+            return
+
+        if exists:
+            self._autolabel_skipped += 1
+            self._advance_autolabel(synchronous=False)
+            return
+
+        qimage = self._load_qimage(path)
+        model_image = to_model_image(qimage) if qimage is not None else None
+        if model_image is None:
+            logger.warning('Auto-label folder: cannot read image %r', path)
+            self._autolabel_failed += 1
+            self._advance_autolabel(synchronous=False)
+            return
+
+        self._autolabel_current_qimage = qimage
+        self._dispatch_request('autolabel', path, model_image, self._autolabel_generation)
+
+    def _handle_autolabel_ready(self, image_path, detections):
+        qimage = self._autolabel_current_qimage
+        self._autolabel_current_qimage = None
+        if self._capture_autolabel_context() != self._autolabel_context:
+            logger.info('Auto-label folder: cancelling because format or destination changed')
+            self.cancel_auto_label_folder()
+            return
+        if qimage is None or image_path != self._autolabel_current_path:
+            self._autolabel_failed += 1
+            self._advance_autolabel(synchronous=False)
+            return
+        if (image_path == getattr(self.app, 'file_path', None)
+                and getattr(self.app, 'dirty', False)):
+            logger.info('Auto-label folder: skipping %r because it now has unsaved edits', image_path)
+            self._autolabel_skipped += 1
+            self._advance_autolabel(synchronous=False)
+            return
+        if (not os.path.isfile(image_path)
+                or image_path not in getattr(self.app, 'm_img_list', ())):
+            logger.info('Auto-label folder: skipping %r because it was moved or deleted', image_path)
+            self._autolabel_skipped += 1
+            self._advance_autolabel(synchronous=False)
+            return
+        try:
+            outcome = write_auto_labels(self.app, image_path, qimage, detections, self.threshold)
+        except Exception as exc:
+            logger.warning('Auto-label folder: failed to write %r (%s)', image_path, exc)
+            self._autolabel_failed += 1
+        else:
+            if outcome == 'labeled':
+                self._autolabel_labeled += 1
+                self._reload_if_current(image_path)
+            elif outcome == 'skipped':
+                self._autolabel_skipped += 1
+            else:
+                self._autolabel_empty += 1
+        self._advance_autolabel(synchronous=False)
+
+    def _advance_autolabel(self, *, synchronous=True):
+        gen = self._autolabel_generation
+        self._autolabel_index += 1
+        self._autolabel_current_path = None
+        self._update_batch_action_text()
+        if synchronous:
+            self._autolabel_step(gen)
+        else:
+            QTimer.singleShot(0, lambda g=gen: self._autolabel_step(g))
+
+    def _finish_autolabel(self):
+        counts = (self._autolabel_labeled, self._autolabel_skipped,
+                  self._autolabel_empty, self._autolabel_failed)
+        self._autolabel_active = False
+        self._autolabel_snapshot = []
+        self._autolabel_index = 0
+        self._autolabel_current_path = None
+        self._autolabel_current_qimage = None
+        self._autolabel_context = None
+        self._autolabel_generation += 1
+        self.app.status(_get_string(self.app, 'str5AutoLabelSummary') % counts)
+        self.refresh_actions()
+
+    def _reload_if_current(self, image_path):
+        current = getattr(self.app, 'file_path', None)
+        if current == image_path and not getattr(self.app, 'dirty', False):
+            reload_fn = getattr(self.app, 'show_bounding_box_from_annotation_file', None)
+            if reload_fn is not None:
+                reload_fn(current, reload=True)
+
     # -- active-learning triage (Phase 4) -----------------------------------
     #
     # THE IDEA: run the configured detector over every image in the folder,
@@ -1111,6 +1407,9 @@ class AssistController(QObject):
             return False
         if self._batch_active:
             return self.cancel_batch_scoring()
+        if self._autolabel_active:
+            self.app.status(_get_string(self.app, 'str5WaitBeforeScoring'))
+            return False
         if not self.is_available():
             self.app.status(self._unavailable_hint())
             return False
@@ -1268,6 +1567,15 @@ class AssistController(QObject):
         self.refresh_file_list()
         self.refresh_actions()
 
+    @staticmethod
+    def _load_qimage(path):
+        reader = QImageReader(path)
+        reader.setAutoTransform(True)
+        qimage = reader.read()
+        if qimage is None or qimage.isNull():
+            return None
+        return qimage
+
     def _load_model_image(self, path):
         """Load one image from disk and convert it exactly like the
         interactive path does (to_model_image), ON THE UI THREAD -- QImage
@@ -1282,23 +1590,28 @@ class AssistController(QObject):
         depend on orientation, so a batch score must be produced from the
         same pixels the interactive path would have scored.
         """
-        reader = QImageReader(path)
-        reader.setAutoTransform(True)
-        qimage = reader.read()
-        if qimage is None or qimage.isNull():
+        qimage = self._load_qimage(path)
+        if qimage is None:
             return None
         return to_model_image(qimage)
 
     def _update_batch_action_text(self):
-        if self.action_score_folder is None:
-            return
-        if self._batch_active:
-            self.action_score_folder.setText(
-                self.app.string_bundle.get_string('aiCancelScoring')
-                % (self._batch_scored, self._batch_total))
-        else:
-            self.action_score_folder.setText(
-                self.app.string_bundle.get_string('aiScoreFolder'))
+        if self.action_score_folder is not None:
+            if self._batch_active:
+                self.action_score_folder.setText(
+                    self.app.string_bundle.get_string('aiCancelScoring')
+                    % (self._batch_scored, self._batch_total))
+            else:
+                self.action_score_folder.setText(
+                    self.app.string_bundle.get_string('aiScoreFolder'))
+        if self.action_auto_label_folder is not None:
+            if self._autolabel_active:
+                self.action_auto_label_folder.setText(
+                    self.app.string_bundle.get_string('aiCancelAutoLabelFolder')
+                    % (self._autolabel_index, self._autolabel_total))
+            else:
+                self.action_auto_label_folder.setText(
+                    self.app.string_bundle.get_string('aiAutoLabelFolder'))
 
     # -- reordering ----------------------------------------------------------
 
@@ -1419,6 +1732,7 @@ class AssistController(QObject):
         all.
         """
         self.cancel_batch_scoring()
+        self.cancel_auto_label_folder()
         self._uncertainty = {}
         self._failed_scores.clear()
         self._invalidate_ranks()

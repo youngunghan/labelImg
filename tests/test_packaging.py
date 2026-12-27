@@ -330,6 +330,7 @@ def test_publish_checksum_bash_snippet_and_workflow_structure(tmp_path):
         'actions/setup-python': '6d4fd22b20465ccc0f7354476588e8df7c9ca0e0',
         'actions/upload-artifact': 'cf430e030ddbb5b0abf93d22962f4752f3646cd9',
         'actions/download-artifact': '9000827ccba6bdab643e8b6fd33ac0654aef8333',
+        'actions/attest-build-provenance': '4d101475d8b20a2381f78447822ac1eab6504dd8',
         'softprops/action-gh-release': '4b16ca36ffa01f3b44351ceb81325d21f48602d5',
     }
     for wf_name, wf_text, expected_actions in (
@@ -365,17 +366,30 @@ def test_publish_checksum_bash_snippet_and_workflow_structure(tmp_path):
     for expected_path in (
         'resources/**', 'requirements/**', 'third_party_licenses/**',
         'THIRD_PARTY_NOTICES.md', 'LICENSE', 'tools/check_release_version.py',
-        'tools/release_checksums.py', 'tests/**',
+        'tools/collect_linux_notices.py', 'tools/release_checksums.py', 'tests/**',
     ):
         assert expected_path in rel_text
     assert 'python tools/release_checksums.py write' in rel_text
     assert 'python tools/release_checksums.py verify' in rel_text
+    assert 'build-linux:' in rel_text
+    assert 'build-dist:' in rel_text
+    assert 'id-token: write' in rel_text
+    assert 'attestations: write' in rel_text
+    assert 'WINDOWS_SIGNING_CERT_PFX_BASE64' in rel_text
+    assert 'WINDOWS_SIGNING_CERT_PASSWORD' in rel_text
+    assert 'signtool.exe' in rel_text
     assert 'dist/labelImg-third-party-notices.zip.sha256' in rel_text
+    assert 'dist/labelImg-linux-x86_64.tar.gz' in rel_text
+    assert 'dist/labelImg-linux-x86_64-third-party-notices.zip' in rel_text
+    assert 'WHEEL_PATH' in rel_text
+    assert 'SDIST_PATH' in rel_text
+    assert '${{ env.WHEEL_PATH }}' in rel_text
+    assert '${{ env.SDIST_PATH }}' in rel_text
 
     # Extract exact bash snippet from publish job.
     marker = '      - name: Check downloaded release files for corruption\n'
     assert marker in rel_text
-    after = rel_text.split(marker, 1)[1].split('\n      - uses:', 1)[0]
+    after = rel_text.split(marker, 1)[1].split('\n      - name: Attest release build provenance', 1)[0]
     run_block = after.split('        run: |\n', 1)[1]
     snippet = '\n'.join(line[10:] for line in run_block.splitlines())
 
@@ -383,14 +397,20 @@ def test_publish_checksum_bash_snippet_and_workflow_structure(tmp_path):
     sha256sum_exe = shutil.which('sha256sum')
     if bash_exe and sha256sum_exe:
         dist = tmp_path / 'dist'
-        dist.mkdir()
+        py_dist = dist / 'python'
+        py_dist.mkdir(parents=True)
         exe = dist / 'labelImg.exe'
         notices = dist / 'labelImg-third-party-notices.zip'
-        exe.write_bytes(b'EXE')
-        notices.write_bytes(b'ZIP')
+        linux_tar = dist / 'labelImg-linux-x86_64.tar.gz'
+        linux_notices = dist / 'labelImg-linux-x86_64-third-party-notices.zip'
+        whl = py_dist / 'labelImg-1.8.6+fork.12-py3-none-any.whl'
+        sdist = py_dist / 'labelimg-1.8.6+fork.12.tar.gz'
+        targets = (exe, notices, linux_tar, linux_notices, whl, sdist)
+        for target in targets:
+            target.write_bytes(target.name.encode('ascii'))
         subprocess.run(
             [sys.executable, str(REPO_ROOT / 'tools' / 'release_checksums.py'),
-             'write', str(exe), str(notices)],
+             'write', *(str(t) for t in targets)],
             check=True,
         )
         ok = subprocess.run([bash_exe, '-eo', 'pipefail', '-c', snippet], cwd=str(tmp_path), capture_output=True, text=True)
@@ -408,7 +428,7 @@ def test_publish_checksum_bash_snippet_and_workflow_structure(tmp_path):
         exe.write_bytes(b'CORRUPT_EXE')
         bad_exe = subprocess.run([bash_exe, '-eo', 'pipefail', '-c', snippet], cwd=str(tmp_path), capture_output=True, text=True)
         assert bad_exe.returncode != 0
-        exe.write_bytes(b'EXE')
+        exe.write_bytes(exe.name.encode('ascii'))
 
         # Double-newline digest (66 bytes) must be rejected by the publish snippet.
         sha_path = dist / 'labelImg-third-party-notices.zip.sha256'
@@ -417,22 +437,41 @@ def test_publish_checksum_bash_snippet_and_workflow_structure(tmp_path):
         bad_nl = subprocess.run([bash_exe, '-eo', 'pipefail', '-c', snippet], cwd=str(tmp_path), capture_output=True, text=True)
         assert bad_nl.returncode != 0
 
-        # Uppercase digest on second artifact must be rejected by the publish snippet.
-        sha_path.write_text(good.upper(), encoding='ascii')
+        # Uppercase digest on Linux tarball must be rejected.
+        sha_path.write_text(good, encoding='ascii')
+        linux_sha_path = dist / 'labelImg-linux-x86_64.tar.gz.sha256'
+        linux_good = linux_sha_path.read_text(encoding='ascii')
+        linux_sha_path.write_text(linux_good.upper(), encoding='ascii')
         bad_case = subprocess.run([bash_exe, '-eo', 'pipefail', '-c', snippet], cwd=str(tmp_path), capture_output=True, text=True)
         assert bad_case.returncode != 0
+        linux_sha_path.write_text(linux_good, encoding='ascii')
 
-        # Corrupt second artifact bytes must be rejected.
-        sha_path.write_text(good, encoding='ascii')
-        notices.write_bytes(b'CORRUPT')
-        bad_bytes = subprocess.run([bash_exe, '-eo', 'pipefail', '-c', snippet], cwd=str(tmp_path), capture_output=True, text=True)
-        assert bad_bytes.returncode != 0
+        # Corrupt wheel bytes must be rejected.
+        whl.write_bytes(b'CORRUPT_WHEEL')
+        bad_whl = subprocess.run([bash_exe, '-eo', 'pipefail', '-c', snippet], cwd=str(tmp_path), capture_output=True, text=True)
+        assert bad_whl.returncode != 0
+        whl.write_bytes(whl.name.encode('ascii'))
+
+        # Extra wheel must fail exact-count check.
+        extra_whl = py_dist / 'extra-1.0.0-py3-none-any.whl'
+        extra_whl.write_bytes(b'EXTRA')
+        bad_count = subprocess.run([bash_exe, '-eo', 'pipefail', '-c', snippet], cwd=str(tmp_path), capture_output=True, text=True)
+        assert bad_count.returncode != 0
+        extra_whl.unlink()
+
+        # Orphan checksum file in dist/python must fail exact-count check.
+        orphan_sha = py_dist / 'orphan.whl.sha256'
+        orphan_sha.write_text('0' * 64 + '\n', encoding='ascii')
+        bad_orphan = subprocess.run([bash_exe, '-eo', 'pipefail', '-c', snippet], cwd=str(tmp_path), capture_output=True, text=True)
+        assert bad_orphan.returncode != 0
     else:
         assert "tr -d '\\0'" in snippet
         assert '^[a-f0-9]{64}$' in snippet
         assert 'sha256sum --check' in snippet
         assert 'dist/labelImg.exe' in snippet
         assert 'dist/labelImg-third-party-notices.zip' in snippet
+        assert 'dist/labelImg-linux-x86_64.tar.gz' in snippet
+        assert 'dist/python/*.whl' in snippet
 
 
 def test_rst_documents_valid_with_docutils():

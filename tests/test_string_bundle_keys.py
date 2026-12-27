@@ -89,6 +89,7 @@ def test_all_literal_get_str_keys_exist_and_properties_keys_are_unique():
 
 def test_fork_menu_action_texts_match_the_pre_migration_english(tmp_path, monkeypatch):
     app = QApplication.instance() or QApplication([])
+    monkeypatch.setenv('LC_ALL', 'C')
     monkeypatch.setattr('os.path.expanduser', lambda _path: str(tmp_path))
     window = labelImg.MainWindow()
     try:

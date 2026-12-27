@@ -125,7 +125,8 @@ class LabelFile(object):
 
     def save_yolo_format(self, filename, shapes, image_path, image_data, class_list,
                          line_color=None, fill_color=None, database_src=None, *,
-                         dataset_classes_paths=(), root_classes_path=None, orphan_annotation_paths=()):
+                         dataset_classes_paths=(), root_classes_path=None, orphan_annotation_paths=(),
+                         before_publish=None, no_overwrite_target=False):
         img_folder_path = os.path.dirname(image_path)
         img_folder_name = os.path.split(img_folder_path)[-1]
         img_file_name = os.path.basename(image_path)
@@ -153,7 +154,8 @@ class LabelFile(object):
 
         try:
             writer.save(target_file=filename, class_list=class_list, dataset_classes_paths=dataset_classes_paths,
-                        root_classes_path=root_classes_path, orphan_annotation_paths=orphan_annotation_paths)
+                        root_classes_path=root_classes_path, orphan_annotation_paths=orphan_annotation_paths,
+                        before_publish=before_publish, no_overwrite_target=no_overwrite_target)
         except YoloSaveError as error:
             raise LabelFileError(str(error)) from error
         return

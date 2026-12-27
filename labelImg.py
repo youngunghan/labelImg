@@ -910,6 +910,7 @@ class MainWindow(QMainWindow, WindowMixin):
         self.assist = AssistController(self, self.inference_service)
         self.canvas.drawingFinished.connect(self.assist.drain_suggestions)
         self.assist_actions = self.assist.create_actions()
+        add_actions(label_menu, (None,) + self.assist.context_menu_actions())
 
         # Store actions for further handling.
         self.actions = Struct(save=save, save_format=save_format, saveAs=save_as, open=open, close=close, resetAll=reset_all, deleteImg=delete_image,
@@ -927,9 +928,11 @@ class MainWindow(QMainWindow, WindowMixin):
                               beginner=(), advanced=(),
                               editMenu=(edit, copy, delete, verify,
                                         None, color1, self.draw_squares_option),
-                              beginnerContext=(create, edit, copy, delete),
+                              beginnerContext=(create, edit, copy, delete, None)
+                              + self.assist.context_menu_actions(),
                               advancedContext=(create_mode, edit_mode, edit, copy,
-                                               delete, shape_line_color, shape_fill_color),
+                                               delete, shape_line_color, shape_fill_color, None)
+                              + self.assist.context_menu_actions(),
                               assistActions=self.assist_actions,
                               onLoadActive=(
                                   close, create, create_mode, edit_mode)
@@ -1236,6 +1239,91 @@ class MainWindow(QMainWindow, WindowMixin):
             return None
         return os.path.join(ustr(base_dir), COCO_DEFAULT_DATASET_NAME)
 
+    def batch_annotation_target(self, image_path):
+        """Resolve ``(target_path, existing_reason)`` for safe batch auto-labeling.
+
+        Checks existing annotations across ALL formats (sidecars and COCO) so an
+        image labeled in another format is skipped rather than double-labeled.
+        """
+        for group in self._sidecar_groups(image_path):
+            sidecars, dataset = self._split_coco_candidates(group)
+            if sidecars:
+                return sidecars[0].path, 'existing sidecar'
+            if dataset is not None:
+                return dataset.path, 'existing COCO dataset'
+
+        coco_target = self.coco_dataset_target(image_path)
+        if self.label_file_format == LabelFileFormat.COCO and coco_target is None:
+            raise ValueError('No COCO dataset target available.')
+
+        coco_candidates = []
+        seen_coco_keys = set()
+        raw_coco_paths = [coco_target]
+        if self.default_save_dir:
+            raw_coco_paths.append(os.path.join(ustr(self.default_save_dir), COCO_DEFAULT_DATASET_NAME))
+        image_dir = os.path.dirname(image_path)
+        if image_dir:
+            raw_coco_paths.append(os.path.join(image_dir, COCO_DEFAULT_DATASET_NAME))
+        for candidate_coco in raw_coco_paths:
+            if not candidate_coco:
+                continue
+            key = _annotation_key(candidate_coco)
+            if key in seen_coco_keys:
+                continue
+            seen_coco_keys.add(key)
+            coco_candidates.append(candidate_coco)
+
+        for candidate_coco in coco_candidates:
+            if not os.path.lexists(candidate_coco):
+                continue
+            is_active_target = (
+                coco_target is not None
+                and _annotation_key(candidate_coco) == _annotation_key(coco_target)
+                and (self.label_file_format == LabelFileFormat.COCO or self.coco_dataset_path)
+            )
+            if not (is_active_target or is_coco_json(candidate_coco)):
+                continue
+            data = load_coco_dataset(candidate_coco)
+            writer = COCOWriter('', os.path.basename(image_path), (1, 1),
+                                local_img_path=image_path, scan_images=self.m_img_list)
+            entry = writer.prepare_image(data, candidate_coco)[2]
+            if entry is not None:
+                return candidate_coco, 'existing COCO entry'
+
+        if self.label_file_format == LabelFileFormat.COCO:
+            return coco_target, ''
+
+        stem, _ = annotation_stems(image_path, self.dir_name, self.default_save_dir)
+        suffix = SIDECAR_EXTENSIONS.get(self.label_file_format)
+        if suffix is None:
+            raise ValueError('Unsupported label file format: %s' % self.label_file_format)
+        target = stem + suffix
+        if self.label_file_format == LabelFileFormat.YOLO and os.path.normcase(os.path.basename(target)) == 'classes.txt':
+            raise ValueError('Refusing to overwrite YOLO dictionary classes.txt.')
+
+        if self.label_file_format in (
+            LabelFileFormat.PASCAL_VOC,
+            LabelFileFormat.YOLO,
+            LabelFileFormat.CREATE_ML,
+        ):
+            scanned = self._annotation_scan().shared_stem_index.get(
+                os.path.splitext(os.path.basename(image_path))[0].casefold(), {})
+            owners = _sharing_images(image_path, target, scanned, self.dir_name, self.default_save_dir)
+            if len(owners) > 1:
+                raise ValueError('Shared annotation filename conflict for "%s".' % image_path)
+
+        if os.path.lexists(target):
+            return target, 'existing target sidecar'
+        return target, ''
+
+    @staticmethod
+    def batch_observe_annotation_target(path):
+        return _observe_annotation_target(path)
+
+    @staticmethod
+    def batch_require_annotation_current(path, observed):
+        MainWindow._require_annotation_target_current(path, observed)
+
     def no_shapes(self):
         return not self.items_to_shapes
 
@@ -1498,6 +1586,8 @@ class MainWindow(QMainWindow, WindowMixin):
         self.actions.edit.setEnabled(editable)
         self.actions.shapeLineColor.setEnabled(selected)
         self.actions.shapeFillColor.setEnabled(selected)
+        if getattr(self, 'assist', None) is not None:
+            self.assist.refresh_actions()
 
     def add_label(self, shape):
         shape.paint_label = self.display_label_option.isChecked()

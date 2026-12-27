@@ -98,6 +98,7 @@ def test_new_keys_are_unique_and_preserve_old_values():
 
 def test_main_window_context_menu_crowd_tooltip_and_controller_status(tmp_path, monkeypatch):
     qt_app = QApplication.instance() or QApplication([])
+    monkeypatch.setenv('LC_ALL', 'C')
     monkeypatch.setattr(os.path, 'expanduser', lambda _path: str(tmp_path))
     images = tmp_path / 'images'
     images.mkdir()
@@ -135,6 +136,7 @@ def test_main_window_context_menu_crowd_tooltip_and_controller_status(tmp_path, 
 
 def _open_string_test_window(tmp_path, monkeypatch, *, image_count=1):
     qt_app = QApplication.instance() or QApplication([])
+    monkeypatch.setenv('LC_ALL', 'C')
     images = tmp_path / 'images'
     images.mkdir()
     image = QImage(32, 24, QImage.Format_RGB32)

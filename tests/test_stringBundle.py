@@ -65,7 +65,7 @@ class TestStringBundle(unittest.TestCase):
             ({'LC_CTYPE': 'zh_CN.UTF-8@mod', 'LANG': 'zh_TW.UTF-8'},
              StringBundle.get_bundle('zh-CN').get_string('openDir')),
             ({'LANG': 'zh_TW.UTF-8'}, u'\u958B\u555F\u76EE\u9304'),
-            ({'LANG': 'ko_KR.UTF-8'}, 'Open Dir'),
+            ({'LANG': 'ko_KR.UTF-8'}, StringBundle.get_bundle('ko-KR').get_string('openDir')),
         ]
         for env, expected in cases:
             with self.subTest(env=env):

@@ -22,6 +22,7 @@ on:
       - 'THIRD_PARTY_NOTICES.md'
       - 'LICENSE'
       - 'tools/check_release_version.py'
+      - 'tools/collect_linux_notices.py'
       - 'tools/finalize_icon_and_cleanup.py'
       - 'tools/release_checksums.py'
       - 'tools/select_msvc_redist.py'
@@ -131,6 +132,61 @@ jobs:
           python -m pytest tests -q -p no:cacheprovider
       - name: Build exe (labelImg.spec bundles data/)
         run: pyinstaller labelImg.spec
+      - name: Sign the exe (optional Authenticode)
+        shell: pwsh
+        env:
+          WINDOWS_SIGNING_CERT_PFX_BASE64: ${{ secrets.WINDOWS_SIGNING_CERT_PFX_BASE64 }}
+          WINDOWS_SIGNING_CERT_PASSWORD: ${{ secrets.WINDOWS_SIGNING_CERT_PASSWORD }}
+          WINDOWS_SIGNING_TIMESTAMP_URL: ${{ vars.WINDOWS_SIGNING_TIMESTAMP_URL }}
+        run: |
+          $hasCert = -not [string]::IsNullOrEmpty($env:WINDOWS_SIGNING_CERT_PFX_BASE64)
+          $hasPass = -not [string]::IsNullOrEmpty($env:WINDOWS_SIGNING_CERT_PASSWORD)
+          if (-not $hasCert -and -not $hasPass) {
+            Write-Host 'Authenticode signing secrets not configured; skipping code signing.'
+            exit 0
+          }
+          if ($hasCert -ne $hasPass) {
+            throw 'Both WINDOWS_SIGNING_CERT_PFX_BASE64 and WINDOWS_SIGNING_CERT_PASSWORD must be configured together.'
+          }
+          if ([string]::IsNullOrWhiteSpace($env:WINDOWS_SIGNING_CERT_PFX_BASE64)) {
+            throw 'WINDOWS_SIGNING_CERT_PFX_BASE64 must not be whitespace-only.'
+          }
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue |
+            Sort-Object FullName -Descending |
+            Select-Object -First 1
+          if (-not $signtool) {
+            throw 'signtool.exe (x64) not found on runner.'
+          }
+          if (-not [string]::IsNullOrEmpty($env:WINDOWS_SIGNING_TIMESTAMP_URL) -and
+              [string]::IsNullOrWhiteSpace($env:WINDOWS_SIGNING_TIMESTAMP_URL)) {
+            throw 'WINDOWS_SIGNING_TIMESTAMP_URL must not be whitespace-only.'
+          }
+          $timestampUrl = if ([string]::IsNullOrEmpty($env:WINDOWS_SIGNING_TIMESTAMP_URL)) {
+            'http://timestamp.digicert.com'
+          } else {
+            $env:WINDOWS_SIGNING_TIMESTAMP_URL.Trim()
+          }
+          $pfxPath = Join-Path $env:RUNNER_TEMP 'codesign.pfx'
+          try {
+            $pfxBytes = [Convert]::FromBase64String($env:WINDOWS_SIGNING_CERT_PFX_BASE64.Trim())
+            [IO.File]::WriteAllBytes($pfxPath, $pfxBytes)
+            & $signtool.FullName sign /f $pfxPath /p $env:WINDOWS_SIGNING_CERT_PASSWORD /fd SHA256 /tr $timestampUrl /td SHA256 dist\labelImg.exe
+            if ($LASTEXITCODE -ne 0) { throw "signtool sign failed with exit $LASTEXITCODE" }
+            & $signtool.FullName verify /pa /v dist\labelImg.exe
+            if ($LASTEXITCODE -ne 0) { throw "signtool verify failed with exit $LASTEXITCODE" }
+          } finally {
+            if (Test-Path -LiteralPath $pfxPath) {
+              Remove-Item -LiteralPath $pfxPath -Force
+            }
+          }
+      - name: Clean up signing certificate
+        if: always()
+        shell: pwsh
+        run: |
+          $pfxPath = Join-Path $env:RUNNER_TEMP 'codesign.pfx'
+          if (Test-Path -LiteralPath $pfxPath) {
+            Remove-Item -LiteralPath $pfxPath -Force
+          }
       - name: Smoke-test the built exe
         shell: pwsh
         run: |
@@ -731,21 +787,293 @@ jobs:
             dist/labelImg-third-party-notices.zip.sha256
           if-no-files-found: error
 
+  build-linux:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12.10'
+      - name: Install Qt runtime libraries (Linux)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgl1 libegl1 libdbus-1-3 libxkbcommon-x11-0 \
+            libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 \
+            libxcb-render-util0 libxcb-shape0 libxcb-xinerama0
+      - name: Create the Linux release virtual environment
+        shell: bash
+        run: |
+          venv="$RUNNER_TEMP/labelimg-linux-venv"
+          python -m venv --clear "$venv"
+          echo "$venv/bin" >> "$GITHUB_PATH"
+      - name: Verify the Linux release virtual environment
+        shell: bash
+        run: |
+          python -c "import sys; print(sys.executable); print(sys.version); assert sys.prefix != sys.base_prefix, 'Expected the release virtual environment'"
+      - name: Check tag matches version
+        shell: bash
+        env:
+          RELEASE_REF: ${{ github.ref }}
+        run: python tools/check_release_version.py "$RELEASE_REF"
+      - name: Install dependencies
+        shell: bash
+        run: |
+          python -m pip install -r requirements/release-linux-py312.txt
+          python -m pip install --no-deps --no-build-isolation .
+      - name: Verify installed build dependencies
+        shell: bash
+        run: |
+          python - <<'EOF'
+          import re, sys
+          from importlib import metadata
+          from pathlib import Path
+
+          def normalize(name):
+              return re.sub(r'[-_.]+', '-', name).casefold()
+
+          pins = {}
+          for line in Path('requirements/release-linux-py312.txt').read_text(encoding='utf-8').splitlines():
+              line = line.strip()
+              if line and not line.startswith('#'):
+                  name, version = line.split('==')
+                  pins[normalize(name)] = version
+
+          installed = {}
+          for dist in metadata.distributions():
+              name = normalize(dist.metadata['Name'])
+              if name not in {'labelimg', 'pip'}:
+                  installed.setdefault(name, set()).add(dist.version)
+
+          errors = []
+          for name, version in sorted(pins.items()):
+              versions = installed.get(name, set())
+              if versions != {version}:
+                  found = ', '.join(sorted(versions)) or 'missing'
+                  errors.append(f'{name}: expected {version}, found {found}')
+          for name in sorted(installed.keys() - pins.keys()):
+              errors.append(f'unexpected distribution: {name} ({", ".join(sorted(installed[name]))})')
+          if errors:
+              sys.exit('\n'.join(errors))
+          print(f'All {len(pins)} Linux build dependency pins match.')
+          EOF
+      - name: Check icon and dormant-notice finalization (Linux)
+        shell: bash
+        run: python tools/finalize_icon_and_cleanup.py --check
+      - name: Build Qt resources
+        run: python -m libs.build_resources --force
+      - name: Install test dependencies
+        shell: bash
+        run: python -m pip install --no-deps --target "$RUNNER_TEMP/labelimg-linux-tests" -r requirements/release-windows-py312-test.txt
+      - name: Run unit tests
+        shell: bash
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: PYTHONPATH="$RUNNER_TEMP/labelimg-linux-tests" python -m pytest tests -q -p no:cacheprovider
+      - name: Build Linux bundle (labelImg.spec bundles data/)
+        run: pyinstaller --clean --noconfirm labelImg.spec
+      - name: Smoke-test the built Linux binary
+        shell: bash
+        env:
+          QT_QPA_PLATFORM: offscreen
+          LABELIMG_SELF_TEST: ${{ runner.temp }}/selftest-linux.json
+          LABELIMG_SELF_TEST_REQUIRE_AI: '1'
+        run: |
+          BIN_PATH="$GITHUB_WORKSPACE/dist/labelImg"
+          test -x "$BIN_PATH"
+          cd "$RUNNER_TEMP"
+          set +e
+          timeout 180 "$BIN_PATH"
+          result=$?
+          set -e
+          if [[ -f "$LABELIMG_SELF_TEST" ]]; then
+            cat "$LABELIMG_SELF_TEST"
+          fi
+          test "$result" -eq 0
+          python - <<'EOF'
+          import json, os
+          d = json.loads(open(os.environ['LABELIMG_SELF_TEST'], encoding='utf-8').read())
+          assert (
+              d['passed'] is True and d['frozen'] is True
+              and d['resources'] == d['main_window'] == d['strings'] == 'ok'
+              and d['bundled_class_file'] == 'ok' and d['predefined_classes'] > 0
+              and d['ai'] == 'ok'
+          ), d
+          EOF
+      - name: Package Linux bundle and collect licences
+        shell: bash
+        env:
+          RELEASE_REF: ${{ github.ref }}
+          GITHUB_SHA: ${{ github.sha }}
+        run: |
+          tar -czf dist/labelImg-linux-x86_64.tar.gz -C dist labelImg
+          python tools/collect_linux_notices.py \
+            --binary dist/labelImg \
+            --output dist/labelImg-linux-x86_64-third-party-notices.zip \
+            --requirements requirements/release-linux-py312.txt
+      - name: Write and verify Linux checksums
+        shell: bash
+        run: |
+          python tools/release_checksums.py write \
+            dist/labelImg-linux-x86_64.tar.gz \
+            dist/labelImg-linux-x86_64-third-party-notices.zip
+          python tools/release_checksums.py verify \
+            dist/labelImg-linux-x86_64.tar.gz \
+            dist/labelImg-linux-x86_64-third-party-notices.zip
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: labelImg-linux
+          path: |
+            dist/labelImg-linux-x86_64.tar.gz
+            dist/labelImg-linux-x86_64.tar.gz.sha256
+            dist/labelImg-linux-x86_64-third-party-notices.zip
+            dist/labelImg-linux-x86_64-third-party-notices.zip.sha256
+          if-no-files-found: error
+
+  build-dist:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12.10'
+      - name: Install Qt runtime libraries (Linux)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgl1 libegl1 libdbus-1-3 libxkbcommon-x11-0 \
+            libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 \
+            libxcb-render-util0 libxcb-shape0 libxcb-xinerama0
+      - name: Check tag matches version
+        shell: bash
+        env:
+          RELEASE_REF: ${{ github.ref }}
+        run: python tools/check_release_version.py "$RELEASE_REF"
+      - name: Build clean sdist and isolated wheel
+        shell: bash
+        run: |
+          python -m pip install build
+          mkdir -p dist/python "$RUNNER_TEMP/sdist-unpacked"
+          python -m build --sdist --outdir dist/python .
+          python -c "import glob, os, sys, tarfile; out = os.path.join(os.environ['RUNNER_TEMP'], 'sdist-unpacked'); paths = glob.glob('dist/python/*.tar.gz'); assert len(paths) == 1, paths; tf = tarfile.open(paths[0], 'r:gz'); kw = {'filter': 'data'} if sys.version_info >= (3, 12) else {}; members = [m for m in tf.getmembers() if '/' in m.name]; [setattr(m, 'name', m.name.split('/', 1)[1]) for m in members]; tf.extractall(out, members=members, **kw); tf.close()"
+          python -m build --wheel --outdir dist/python "$RUNNER_TEMP/sdist-unpacked"
+      - name: Smoke-test isolated wheel install
+        shell: bash
+        env:
+          QT_QPA_PLATFORM: offscreen
+          LABELIMG_SELF_TEST: ${{ runner.temp }}/selftest-wheel.json
+        run: |
+          venv="$RUNNER_TEMP/wheel-smoke"
+          python -m venv --clear "$venv"
+          "$venv/bin/python" -m pip install dist/python/*.whl
+          cd "$RUNNER_TEMP"
+          "$venv/bin/python" -c "import importlib.metadata as md, pathlib; d = md.distribution('labelImg'); assert any(ep.name == 'labelImg' and ep.value == 'labelImg.labelImg:main' for ep in d.entry_points); assert 'qt_resource_data' in pathlib.Path(d.locate_file('libs/resources.py')).read_text(encoding='utf-8'); assert pathlib.Path(d.locate_file('labelImg/data/predefined_classes.txt')).is_file()"
+          test -x "$venv/bin/labelImg"
+          set +e
+          timeout 180 "$venv/bin/labelImg"
+          result=$?
+          set -e
+          if [[ -f "$LABELIMG_SELF_TEST" ]]; then
+            cat "$LABELIMG_SELF_TEST"
+          fi
+          test "$result" -eq 0
+          "$venv/bin/python" - <<'EOF'
+          import json, os
+          d = json.loads(open(os.environ['LABELIMG_SELF_TEST'], encoding='utf-8').read())
+          assert (
+              d['passed'] is True and d['frozen'] is False
+              and d['resources'] == d['main_window'] == d['strings'] == 'ok'
+              and d['bundled_class_file'] == 'ok' and d['predefined_classes'] > 0
+          ), d
+          EOF
+      - name: Write and verify Python dist checksums
+        shell: bash
+        run: |
+          python tools/release_checksums.py write dist/python/*.whl dist/python/*.tar.gz
+          python tools/release_checksums.py verify dist/python/*.whl dist/python/*.tar.gz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: labelImg-python-dist
+          path: |
+            dist/python/*.whl
+            dist/python/*.whl.sha256
+            dist/python/*.tar.gz
+            dist/python/*.tar.gz.sha256
+          if-no-files-found: error
+
   publish:
-    needs: build
+    needs: [build, build-linux, build-dist]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: labelImg-windows
           path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: labelImg-linux
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: labelImg-python-dist
+          path: dist/python
       - name: Check downloaded release files for corruption
         shell: bash
         run: |
-          for artifact in dist/labelImg.exe dist/labelImg-third-party-notices.zip; do
+          shopt -s nullglob
+          wheels=(dist/python/*.whl)
+          sdists=(dist/python/*.tar.gz)
+          wheel_shas=(dist/python/*.whl.sha256)
+          sdist_shas=(dist/python/*.tar.gz.sha256)
+          all_python=(dist/python/*)
+          if [[ "${#wheels[@]}" -ne 1 ]]; then
+            echo "Expected exactly 1 wheel in dist/python, found ${#wheels[@]}" >&2
+            exit 1
+          fi
+          if [[ "${#sdists[@]}" -ne 1 ]]; then
+            echo "Expected exactly 1 sdist in dist/python, found ${#sdists[@]}" >&2
+            exit 1
+          fi
+          if [[ "${#wheel_shas[@]}" -ne 1 || "${wheel_shas[0]}" != "${wheels[0]}.sha256" ]]; then
+            echo "Expected exactly 1 matching wheel checksum in dist/python, found ${#wheel_shas[@]}" >&2
+            exit 1
+          fi
+          if [[ "${#sdist_shas[@]}" -ne 1 || "${sdist_shas[0]}" != "${sdists[0]}.sha256" ]]; then
+            echo "Expected exactly 1 matching sdist checksum in dist/python, found ${#sdist_shas[@]}" >&2
+            exit 1
+          fi
+          if [[ "${#all_python[@]}" -ne 4 ]]; then
+            echo "Unexpected extra file(s) in dist/python: ${all_python[*]}" >&2
+            exit 1
+          fi
+          if [[ ! "${wheels[0]}" =~ ^dist/python/[A-Za-z0-9._+-]+\.whl$ ]]; then
+            echo "Unsafe wheel filename: ${wheels[0]}" >&2
+            exit 1
+          fi
+          if [[ ! "${sdists[0]}" =~ ^dist/python/[A-Za-z0-9._+-]+\.tar\.gz$ ]]; then
+            echo "Unsafe sdist filename: ${sdists[0]}" >&2
+            exit 1
+          fi
+          for artifact in \
+            dist/labelImg.exe \
+            dist/labelImg-third-party-notices.zip \
+            dist/labelImg-linux-x86_64.tar.gz \
+            dist/labelImg-linux-x86_64-third-party-notices.zip \
+            "${wheels[0]}" \
+            "${sdists[0]}"; do
             if [[ ! -f "$artifact" ]]; then
               echo "Missing release file: $artifact" >&2
               exit 1
@@ -772,6 +1100,19 @@ jobs:
             fi
             printf '%s  %s\n' "$expected" "$artifact" | sha256sum --check
           done
+          if [[ -n "${GITHUB_ENV:-}" ]]; then
+            printf 'WHEEL_PATH=%s\nSDIST_PATH=%s\n' "${wheels[0]}" "${sdists[0]}" >> "$GITHUB_ENV"
+          fi
+      - name: Attest release build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/labelImg.exe
+            dist/labelImg-third-party-notices.zip
+            dist/labelImg-linux-x86_64.tar.gz
+            dist/labelImg-linux-x86_64-third-party-notices.zip
+            ${{ env.WHEEL_PATH }}
+            ${{ env.SDIST_PATH }}
       - uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
         with:
           files: |
@@ -779,5 +1120,13 @@ jobs:
             dist/labelImg.exe.sha256
             dist/labelImg-third-party-notices.zip
             dist/labelImg-third-party-notices.zip.sha256
+            dist/labelImg-linux-x86_64.tar.gz
+            dist/labelImg-linux-x86_64.tar.gz.sha256
+            dist/labelImg-linux-x86_64-third-party-notices.zip
+            dist/labelImg-linux-x86_64-third-party-notices.zip.sha256
+            ${{ env.WHEEL_PATH }}
+            ${{ env.WHEEL_PATH }}.sha256
+            ${{ env.SDIST_PATH }}
+            ${{ env.SDIST_PATH }}.sha256
           fail_on_unmatched_files: true
           generate_release_notes: true
