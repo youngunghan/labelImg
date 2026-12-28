@@ -4527,8 +4527,16 @@ class MainWindow(QMainWindow, WindowMixin):
             if os.path.normcase(s) in taken_stems:
                 return True
             names = (s + ext for ext in (img_ext, *SIDECAR_EXTENSIONS.values()))
-            candidates = (os.path.join(dest_dir, name) for name in names if os.path.normcase(name) != 'classes.txt')
-            return any(_path_maybe_exists(p) for p in candidates)
+            for name in names:
+                if os.path.normcase(name) == 'classes.txt':
+                    continue
+                path = os.path.join(dest_dir, name)
+                try:
+                    os.lstat(path)
+                except FileNotFoundError:
+                    continue
+                return True
+            return False
 
         planned_pairs = []
         image_destinations = []

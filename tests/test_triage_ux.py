@@ -2473,3 +2473,39 @@ def test_reconciled_batch_undo_from_dest_removes_cleared_and_restored_dests(tmp_
     finally:
         win._settings_reset_in_progress = True
         win.close()
+
+
+# ---------------------------------------------------------------------------
+# Regression test for Codex L3 review round 24
+# ---------------------------------------------------------------------------
+
+def test_classify_aborts_when_dest_child_lstat_raises_permission_error(tmp_path, open_session, monkeypatch):
+    root = tmp_path / 'photos'
+    (a,) = _make_images(root, 'a.png')
+    dest = root.with_name('photos_good')
+    dest.mkdir()
+    session = open_session(root, root)
+    win = session.window
+
+    dest_key = os.path.normcase(os.path.abspath(str(dest)))
+    real_lstat = os.lstat
+    child_lstat_paths = []
+
+    def deny_dest_child_lstat(path, *args, **kwargs):
+        norm_path = os.path.normcase(os.path.abspath(str(path)))
+        if os.path.normcase(os.path.dirname(norm_path)) == dest_key:
+            child_lstat_paths.append(os.path.basename(norm_path))
+            raise PermissionError('child inspect denied')
+        return real_lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, 'lstat', deny_dest_child_lstat)
+    win.classify_current_image('good')
+
+    # classes.txt is checked once conservatively in _prepare_classify_dictionary;
+    # _taken() must abort on the very first candidate (a.png) without retrying a_1.png.
+    assert child_lstat_paths == ['classes.txt', 'a.png']
+    assert a.is_file()
+    assert not (dest / 'a.png').exists()
+    assert not win.classify_history
+    reported = ' '.join(msg for _title, msg in session.errors) + ' ' + win.statusBar().currentMessage()
+    assert 'child inspect denied' in reported
