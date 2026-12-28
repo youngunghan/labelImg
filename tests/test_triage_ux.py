@@ -2398,10 +2398,24 @@ def test_undo_retains_owned_dict_when_read_raises_permission_error(tmp_path, mon
         assert a.is_file()
         assert len(win.classify_history) == 1
         assert win.classify_history[0].state == 'in_progress'
+        assert win.classify_history[0].undo_attempted == set()
         assert win.classify_history[0].copied_dictionary['dict_owned'] is True
     finally:
         win._settings_reset_in_progress = True
         win.close()
+
+    # Reopen with normal filesystem access and confirm the dictionary-only WAL
+    # entry parses cleanly through from_record and survives startup reconciliation.
+    monkeypatch.setattr(limg, '_file_fingerprint', real_fp)
+    win2 = _open_with_settings(tmp_path, root, monkeypatch)
+    try:
+        assert len(win2.classify_history) == 1
+        assert win2.classify_history[0].state == 'in_progress'
+        assert win2.classify_history[0].copied_dictionary['dict_owned'] is True
+        assert dest_dict.is_file()
+    finally:
+        win2._settings_reset_in_progress = True
+        win2.close()
 
 
 # ---------------------------------------------------------------------------

@@ -5180,6 +5180,7 @@ class MainWindow(QMainWindow, WindowMixin):
             moves[:] = []
             moves.image_destinations = []
             moves.image_count = 0
+            moves.undo_attempted.clear()
             moves.state = 'in_progress'
             moves._triage_counted = 0
         else:
