@@ -2077,3 +2077,60 @@ def test_insert_images_deduplicates_normalized_paths(tmp_path, open_session):
     win._insert_images_into_list(candidates, preserve_current=True)
     assert len(win.m_img_list) == 1
     assert win.file_list_widget.count() == 1
+
+
+# ---------------------------------------------------------------------------
+# Regression tests for Codex L3 review round 18 (findings #1-#2)
+# ---------------------------------------------------------------------------
+
+def test_move_file_exclusive_copy_cleanup_preserves_dst_edited_on_unlink_fail(tmp_path, monkeypatch):
+    import errno as errno_mod
+    src = tmp_path / 'src.bin'
+    dst = tmp_path / 'dst.bin'
+    src.write_bytes(b'orig')
+    real_unlink = os.unlink
+
+    def exdev_link(_s, _d):
+        raise OSError(errno_mod.EXDEV, 'cross-device link')
+
+    def edit_dst_then_fail_unlink(path):
+        if os.path.normcase(os.path.abspath(str(path))) == os.path.normcase(os.path.abspath(str(src))):
+            dst.write_bytes(b'competing-edit')
+            raise OSError('unlink failed')
+        return real_unlink(path)
+
+    monkeypatch.setattr(os, 'link', exdev_link)
+    monkeypatch.setattr(os, 'unlink', edit_dst_then_fail_unlink)
+    with pytest.raises(limg._MoveHaltError):
+        limg._move_file_exclusive(str(src), str(dst))
+    assert src.read_bytes() == b'orig'
+    assert dst.read_bytes() == b'competing-edit'
+
+
+def test_undo_retains_owned_dict_entry_when_lstat_raises_permission_error(tmp_path, monkeypatch):
+    root = tmp_path / 'photos'
+    (a,) = _make_images(root, 'a.png')
+    (root / 'classes.txt').write_bytes(b'cat\n')
+    (root / 'a.txt').write_bytes(b'0 0.5 0.5 0.4 0.4\n')
+    dest_dict = root.with_name('photos_good') / 'classes.txt'
+
+    win = _open_with_settings(tmp_path, root, monkeypatch)
+    try:
+        win.classify_current_image('good')
+        assert dest_dict.is_file()
+        real_lstat = os.lstat
+
+        def deny_dict_lstat(path, *args, **kwargs):
+            if os.path.normcase(os.path.abspath(str(path))) == os.path.normcase(os.path.abspath(str(dest_dict))):
+                raise PermissionError('access denied')
+            return real_lstat(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, 'lstat', deny_dict_lstat)
+        win.undo_classify()
+        assert a.is_file()
+        assert len(win.classify_history) == 1
+        assert win.classify_history[0].state == 'in_progress'
+        assert win.classify_history[0].copied_dictionary['dict_owned'] is True
+    finally:
+        win._settings_reset_in_progress = True
+        win.close()

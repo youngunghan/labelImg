@@ -353,6 +353,7 @@ def _move_file_exclusive(src, dst, expected_fp=None):
     src_fp = expected_fp if expected_fp is not None else _file_fingerprint(src)
     created_dst = False
     created_dst_id = None
+    expected_dst_fp = None
     src_id = None
     try:
         try:
@@ -361,6 +362,7 @@ def _move_file_exclusive(src, dst, expected_fp=None):
             os.link(src, dst)
             created_dst = True
             created_dst_id = src_id
+            expected_dst_fp = src_fp
         except OSError as link_err:
             if link_err.errno == errno.EEXIST or os.path.lexists(dst):
                 raise FileExistsError('Destination already exists: %s' % dst) from link_err
@@ -373,6 +375,8 @@ def _move_file_exclusive(src, dst, expected_fp=None):
                 src_id = (s_st.st_dev, s_st.st_ino)
                 dst_fd = os.open(dst, dst_flags, 0o666)
                 created_dst = True
+                dst_hasher = hashlib.sha256()
+                dst_written = 0
                 try:
                     dst_st = os.fstat(dst_fd)
                     created_dst_id = (dst_st.st_dev, dst_st.st_ino)
@@ -383,9 +387,13 @@ def _move_file_exclusive(src, dst, expected_fp=None):
                         view = memoryview(chunk)
                         written = 0
                         while written < len(view):
-                            written += os.write(dst_fd, view[written:])
+                            n = os.write(dst_fd, view[written:])
+                            dst_hasher.update(view[written:written + n])
+                            dst_written += n
+                            written += n
                     os.fsync(dst_fd)
                 finally:
+                    expected_dst_fp = {'size': dst_written, 'sha256': dst_hasher.hexdigest()}
                     os.close(dst_fd)
             finally:
                 os.close(src_fd)
@@ -457,6 +465,11 @@ def _move_file_exclusive(src, dst, expected_fp=None):
                 raise _MoveHaltError(
                     'Move failed and source "%s" no longer matches original; preserving destination "%s".'
                     % (src, dst)
+                )
+            if expected_dst_fp is None or not _matches_fingerprint(dst, expected_dst_fp):
+                raise _MoveHaltError(
+                    'Move failed and destination "%s" content changed before cleanup; preserving both files.'
+                    % dst
                 )
             try:
                 os.unlink(dst)
@@ -1024,14 +1037,21 @@ def _cleanup_classify_dictionary_detailed(moves, restored):
     """Attempt to remove an owned copied classes.txt.
 
     Returns (notice_message, remove_failed). remove_failed is True only when
-    os.remove actually attempted deletion and failed with OSError.
+    inspection or os.remove fails with OSError on an owned dictionary.
     """
     if moves.copied_dictionary is None:
         return '', False
     path = moves.copied_dictionary.get('path', '')
-    if not path or not os.path.lexists(path):
+    if not path:
         return '', False
-    if not moves.copied_dictionary.get('dict_owned', False):
+    owned = bool(moves.copied_dictionary.get('dict_owned', False))
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return '', False
+    except OSError:
+        return 'Kept copied dictionary at "%s".' % path, owned
+    if not owned:
         return 'Kept pre-existing or unowned dictionary at "%s".' % path, False
     if not restored or moves.unresolved:
         return 'Kept copied dictionary at "%s".' % path, False
@@ -1039,7 +1059,6 @@ def _cleanup_classify_dictionary_detailed(moves, restored):
     if live_err is not None:
         return 'Kept copied dictionary at "%s": %s' % (path, live_err), False
     try:
-        info = os.lstat(path)
         expected_id = moves.copied_dictionary.get('_identity')
         if (not isinstance(expected_id, (tuple, list)) or len(expected_id) != 2
                 or not expected_id[1] or (os.name == 'nt' and not expected_id[0])
@@ -1052,7 +1071,7 @@ def _cleanup_classify_dictionary_detailed(moves, restored):
                 return 'Kept copied dictionary at "%s".' % path, True
             return '', False
     except OSError:
-        return 'Kept copied dictionary at "%s".' % path, False
+        return 'Kept copied dictionary at "%s".' % path, True
     return 'Kept copied dictionary at "%s".' % path, False
 
 
