@@ -354,6 +354,7 @@ def _move_file_exclusive(src, dst, expected_fp=None):
     created_dst = False
     created_dst_id = None
     src_id = None
+    used_copy = False
     try:
         try:
             src_stat = os.lstat(src)
@@ -365,6 +366,7 @@ def _move_file_exclusive(src, dst, expected_fp=None):
             if link_err.errno == errno.EEXIST or os.path.lexists(dst):
                 raise FileExistsError('Destination already exists: %s' % dst) from link_err
             # Cross-filesystem or filesystem without hardlinks: exclusive-create chunked copy.
+            used_copy = True
             src_flags = os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0)
             dst_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0)
             src_fd = os.open(src, src_flags)
@@ -416,6 +418,10 @@ def _move_file_exclusive(src, dst, expected_fp=None):
                 or (cur_src_st.st_dev, cur_src_st.st_ino) != src_id):
             raise _MoveHaltError(
                 'Source "%s" was replaced before removal; refusing to unlink competing file.' % src
+            )
+        if used_copy and not _matches_fingerprint(src, src_fp):
+            raise _MoveHaltError(
+                'Source "%s" was modified in place during copy; refusing to unlink newer source.' % src
             )
         os.unlink(src)
     except _MoveHaltError:
@@ -571,6 +577,8 @@ class _ClassifyMoves(list):
                 for k, v in raw_src_roots.items()):
             return None
 
+        valid_img_exts = _image_extensions()
+        valid_sidecar_exts = set(SIDECAR_EXTENSIONS.values())
         seen_dst = set()
         seen_src = set()
         dst_to_src = {}
@@ -583,6 +591,10 @@ class _ClassifyMoves(list):
                 return None
             dst, src = item
             if not os.path.isabs(dst) or not os.path.isabs(src):
+                return None
+            dst_ext = os.path.splitext(dst)[1].lower()
+            src_ext = os.path.splitext(src)[1].lower()
+            if dst_ext != src_ext or (dst_ext not in valid_img_exts and dst_ext not in valid_sidecar_exts):
                 return None
             dst_key = os.path.normcase(os.path.abspath(dst))
             src_key = os.path.normcase(os.path.abspath(src))
@@ -4147,10 +4159,11 @@ class MainWindow(QMainWindow, WindowMixin):
                 if p in inserted_set:
                     self.file_list_widget.insertItem(row, p)
 
-        if preserve_current and self.file_path and self.file_path in self.m_img_list:
-            self.cur_img_idx = self.m_img_list.index(self.file_path)
-            self._update_window_title_counter()
-            self._select_file_list_path(self.file_path)
+        if preserve_current and self.file_path is not None:
+            if self.file_path in self.m_img_list:
+                self.cur_img_idx = self.m_img_list.index(self.file_path)
+                self._update_window_title_counter()
+                self._select_file_list_path(self.file_path)
             self._update_triage_stats()
             return
 
@@ -4470,6 +4483,7 @@ class MainWindow(QMainWindow, WindowMixin):
             fingerprints=fingerprints,
             copied_dictionary=planned_dict_meta,
         )
+        prior_history = list(self.classify_history)
         candidate_history, limit_err = self._enforce_classify_history_limit(
             [*self.classify_history, moves], incoming_protected=True)
         if limit_err is not None:
@@ -4494,7 +4508,7 @@ class MainWindow(QMainWindow, WindowMixin):
                     dictionary = open(dict_path, 'xb')
                 except FileExistsError:
                     moves.copied_dictionary = None
-                    self.classify_history = [m for m in self.classify_history if m is not moves]
+                    self.classify_history = list(prior_history)
                     try:
                         self._persist_classify_history(self.classify_history)
                     except Exception as wal_err:
@@ -4548,7 +4562,7 @@ class MainWindow(QMainWindow, WindowMixin):
                         ))
                         self._update_triage_stats()
                         return
-                self.classify_history = [m for m in self.classify_history if m is not moves]
+                self.classify_history = list(prior_history)
                 try:
                     self._persist_classify_history(self.classify_history)
                 except Exception:
@@ -4651,7 +4665,7 @@ class MainWindow(QMainWindow, WindowMixin):
                 if not recoverable and not unresolved:
                     dictionary_note = _cleanup_classify_dictionary(moves, restored=True)
                     _cleanup_dest_dir()
-                    self.classify_history = [m for m in self.classify_history if m is not moves]
+                    self.classify_history = list(prior_history)
                     try:
                         self._persist_classify_history(self.classify_history)
                     except Exception:
@@ -4853,9 +4867,27 @@ class MainWindow(QMainWindow, WindowMixin):
                 pending.append((dest_path, original_path))
             return pending
 
+        active_norm = os.path.normcase(os.path.abspath(self.file_path)) if self.file_path else None
+        active_stem = (
+            os.path.normcase(os.path.splitext(os.path.basename(self.file_path))[0])
+            if self.file_path else None
+        )
+        undo_touches_active = bool(
+            self.file_path and any(
+                os.path.normcase(os.path.abspath(orig)) == active_norm
+                or os.path.normcase(os.path.splitext(os.path.basename(orig))[0]) == active_stem
+                for _dst, orig in moves
+            )
+        )
+        preserve_active = bool(
+            self.file_path is not None
+            and (len(moves.image_destinations) > 1 or moves.image_count > 1)
+            and not undo_touches_active
+        )
+
         try:
             pending = preflight()
-            if self.dirty:
+            if self.dirty and not preserve_active:
                 if not self.may_continue():
                     return
                 pending = preflight()
@@ -4915,7 +4947,7 @@ class MainWindow(QMainWindow, WindowMixin):
             )
 
         def _maybe_reload_active_for_restored():
-            if active_affected and self.file_path and os.path.isfile(self.file_path):
+            if not preserve_active and active_affected and self.file_path and os.path.isfile(self.file_path):
                 self.load_file(self.file_path)
 
         if failure is not None:
@@ -4923,7 +4955,7 @@ class MainWindow(QMainWindow, WindowMixin):
                 self._insert_images_into_list(
                     restored_images,
                     preferred_path=restored_images[0],
-                    preserve_current=False,
+                    preserve_current=preserve_active,
                     force_reload=active_affected,
                 )
             elif restored_originals:
@@ -4955,7 +4987,7 @@ class MainWindow(QMainWindow, WindowMixin):
             self._insert_images_into_list(
                 restored_images,
                 preferred_path=restored_images[0],
-                preserve_current=False,
+                preserve_current=preserve_active,
                 force_reload=active_affected,
             )
         elif restored_originals:

@@ -120,11 +120,12 @@ def test_batch_classify_excludes_dirty_active_image_without_prompt(tmp_path, ope
     assert (root.with_name('photos_good') / 'c.png').is_file()
     assert len(win.classify_history) == 1
 
-    # Undo restores both in one Ctrl+Z and preserves dirty active image (prompts first).
+    # Batch undo restores both in one Ctrl+Z and keeps dirty excluded active image untouched without prompting.
     undo_prompts = []
     _answer_prompt(monkeypatch, undo_prompts, QMessageBox.Yes)
     win.undo_classify()
-    assert undo_prompts == ['prompt']
+    assert undo_prompts == []
+    assert win.file_path == str(a) and win.dirty and _canvas_labels(win) == ['unsaved_edit']
     assert b.is_file() and c.is_file()
     assert not win.classify_history
 
@@ -840,6 +841,12 @@ def test_from_record_rejects_invalid_image_destinations():
     }) is None
     assert limg._ClassifyMoves.from_record({**rec_base, 'image_destinations': [], 'image_count': 1}) is None
     assert limg._ClassifyMoves.from_record({**rec_base, 'image_destinations': [img_dst], 'image_count': 2}) is None
+    assert limg._ClassifyMoves.from_record({
+        **rec_base,
+        'moves': [[img_dst, os.path.join(base, 'a.xml')]],
+        'image_destinations': [],
+        'image_count': 0,
+    }) is None
     assert limg._ClassifyMoves.from_record({**rec_base, 'image_destinations': [img_dst]}) is not None
 
 
@@ -1630,3 +1637,66 @@ def test_partial_undo_retry_keeps_other_active_image_open(tmp_path, open_session
     assert xml.is_file()
     assert win.file_path == str(b)
     assert not win.classify_history
+
+
+# ---------------------------------------------------------------------------
+# Regression tests for Codex L3 review round 11 (findings #2-#3)
+# ---------------------------------------------------------------------------
+
+def test_move_file_exclusive_copy_detects_in_place_src_edit(tmp_path, monkeypatch):
+    import errno as errno_mod
+    src = tmp_path / 'src.bin'
+    dst = tmp_path / 'dst.bin'
+    src.write_bytes(b'orig')
+    real_fsync = os.fsync
+
+    def exdev_link(_s, _d):
+        raise OSError(errno_mod.EXDEV, 'cross-device link')
+
+    def mutate_src_on_fsync(fd):
+        real_fsync(fd)
+        src.write_bytes(b'newer-edit')
+
+    monkeypatch.setattr(os, 'link', exdev_link)
+    monkeypatch.setattr(os, 'fsync', mutate_src_on_fsync)
+    with pytest.raises(limg._MoveHaltError):
+        limg._move_file_exclusive(str(src), str(dst))
+    assert src.read_bytes() == b'newer-edit'
+    assert dst.read_bytes() == b'orig'
+
+
+def test_clean_abort_at_history_cap_restores_evicted_entry(tmp_path, open_session, monkeypatch):
+    root = tmp_path / 'photos'
+    dest = root.with_name('photos_good')
+    dest.mkdir()
+    (a,) = _make_images(root, 'a.png')
+    session = open_session(root, root)
+    win = session.window
+    cap = limg.MAX_PERSISTED_CLASSIFY_HISTORY
+    entries = []
+    for i in range(cap):
+        s = root / ('p_%d.png' % i)
+        d = dest / ('p_%d.png' % i)
+        payload = ('payload-%d' % i).encode('ascii')
+        d.write_bytes(payload)
+        entries.append(limg._ClassifyMoves(
+            [(str(d), str(s))],
+            state='committed',
+            target='good',
+            source_dir=str(root),
+            dest_dir=str(dest),
+            src_roots={str(s): str(root)},
+            image_count=1,
+            image_destinations=[str(d)],
+            fingerprints={str(d): {'size': len(payload), 'sha256': hashlib.sha256(payload).hexdigest()}},
+        ))
+    win.classify_history = list(entries)
+    oldest = entries[0]
+
+    monkeypatch.setattr(limg, '_move_file_exclusive', lambda *_a, **_k: (_ for _ in ()).throw(OSError('boom')))
+    _select(win, a)
+    win.classify_current_image('good')
+
+    assert len(win.classify_history) == cap
+    assert win.classify_history[0] is oldest
+    assert a.is_file()
