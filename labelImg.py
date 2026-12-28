@@ -1269,7 +1269,7 @@ def _cleanup_classify_dictionary_detailed(moves, restored):
         return 'Kept copied dictionary at "%s".' % path, False
     live_err = _validate_copied_dict_live(moves.copied_dictionary, moves.dest_dir, moves.all_move_paths())
     if live_err is not None:
-        return 'Kept copied dictionary at "%s": %s' % (path, live_err), False
+        return 'Kept copied dictionary at "%s": %s' % (path, live_err), True
     try:
         if _possible_yolo_orphan(os.path.dirname(path)):
             return 'Kept copied dictionary at "%s".' % path, False

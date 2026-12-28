@@ -4298,3 +4298,20 @@ def test_single_undo_from_other_dir_does_not_prompt_dirty_unrelated_active_image
     monkeypatch.setattr(win, 'may_continue', lambda: (prompts.append('prompt'), False)[1])
     win.undo_classify()
     assert prompts == [] and a.is_file() and win.file_path == str(other) and win.dirty is True
+
+
+def test_undo_retains_owned_dict_when_live_validation_fails(tmp_path, open_session, monkeypatch):
+    root = tmp_path / 'photos'
+    (a,) = _make_images(root, 'a.png')
+    (root / 'classes.txt').write_bytes(b'cat\n')
+    (root / 'a.txt').write_bytes(b'0 0.5 0.5 0.4 0.4\n')
+    win = open_session(root, root).window
+    _select(win, a)
+    win.classify_current_image('good')
+    dest_dict = root.with_name('photos_good') / 'classes.txt'
+    assert dest_dict.is_file()
+    monkeypatch.setattr(limg, '_validate_copied_dict_live', lambda *_a, **_k: 'Directory missing or not a directory')
+    win.undo_classify()
+    assert len(win.classify_history) == 1 and list(win.classify_history[0]) == []
+    assert win.classify_history[0].state == 'in_progress' and win.classify_history[0].copied_dictionary['dict_owned'] is True
+    assert dest_dict.is_file()
