@@ -1731,16 +1731,8 @@ class MainWindow(QMainWindow, WindowMixin):
                 and not isinstance(current_key[0], str) and not isinstance(baseline_key[0], str)):
             return any(not math.isclose(current, baseline, rel_tol=0, abs_tol=1e-9)
                        for current, baseline in zip(current_key, baseline_key))
-        if (isinstance(current_key, tuple) and len(current_key) == 2
-                and isinstance(baseline_key, tuple) and len(baseline_key) == 2
-                and isinstance(current_key[0], str) and isinstance(baseline_key[0], str)):
-            if current_key[0] != baseline_key[0] or len(current_key[1]) != len(baseline_key[1]):
-                return True
-            return any(
-                not math.isclose(cx, bx, rel_tol=0, abs_tol=1e-9)
-                or not math.isclose(cy, by, rel_tol=0, abs_tol=1e-9)
-                for (cx, cy), (bx, by) in zip(current_key[1], baseline_key[1])
-            )
+        # Non-RECT (POLYGON/POINT) keys use exact coordinate equality so even sub-1e-9
+        # vertex edits trigger validation and update the saved geometry.
         return True
 
     def update_combo_box(self):

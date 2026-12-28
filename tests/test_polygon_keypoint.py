@@ -643,6 +643,24 @@ def test_mainwindow_interior_vertex_edit_baseline_and_retry(dataset, open_sessio
     saved3 = _read_json(target)['annotations'][0]
     assert saved3['segmentation'] == [[10.0, 10.0, 42.0, 10.0, 50.0, 50.0, 10.0, 50.0]]
 
+    # Sub-1e-9 vertex edit on a bound triangle dropping area below 0.5 MUST fail validation
+    tri_target = output / 'tiny_tri.json'
+    _write_coco_dataset(tri_target, img, [
+        {'id': 1, 'image_id': 1, 'category_id': 1, 'bbox': [0, 0, 1, 1],
+         'segmentation': [[0, 0, 1, 0, 0, 1]], 'area': 0.5},
+    ])
+    _open_picker(monkeypatch, tri_target)
+    assert w.import_coco_dialog()
+    tri = w.canvas.shapes[0]
+    before_tri = tri_target.read_bytes()
+    orig_key = w._shape_geometry_key(tri)
+    tri.points[2] = QPointF(0.0, 0.9999999995)
+    assert w._geometry_changed(w._shape_geometry_key(tri), orig_key)
+    w.set_dirty()
+    assert not w.save_file()
+    assert tri_target.read_bytes() == before_tri
+    assert w._coco_context.records[tri].geometry_key == orig_key
+
 
 def test_mainwindow_point_v1_copy_and_save_as(dataset, open_session, monkeypatch):  # noqa: F811
     root, output = dataset
