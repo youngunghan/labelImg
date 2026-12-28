@@ -498,6 +498,22 @@ def _move_file_exclusive(src, dst, expected_fp=None):
                     'Move failed and "%s" was replaced before cleanup; refusing to delete competing file.' % dst
                 )
             try:
+                cur_src2 = os.lstat(src)
+            except OSError as src_err:
+                raise _MoveHaltError(
+                    'Move failed and source "%s" could not be re-verified (%s); preserving destination "%s".'
+                    % (src, src_err, dst)
+                ) from src_err
+            if (not stat.S_ISREG(cur_src2.st_mode)
+                    or (cur_src2.st_dev, cur_src2.st_ino) != src_id
+                    or cur_src2.st_size != cur_src.st_size
+                    or cur_src2.st_mtime_ns != cur_src.st_mtime_ns
+                    or (created_dst_id != src_id and not _matches_fingerprint(src, src_fp))):
+                raise _MoveHaltError(
+                    'Move failed and source "%s" changed before cleanup; preserving destination "%s".'
+                    % (src, dst)
+                )
+            try:
                 os.unlink(dst)
             except OSError as cleanup_err:
                 raise _MoveHaltError(
@@ -4458,13 +4474,19 @@ class MainWindow(QMainWindow, WindowMixin):
         removed = [p for p in src_images if not _path_maybe_exists(p)]
         if removed:
             # Remove absent paths from list without silently advancing into the next image on failure.
-            if self.file_path in set(removed):
-                removed_set = set(removed)
-                rows_to_remove = [i for i, p in enumerate(self.m_img_list) if p in removed_set]
-                self.m_img_list = [p for p in self.m_img_list if p not in removed_set]
+            removed_keys = {os.path.normcase(os.path.abspath(p)) for p in removed}
+            active_key = os.path.normcase(os.path.abspath(self.file_path)) if self.file_path is not None else None
+            if active_key is not None and active_key in removed_keys:
+                rows_to_remove = [
+                    i for i, p in enumerate(self.m_img_list)
+                    if os.path.normcase(os.path.abspath(p)) in removed_keys
+                ]
+                removed_listed = {self.m_img_list[i] for i in rows_to_remove}
+                row_set = set(rows_to_remove)
+                self.m_img_list = [p for i, p in enumerate(self.m_img_list) if i not in row_set]
                 self.img_count = len(self.m_img_list)
                 self._annotation_scan_cache = None
-                self.assist.on_images_removed(removed_set)
+                self.assist.on_images_removed(removed_listed)
                 if self.assist._uncertainty:
                     self.assist.refresh_file_list()
                 else:
@@ -4484,12 +4506,16 @@ class MainWindow(QMainWindow, WindowMixin):
         if not self.last_open_dir:
             self.status('Open a directory first (Open Dir).')
             return
-        if not self.m_img_list or any(p not in self.m_img_list for p in image_paths):
+        listed_by_key = {os.path.normcase(os.path.abspath(p)): p for p in self.m_img_list}
+        if not self.m_img_list or any(os.path.normcase(os.path.abspath(p)) not in listed_by_key for p in image_paths):
             self.status('Classify needs the current image to belong to the opened directory (use Open Dir).')
             return
+        image_paths = [listed_by_key[os.path.normcase(os.path.abspath(p))] for p in image_paths]
 
         selected_set = set(image_paths)
-        involves_active = self.file_path is not None and self.file_path in selected_set
+        selected_keys = {os.path.normcase(os.path.abspath(p)) for p in image_paths}
+        active_key = os.path.normcase(os.path.abspath(self.file_path)) if self.file_path is not None else None
+        involves_active = active_key is not None and active_key in selected_keys
         first_idx = min(self.m_img_list.index(p) for p in image_paths)
         ref_image = self.file_path if involves_active else image_paths[0]
 

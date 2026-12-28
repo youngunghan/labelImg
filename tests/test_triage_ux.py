@@ -3514,3 +3514,63 @@ def test_move_file_exclusive_copy_halts_when_dst_edited_in_place_during_src_hash
     with pytest.raises(limg._MoveHaltError):
         limg._move_file_exclusive(str(src), str(dst))
     assert edited['done'] and src.read_bytes() == b'orig' and dst.read_bytes() == b'edit'
+
+
+# ---------------------------------------------------------------------------
+# Regression tests for Codex L3 review round 34
+# ---------------------------------------------------------------------------
+
+def test_batch_classify_prompts_for_dirty_active_image_with_differing_case_path(tmp_path, open_session, monkeypatch):
+    if os.name != 'nt':
+        monkeypatch.setattr(os.path, 'normcase', str.lower)
+    root = tmp_path / 'photos'
+    a, b = _make_images(root, 'a.png', 'b.png')
+    session = open_session(root, root)
+    win = session.window
+    _select(win, a)
+    from libs.shape import Shape
+    from PyQt5.QtCore import QPointF
+    s = Shape(label='dirty_a')
+    for x, y in ((2, 2), (10, 2), (10, 10), (2, 10)):
+        s.add_point(QPointF(x, y))
+    s.close()
+    win.add_label(s)
+    win.canvas.load_shapes([s])
+    win.set_dirty()
+    win.file_path = str(a).upper() if str(a).upper() != str(a) else str(a).lower()
+    _select_rows(win, [a, b])
+    prompts = []
+    _answer_prompt(monkeypatch, prompts, QMessageBox.Cancel)
+    win.classify_current_image('good')
+    assert prompts == ['prompt']
+    assert a.is_file() and b.is_file() and win.dirty is True
+
+
+def test_move_file_exclusive_cleanup_halts_when_src_vanishes_during_dst_hash(tmp_path, monkeypatch):
+    import errno as errno_mod
+    src, dst = tmp_path / 'src.bin', tmp_path / 'dst.bin'
+    src.write_bytes(b'orig')
+    real_unlink, real_match = os.unlink, limg._matches_fingerprint
+    src_key = os.path.normcase(os.path.abspath(str(src)))
+    dst_key = os.path.normcase(os.path.abspath(str(dst)))
+    state = {'dst_checks': 0}
+
+    def fail_src_unlink(path, *args, **kwargs):
+        if os.path.normcase(os.path.abspath(str(path))) == src_key:
+            raise OSError('unlink failed')
+        return real_unlink(path, *args, **kwargs)
+
+    def remove_src_on_cleanup_dst_hash(path, fp):
+        ok = real_match(path, fp)
+        if os.path.normcase(os.path.abspath(str(path))) == dst_key:
+            state['dst_checks'] += 1
+            if state['dst_checks'] == 3:
+                real_unlink(str(src))
+        return ok
+
+    monkeypatch.setattr(os, 'link', lambda _s, _d: (_ for _ in ()).throw(OSError(errno_mod.EXDEV, 'exdev')))
+    monkeypatch.setattr(os, 'unlink', fail_src_unlink)
+    monkeypatch.setattr(limg, '_matches_fingerprint', remove_src_on_cleanup_dst_hash)
+    with pytest.raises(limg._MoveHaltError):
+        limg._move_file_exclusive(str(src), str(dst))
+    assert state['dst_checks'] >= 3 and dst.read_bytes() == b'orig'
