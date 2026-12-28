@@ -10,39 +10,39 @@
 
 | 심볼 | 위치 | 역할 |
 |---|---|---|
-| `WindowMixin` | `:517` | `QMainWindow`에 `menu()`/`toolbar()` 생성 헬퍼 믹스인 |
-| `MainWindow` | `:536` | 앱 컨트롤러(God-object). `QMainWindow`+`WindowMixin` 다중상속 |
-| `inverted(color)` | `:4150` | RGB 반전 `QColor` |
-| `read(filename, default)` | `:4154` | `QImageReader`(autoTransform=EXIF 회전)로 `QImage` 읽기 |
-| `get_main_app(argv)` | `:4168` | `QApplication`(기존 인스턴스 재사용)+argparse(image_dir/class_file/save_dir)+`MainWindow` |
-| `main()` | `:4222` | `LABELIMG_SELF_TEST`가 있으면 `libs.self_test.run_self_test`에 보고서 경로·앱 팩토리·번들 클래스 파일 경로를 전달하고, 없으면 `get_main_app` → `exec_` |
+| `WindowMixin` | `:1509` | `QMainWindow`에 `menu()`/`toolbar()` 생성 헬퍼 믹스인 |
+| `MainWindow` | `:1528` | 앱 컨트롤러(God-object). `QMainWindow`+`WindowMixin` 다중상속 |
+| `inverted(color)` | `:6425` | RGB 반전 `QColor` |
+| `read(filename, default)` | `:6429` | `QImageReader`(autoTransform=EXIF 회전)로 `QImage` 읽기 |
+| `get_main_app(argv)` | `:6443` | `QApplication`(기존 인스턴스 재사용)+argparse(image_dir/class_file/save_dir)+`MainWindow` |
+| `main()` | `:6497` | `LABELIMG_SELF_TEST`가 있으면 `libs.self_test.run_self_test`에 보고서 경로·앱 팩토리·번들 클래스 파일 경로를 전달하고, 없으면 `get_main_app` → `exec_` |
 
 `MainWindow` 주요 메서드:
 
 | 메서드 | 위치 | 역할 |
 |---|---|---|
-| `__init__` | `:539` | Settings 로드, 위젯/액션/메뉴/툴바/도크 전체 구성(AI 메뉴 포함), `AssistController`/`InferenceService` 생성(`:914-917`), Canvas 시그널 연결 |
-| `set_format` / `change_format` | `:1113` / `:1138` | 포맷 표시 갱신 / VOC→YOLO→CreateML→COCO 순환(`:1138-1149`) |
-| `set_dirty` / `set_clean` / `toggle_actions` | `:1371` / `:1375` / `:1385` | 저장 필요 상태·이미지 의존 액션 활성화. `toggle_actions`는 `onLoadActive` 루프 **다음에** `self.assist.refresh_actions()`를 호출한다(`:1391-1396`) — 이미지가 열렸다고 AI 액션까지 켜지는 건 아니고(백엔드 없으면 계속 꺼짐), 루프가 먼저 켜버린 것을 되돌린다 |
-| `reset_state` | `:1404` | 도형/라벨리스트/캔버스 초기화 + `self.assist.reset_document()`로 대기 작업과 제안 상태를 정리 |
-| `add_label` / `remove_label` / `load_labels` | `:1622` / `:1637` / `:1655` | Shape↔리스트 항목 동기화. `remove_label`은 모든 제거를 `self.assist.discard_shape(shape)`에 보고한다(`:1641-1653`) — 사용자가 직접 지운 제안(suggestion)도 AI 레이어가 추적을 놓치지 않도록 |
-| `save_labels` | `:2067` | 포맷별 `LabelFile.save_*_format` 호출(입출력 디스패처). **`shape.provisional`인 도형은 저장 직전 필터링**되어 어떤 포맷에도 기록되지 않는다(`:2085-2092`) — Ctrl+S/Save As/Export COCO.../verify_image/자동저장이 모두 거치는 단일 choke point |
-| `new_shape` | `:2255` | `newShape` 슬롯; LabelDialog 팝업 후 라벨 부여 |
-| `shape_selection_changed` / `label_selection_changed` / `label_item_changed` | `:1604` / `:2230` / `:2241` | 선택/체크 상태 상호 동기화 |
-| `zoom_request` / `light_request` / `scroll_request` / `paint_canvas` | `:2316` / `:2368` / `:2300` / `:2635` | 줌·밝기·스크롤·스케일·페인트 |
-| `load_file` | `:2396` | 이미지/라벨파일 판별·로드, `canvas.load_pixmap`, 어노테이션 자동 로드 |
-| `show_bounding_box_from_annotation_file` | `:2588` | `resolve_annotation_sidecar`(`:438-502`)가 기본 위치 → 소유권이 확인된 플랫 위치 순으로 후보를 찾고, `_annotation_source`가 가장 최신의 읽을 수 있는 파일을 고른다. 동률이면 XML → TXT → CreateML JSON 순서다. 읽을 수 없는 후보가 있거나 시각을 확인할 수 없어 선택이 모호하면 해당 위치의 사이드카를 거부한다. 대상 사이드카가 없으면 COCO 데이터셋을 확인한다. |
-| `is_same_path` / `coco_dataset_target` | `:1152` / `:1229` | (포크, COCO) 대소문자 무시 경로 비교(staticmethod) · 이 세션이 병합해 쓸 COCO 데이터셋 json 경로 결정 — 명시적으로 고른 `coco_dataset_path` 우선, 없으면 `<save dir>/annotations.json`(save dir도 없으면 이미지 폴더), 그마저 없으면 `None`(`:1229-1246`) → [formats.md](formats.md) |
-| `open_dir_dialog` | `:2831` | 폴더 선택 후 기존 상태에서 한 번만 저장 여부를 확인. 동의하면 새 저장 루트를 정하고 이미 확인된 상태로 import. 시작 시의 명령줄 `save_dir`가 우선 |
-| `import_dir_images` / `scan_all_images` / `open_next_image` / `open_prev_image` | `:2869` / `:2746` / `:2988` / `:2963` | 디렉터리를 스캔한 뒤 첫 이미지를 직접 로드. 탐색은 미저장 자동 저장이 실패하면 중단하고 기본 저장 폴더가 없으면 선택 창만 연다 |
-| `file_item_double_clicked` / `delete_image` | `:1558` / `:3084` | 파일 목록의 더블 클릭은 자동 저장 또는 미저장 확인을 거친다. Delete Image는 파일명과 편집 처리 여부를 확인하고 이미지 파일만 삭제한다. |
-| `save_file` / `save_file_as` / `_save_file` | `:3022` / `:3040` / `:3068` | 일반 저장은 `annotation_stems`(`:182-190`)로 경로를 계산. Save As는 지정 경로. `_save_file`은 성공 후 수정 상태를 지우고 실제 경로를 표시 |
-| `yolo_dataset_classes_context` / `may_continue` | `:1198` / `:3614` | YOLO 사전 및 고아 후보 전달 · 미저장 확인에서 Yes의 경우 저장 성공 여부 반환 |
-| `classify_current_image` / `undo_classify` / `create_classify_actions` / `edit_classify_categories` / `rebuild_classify_actions` | `:3193` / `:3410` / `:3493` / `:3507` / `:3573` | (로컬 확장) 사용자 정의 카테고리(기본 g→good·b→bad, `SETTING_CLASSIFY_TARGETS`) 단축키로 현재 이미지+라벨(.xml/.txt/.json)을 형제 폴더 `<폴더>_<이름>`으로 이동 후 다음 이미지 표시, Ctrl+Z로 직전 분류 원복. File > Edit Classify Categories로 카테고리를 라이브 편집(메뉴/단축키 재구성, 재시작 불필요). 기본 사이드카 또는 선택된 절대 경로 일치 플랫 VOC를 함께 옮기고, 남은 플랫 파일은 상태바에 경로를 표시한다. 대상 stem이 충돌하면 이미지와 사이드카에 같은 새 stem을 부여한다. YOLO 사전은 이동 전에 검증하고, Undo는 원래 경로와 분류한 파일을 확인한 뒤 미저장 확인을 거쳐 파일을 복원한다. 내부 헬퍼 `_cleanup_dest_dir` `:3223-3229` / `_taken` `:3302-3305` / `_rollback` `:3333-3342` |
-| `get_persistent_classes_file` / `edit_default_classes` / `reload_predefined_classes` | `:3714` / `:3773` / `:3805` | 실행 형태와 명시 경로에 따라 기본/사용자/명시 클래스 파일을 선택 · Edit Default Classes는 선택된 경로에 원자적으로 저장 · 저장 후 클래스 목록 리로드 |
-| `_read_annotation` / `_load_annotation` | `:3835` / `:3971` | 리더를 선택하고 검증된 박스를 표시한다. 현재 이미지에서 로드에 실패한 파일의 경로는 저장 거부 집합에 들어간다. |
-| `import_coco_dialog` / `export_coco_dialog` | `:4036` / `:4067` | Import는 선택한 데이터셋을 검증한 후 포맷과 저장 대상을 갱신한다. Export는 현재 이미지를 지정한 파일에 병합한다. |
-| `closeEvent` | `:2669` | 대부분의 `SETTING_*` 키(창 크기/위치, 색상, 마지막 포맷 등) 기록 후 `Settings.save()`(`:2735`). 저장 실패나 취소로 닫기가 거부되면 설정 저장을 건너뛴다. `SETTING_MODEL_BACKEND`만 예외로 **조건부** 기록이다 — `self.assist.backend_name`이 실제로 설정된 값일 때만 쓰고, 아무것도 설정되지 않았으면 그 키를 아예 쓰지 않는다(레거시 키가 남아 있으면 지운다, `:2728-2731`) → [settings.md](settings.md) |
+| `__init__` | `:1531` | Settings 로드, 위젯/액션/메뉴/툴바/도크 전체 구성(AI 메뉴 포함), `AssistController`/`InferenceService` 생성(`:1911-1914`), Canvas 시그널 연결 |
+| `set_format` / `change_format` | `:2122` / `:2147` | 포맷 표시 갱신 / VOC→YOLO→CreateML→COCO 순환(`:2147-2158`) |
+| `set_dirty` / `set_clean` / `toggle_actions` | `:2380` / `:2384` / `:2394` | 저장 필요 상태·이미지 의존 액션 활성화. `toggle_actions`는 `onLoadActive` 루프 **다음에** `self.assist.refresh_actions()`를 호출한다(`:2400-2405`) — 이미지가 열렸다고 AI 액션까지 켜지는 건 아니고(백엔드 없으면 계속 꺼짐), 루프가 먼저 켜버린 것을 되돌린다 |
+| `reset_state` | `:2413` | 도형/라벨리스트/캔버스 초기화 + `self.assist.reset_document()`로 대기 작업과 제안 상태를 정리 |
+| `add_label` / `remove_label` / `load_labels` | `:2631` / `:2646` / `:2664` | Shape↔리스트 항목 동기화. `remove_label`은 모든 제거를 `self.assist.discard_shape(shape)`에 보고한다(`:2650-2662`) — 사용자가 직접 지운 제안(suggestion)도 AI 레이어가 추적을 놓치지 않도록 |
+| `save_labels` | `:3077` | 포맷별 `LabelFile.save_*_format` 호출(입출력 디스패처). **`shape.provisional`인 도형은 저장 직전 필터링**되어 어떤 포맷에도 기록되지 않는다(`:3095-3102`) — Ctrl+S/Save As/Export COCO.../verify_image/자동저장이 모두 거치는 단일 choke point |
+| `new_shape` | `:3262` | `newShape` 슬롯; LabelDialog 팝업 후 라벨 부여 |
+| `shape_selection_changed` / `label_selection_changed` / `label_item_changed` | `:2613` / `:3237` / `:3248` | 선택/체크 상태 상호 동기화 |
+| `zoom_request` / `light_request` / `scroll_request` / `paint_canvas` | `:3323` / `:3375` / `:3307` / `:3643` | 줌·밝기·스크롤·스케일·페인트 |
+| `load_file` | `:3403` | 이미지/라벨파일 판별·로드, `canvas.load_pixmap`, 어노테이션 자동 로드 |
+| `show_bounding_box_from_annotation_file` | `:3596` | `resolve_annotation_sidecar`(`:1430-1494`)가 기본 위치 → 소유권이 확인된 플랫 위치 순으로 후보를 찾고, `_annotation_source`가 가장 최신의 읽을 수 있는 파일을 고른다. 동률이면 XML → TXT → CreateML JSON 순서다. 읽을 수 없는 후보가 있거나 시각을 확인할 수 없어 선택이 모호하면 해당 위치의 사이드카를 거부한다. 대상 사이드카가 없으면 COCO 데이터셋을 확인한다. |
+| `is_same_path` / `coco_dataset_target` | `:2161` / `:2238` | (포크, COCO) 대소문자 무시 경로 비교(staticmethod) · 이 세션이 병합해 쓸 COCO 데이터셋 json 경로 결정 — 명시적으로 고른 `coco_dataset_path` 우선, 없으면 `<save dir>/annotations.json`(save dir도 없으면 이미지 폴더), 그마저 없으면 `None`(`:2238-2255`) → [formats.md](formats.md) |
+| `open_dir_dialog` | `:3841` | 폴더 선택 후 기존 상태에서 한 번만 저장 여부를 확인. 동의하면 새 저장 루트를 정하고 이미 확인된 상태로 import. 시작 시의 명령줄 `save_dir`가 우선 |
+| `import_dir_images` / `scan_all_images` / `open_next_image` / `open_prev_image` | `:3879` / `:3756` / `:4004` / `:3979` | 디렉터리를 스캔한 뒤 첫 이미지를 직접 로드. 탐색은 미저장 자동 저장이 실패하면 중단하고 기본 저장 폴더가 없으면 선택 창만 연다 |
+| `file_item_double_clicked` / `delete_image` | `:2567` / `:4101` | 파일 목록의 더블 클릭은 자동 저장 또는 미저장 확인을 거친다. Delete Image는 파일명과 편집 처리 여부를 확인하고 이미지 파일만 삭제한다. |
+| `save_file` / `save_file_as` / `_save_file` | `:4038` / `:4056` / `:4084` | 일반 저장은 `annotation_stems`(`:184-192`)로 경로를 계산. Save As는 지정 경로. `_save_file`은 성공 후 수정 상태를 지우고 실제 경로를 표시 |
+| `yolo_dataset_classes_context` / `may_continue` | `:2207` / `:5889` | YOLO 사전 및 고아 후보 전달 · 미저장 확인에서 Yes의 경우 저장 성공 여부 반환 |
+| `classify_current_image` / `undo_classify` / `create_classify_actions` / `edit_classify_categories` / `rebuild_classify_actions` | `:5332` / `:5342` / `:5766` / `:5780` / `:5848` | (로컬 확장) 사용자 정의 카테고리(기본 g→good·b→bad, `SETTING_CLASSIFY_TARGETS`) 단축키로 현재 이미지+라벨(.xml/.txt/.json)을 형제 폴더 `<폴더>_<이름>`으로 이동 후 다음 이미지 표시, Ctrl+Z로 직전 분류 원복. File > Edit Classify Categories로 카테고리를 라이브 편집(메뉴/단축키 재구성, 재시작 불필요). 기본 사이드카 또는 선택된 절대 경로 일치 플랫 VOC를 함께 옮기고, 남은 플랫 파일은 상태바에 경로를 표시한다. 대상 stem이 충돌하면 이미지와 사이드카에 같은 새 stem을 부여한다. YOLO 사전은 이동 전에 검증하고, Undo는 원래 경로와 분류한 파일을 확인한 뒤 미저장 확인을 거쳐 파일을 복원한다. 내부 헬퍼 `_cleanup_dest_dir` `:4772-4778` / `_taken` `:4794-4807` / rollback `:5139-5288` |
+| `get_persistent_classes_file` / `edit_default_classes` / `reload_predefined_classes` | `:5989` / `:6048` / `:6080` | 실행 형태와 명시 경로에 따라 기본/사용자/명시 클래스 파일을 선택 · Edit Default Classes는 선택된 경로에 원자적으로 저장 · 저장 후 클래스 목록 리로드 |
+| `_read_annotation` / `_load_annotation` | `:6110` / `:6246` | 리더를 선택하고 검증된 박스를 표시한다. 현재 이미지에서 로드에 실패한 파일의 경로는 저장 거부 집합에 들어간다. |
+| `import_coco_dialog` / `export_coco_dialog` | `:6311` / `:6342` | Import는 선택한 데이터셋을 검증한 후 포맷과 저장 대상을 갱신한다. Export는 현재 이미지를 지정한 파일에 병합한다. |
+| `closeEvent` | `:3677` | 대부분의 `SETTING_*` 키(창 크기/위치, 색상, 마지막 포맷 등) 기록 후 `Settings.save()`(`:3744`). 저장 실패나 취소로 닫기가 거부되면 설정 저장을 건너뛴다. `SETTING_MODEL_BACKEND`만 예외로 **조건부** 기록이다 — `self.assist.backend_name`이 실제로 설정된 값일 때만 쓰고, 아무것도 설정되지 않았으면 그 키를 아예 쓰지 않는다(레거시 키가 남아 있으면 지운다, `:3736-3739`) → [settings.md](settings.md) |
 
 주의: 소스가 수정되면 (특히 후반부) 라인 번호가 밀릴 수 있다 — 정확한 위치는 심볼명 검색으로 재확인한다.
 
@@ -57,7 +57,7 @@
 도형 1개(`RECT`/`POLYGON`/`POINT` 지원, Phase 5 일반화 완료). 상수 `P_SQUARE/P_ROUND`(`:24`), `MOVE_VERTEX/NEAR_VERTEX`(`:26`). 지오메트리 종류 `RECT/POLYGON/POINT/LINE`(`:31-34`). 클래스 변수 색상·`point_size=16`·`scale`·`label_font_size=8`(`:38-47`).
 
 `__init__`(`:49-81`)이 받는 `shape_type` 인자와, 생성자에서 설정하는 두 AI 관련 필드(포크, ML-assist, `:57-65`):
-- `provisional`(bool, 기본 `False`) — 모델이 제안한 도형(사용자 데이터 아님) 표시. `Shape.paint`가 점선 윤곽+반투명 채움으로 그리고(`:112-182`), `MainWindow.save_labels`가 저장 직전 이 값이 `True`인 도형을 걸러낸다(`labelImg.py:2092`) — Accept로 `False`가 되기 전까지는 어떤 어노테이션 파일에도 절대 기록되지 않는다.
+- `provisional`(bool, 기본 `False`) — 모델이 제안한 도형(사용자 데이터 아님) 표시. `Shape.paint`가 점선 윤곽+반투명 채움으로 그리고(`:112-182`), `MainWindow.save_labels`가 저장 직전 이 값이 `True`인 도형을 걸러낸다(`labelImg.py:3102`) — Accept로 `False`가 되기 전까지는 어떤 어노테이션 파일에도 절대 기록되지 않는다.
 - `confidence`(float|None, 기본 `None`) — 모델 신뢰도 점수. AI 메뉴의 임계값 슬라이더가 재추론 없이 이 값으로만 화면 표시를 다시 필터링한다(`libs/assist/controller.py`).
 - `shape_type`(기본 `Shape.RECT`) — 도형 종류.
 
@@ -65,7 +65,7 @@
 
 메서드: `add_point`(`libs/shape.py:97`)·`pop_point`(`:101`)·`close`(`:83`)·`is_closed`(`:106`)·`set_open`(`:109`)·`reach_max_points`(`:86`, `POLYGON` 무제한/`POINT>=1`/`LINE>=2`/`RECT>=4`)·`paint`(`:112`)·`draw_vertex`(`:184`)·`nearest_vertex`(`:202`)·`contains_point`(`:223`)·`make_path`(`:238`)·`bounding_rect`(`:249`)·`move_by`(`:252`)·`move_vertex_by`(`:255`)·`highlight_vertex`/`highlight_clear`(`:258, 262`)·`copy`(`:265`)·`__len__/__getitem__/__setitem__`(`:288`).
 
-## `libs/labelFile.py` (288줄)
+## `libs/labelFile.py` (278줄)
 
 | 심볼 | 위치 | 역할 |
 |---|---|---|
@@ -73,7 +73,7 @@
 | `LabelFileError(Exception)` | `:26` | 라벨 파일 오류 |
 | `LabelFile` | `:30` | 포맷별 writer 위임 파사드. `suffix`(클래스변수, 기본 `.xml`) |
 | `LabelFile.save_create_ml_format` | `:41` | `CreateMLWriter` 위임(+`class_list`). `convert_points_to_bnd_box`를 거치지 **않음**(float 좌표 그대로) |
-| `LabelFile.save_coco_format` | `:62` | (포크) `COCOWriter` 위임 — `filename`은 **데이터셋 json**(이미지별 사이드카 아님). `shape_type`/`point_visibility`를 전달해 `RECT`·단일 링 `POLYGON`·단일 키포인트 `POINT`를 저장하며, 비-COCO 포맷은 `labelImg.py:2098-2102`에서 `POLYGON`/`POINT`를 fail-closed로 거부한다 → [formats.md](formats.md) |
+| `LabelFile.save_coco_format` | `:62` | (포크) `COCOWriter` 위임 — `filename`은 **데이터셋 json**(이미지별 사이드카 아님). `shape_type`/`point_visibility`를 전달해 `RECT`·단일 링 `POLYGON`·단일 키포인트 `POINT`를 저장하며, 비-COCO 포맷은 `labelImg.py:3108-3112`에서 `POLYGON`/`POINT`를 fail-closed로 거부한다 → [formats.md](formats.md) |
 | `LabelFile.save_pascal_voc_format` | `libs/labelFile.py:108` | `PascalVocWriter` 위임 |
 | `LabelFile.save_yolo_format` | `:141` | `YOLOWriter` 위임(+`class_list`) |
 | `LabelFile.toggle_verify` | `:179` | `verified` 반전 |
@@ -113,8 +113,8 @@
 | `libs/assist/__init__.py` (20줄) | (문서만) | `libs.inference.Detection` → (`suggestion.py`) → `libs.shape.Shape(provisional)` 흐름 설명 |
 | `libs/assist/suggestion.py` (100줄) | `detection_to_shape`(`:44`) / `detections_to_shapes`(`:63`) / `mask_to_shape`(`:67`) / `style_as_committed`(`:88`) / `PROVISIONAL_LINE_COLOR`/`PROVISIONAL_FILL_COLOR`(호박색, `:40-41`) | `Detection`/`Mask`↔`Shape` 순수 어댑터(MainWindow·캔버스·설정 몰라도 됨). 좌표는 그대로 캔버스에 옮겨진다 — 스케일 계산이 이 파일에 등장하면 버그(`:9-14`) |
 | `libs/assist/batch_label.py` (269줄, Phase 3) | `has_existing_annotation` / `detections_to_label_shapes` / `write_auto_labels` | 안전 폴더 자동 라벨링 순수 헬퍼. 최상위 ML/Qt/`labelImg` import 없이 기존 파일·COCO 항목 비덮어쓰기, 임계값/1px/빈 클래스 필터링, `COCOSaveRequest` TOCTOU 가드를 담당 |
-| `libs/assist/controller.py` (2270줄) | `AssistController`(QObject, `:183`) | MainWindow가 AI를 위임하는 유일한 객체. Phase 3 개별 수락/거절(`accept_selected_suggestion`/`reject_selected_suggestion`, `Ctrl+Shift+Return`/`Ctrl+Shift+Backspace`, 컨텍스트 메뉴) 및 안전 폴더 자동 라벨링(`auto_label_folder`/`cancel_auto_label_folder`, `'autolabel'` FIFO 종류), **Phase 6 Smart Segment SAM**(`toggle_smart_segment` `:1338`, `cancel_sam_mode` `:1371`, `on_sam_prompt_click` `:1416`, `on_sam_prompt_undo` `:1427`, `on_segmentation_ready` `:1440`, `accept_sam_preview` `:1477`, `Ctrl+M`)과 캐퍼빌리티 게이팅 포함. 액션: **Auto-label Image=Ctrl+I**(`:686-689`)·**Smart Segment (SAM)=Ctrl+M**(`:81, 690-693`)·**Accept All=Ctrl+Return**(`:704-707`)·**Reject All=Ctrl+Backspace**(`:708-711`)+신뢰도 슬라이더(`_create_threshold_action`, `:751-783`). `on_prediction_ready`(`:998`)가 `_is_current`(`:1081`)로 **stale 결과를 드롭** · `provisional_shapes()`(`:1120`)는 `_shapes` 캐시가 아니라 **캔버스를 직접 읽음** · `accept_all`/`reject_all`(`:1260`/`:1280`). **설정 읽기 시 레거시 `'stub'` 무시**: `__init__`(`:185-210`)이 `SETTING_MODEL_BACKEND`가 `'stub'`이면 미설정으로 취급한다(`_LEGACY_IMPLICIT_DEFAULT_BACKEND`, `:119-138`) → [settings.md](settings.md). **모델 스왑 시 이전 상태 정리**: `set_backend`(`:427-459`)가 백엔드를 바꿀 때마다 `clear_suggestions()`를 호출하고 `_interactive_generation`을 갱신하며, `apply_model_settings`(`:470-608`)는 persist-then-swap과 실패 롤백을 수행한다. **능동학습 (Phase 4)**: `score_folder`/`cancel_batch_scoring`(`:1768-1849`)·`_dispatch_request`/`_pop_request_kind`(`:954-995`)·`refresh_actions`의 `batch_running`(`:854-856`)·`sort_by_uncertainty`/`restore_original_order`/`_reorder`(`:1998-2092`)·`refresh_file_list`(`:2139-2186`)·`_ranks()`(`:2220-2244`) |
-| `libs/assist/settings_dialog.py` (146줄) | `ModelSettingsDialog`(QDialog, `:27`) | "Model Settings..." 메뉴 액션(`AssistController.open_model_settings_dialog`, `controller.py:635-648`)이 여는 다이얼로그. 백엔드 선택(`BACKEND_CHOICES`, `Disabled`/`YOLO (ONNX)`/`MobileSAM (ONNX)` — `stub`은 의도적으로 미노출, `settings_dialog.py:30-34`), `.onnx` 경로 입력 + Browse(`_browse`, `:118-123`), `MobileSAM (ONNX)` 선택 시 표시되는 선택적 디코더 경로 행(`_browse_decoder`, `:125-131`)만 모으는 얇은 셸 — 검증·영속화·백엔드 재구성은 전부 `AssistController.apply_model_settings`(`controller.py:470-608`)에 있다 |
+| `libs/assist/controller.py` (2297줄) | `AssistController`(QObject, `:183`) | MainWindow가 AI를 위임하는 유일한 객체. Phase 3 개별 수락/거절(`accept_selected_suggestion`/`reject_selected_suggestion`, `Ctrl+Shift+Return`/`Ctrl+Shift+Backspace`, 컨텍스트 메뉴) 및 안전 폴더 자동 라벨링(`auto_label_folder`/`cancel_auto_label_folder`, `'autolabel'` FIFO 종류), **Phase 6 Smart Segment SAM**(`toggle_smart_segment` `:1342`, `cancel_sam_mode` `:1375`, `on_sam_prompt_click` `:1420`, `on_sam_prompt_undo` `:1431`, `on_segmentation_ready` `:1444`, `accept_sam_preview` `:1481`, `Ctrl+M`)과 캐퍼빌리티 게이팅 포함. 액션: **Auto-label Image=Ctrl+I**(`:690-693`)·**Smart Segment (SAM)=Ctrl+M**(`:81, 694-697`)·**Accept All=Ctrl+Return**(`:708-711`)·**Reject All=Ctrl+Backspace**(`:712-715`)+신뢰도 슬라이더(`_create_threshold_action`, `:755-787`). `on_prediction_ready`(`:1002`)가 `_is_current`(`:1085`)로 **stale 결과를 드롭** · `provisional_shapes()`(`:1124`)는 `_shapes` 캐시가 아니라 **캔버스를 직접 읽음** · `accept_all`/`reject_all`(`:1264`/`:1284`). **설정 읽기 시 레거시 `'stub'` 무시**: `__init__`(`:185-210`)이 `SETTING_MODEL_BACKEND`가 `'stub'`이면 미설정으로 취급한다(`_LEGACY_IMPLICIT_DEFAULT_BACKEND`, `:119-138`) → [settings.md](settings.md). **모델 스왑 시 이전 상태 정리**: `set_backend`(`:427-459`)가 백엔드를 바꿀 때마다 `clear_suggestions()`를 호출하고 `_interactive_generation`을 갱신하며, `apply_model_settings`(`:470-608`)는 persist-then-swap과 실패 롤백을 수행한다. **능동학습 (Phase 4)**: `score_folder`/`cancel_batch_scoring`(`:1772-1853`)·`_dispatch_request`/`_pop_request_kind`(`:958-999`)·`refresh_actions`의 `batch_running`(`:858-860`)·`sort_by_uncertainty`/`restore_original_order`/`_reorder`(`:2002-2096`)·`refresh_file_list`(`:2166-2213`)·`_ranks()`(`:2247-2271`) |
+| `libs/assist/settings_dialog.py` (146줄) | `ModelSettingsDialog`(QDialog, `:27`) | "Model Settings..." 메뉴 액션(`AssistController.open_model_settings_dialog`, `controller.py:639-652`)이 여는 다이얼로그. 백엔드 선택(`BACKEND_CHOICES`, `Disabled`/`YOLO (ONNX)`/`MobileSAM (ONNX)` — `stub`은 의도적으로 미노출, `settings_dialog.py:30-34`), `.onnx` 경로 입력 + Browse(`_browse`, `:118-123`), `MobileSAM (ONNX)` 선택 시 표시되는 선택적 디코더 경로 행(`_browse_decoder`, `:125-131`)만 모으는 얇은 셸 — 검증·영속화·백엔드 재구성은 전부 `AssistController.apply_model_settings`(`controller.py:470-608`)에 있다 |
 
 관련 → [shortcuts.md](shortcuts.md) · [settings.md](settings.md).
 
@@ -128,7 +128,7 @@
 | `libs/ustr.py` (17줄) | `ustr(x)` (`:4`) | py2/py3 유니코드 강제(py3는 no-op) |
 | `libs/msvc_runtime.py` (90줄) | `preload()` (`:54`) | Windows 소스 실행에서 PyQt5보다 먼저 System32의 현재 MSVC 런타임을 로드해 onnxruntime과의 DLL 버전 충돌을 방지 |
 | `libs/utils.py` (117줄) | 헬퍼 함수군 | `new_action`/`new_button`/`new_icon`/`add_actions`/`label_validator`/`generate_color_by_text`/`natural_sort`/`distance`/`format_shortcut`/`Struct`/`trimmed`(QT4/5 strip 호환, `labelDialog`에서 사용)/`have_qstring`/`util_qt_strlistclass` |
-| `libs/constants.py` (28줄) | 상수 | `SETTING_*` 키(분류 카테고리 `SETTING_CLASSIFY_TARGETS`, ML-assist `SETTING_MODEL_BACKEND`/`SETTING_MODEL_PATH`/`SETTING_DECODER_MODEL_PATH`/`SETTING_CONF_THRESHOLD` `:24-27` 포함), `FORMAT_PASCALVOC/YOLO/CREATEML/COCO`(`FORMAT_COCO` 포크 추가 `:18`), `DEFAULT_ENCODING='utf-8'` → [settings.md](settings.md) |
+| `libs/constants.py` (29줄) | 상수 | `SETTING_*` 키(분류 카테고리 `SETTING_CLASSIFY_TARGETS`, ML-assist `SETTING_MODEL_BACKEND`/`SETTING_MODEL_PATH`/`SETTING_DECODER_MODEL_PATH`/`SETTING_CONF_THRESHOLD` `:25-28` 포함), `FORMAT_PASCALVOC/YOLO/CREATEML/COCO`(`FORMAT_COCO` 포크 추가 `:18`), `DEFAULT_ENCODING='utf-8'` → [settings.md](settings.md) |
 
 ## 소형 위젯
 

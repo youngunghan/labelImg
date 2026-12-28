@@ -22,14 +22,14 @@ CREATE, EDIT = list(range(2))   # canvas.py:42
 
 1. **버튼 누름**(`mousePressEvent` → `handle_drawing` 1차, `canvas.py:354-381`, `432-480`): `current = Shape()`를 만들고 시작점을 `add_point`, 미리보기선 `line`을 `[pos, pos]`로 초기화, `drawingPolygon.emit(True)`.
 2. **드래그**(`mouseMoveEvent`, `canvas.py:207-261`): `line[1]`을 현재 위치로 갱신해 고무줄 사각형을 그린다. 픽셀맵 밖이면 좌표를 `[0,max]`로 클리핑한다. (시작점 흡인 `close_enough` 분기는 `len(current) > 1`을 요구하는데 드래그 중 `current`는 시작점 1개뿐이라 이 플로우에선 도달하지 않는다 — 과거 다각형 도구의 흔적.)
-3. **버튼 놓음**(`mouseReleaseEvent` → `handle_drawing` 2차, `canvas.py:383-414`, `432-480`): 시작점과 놓은 지점(`line[1]`)을 대각으로 보고 `(max_x,min_y)`,`(target)`,`(min_x,max_y)` 세 점을 추가해 4점을 채운 뒤 `finalise`. **제자리 클릭**(이동 없이 누르고 놓기)은 4점이 모두 같아져 `finalise`의 1픽셀 미만 크기 가드(`canvas.py:749-766`)에 걸려 버려지고 `drawingPolygon(False)`가 emit되며, beginner 모드(기본)에선 `toggle_drawing_sensitive`(`labelImg.py:1479-1496`)가 CREATE 모드 자체를 취소하고 EDIT로 되돌린다.
+3. **버튼 놓음**(`mouseReleaseEvent` → `handle_drawing` 2차, `canvas.py:383-414`, `432-480`): 시작점과 놓은 지점(`line[1]`)을 대각으로 보고 `(max_x,min_y)`,`(target)`,`(min_x,max_y)` 세 점을 추가해 4점을 채운 뒤 `finalise`. **제자리 클릭**(이동 없이 누르고 놓기)은 4점이 모두 같아져 `finalise`의 1픽셀 미만 크기 가드(`canvas.py:749-766`)에 걸려 버려지고 `drawingPolygon(False)`가 emit되며, beginner 모드(기본)에선 `toggle_drawing_sensitive`(`labelImg.py:2488-2505`)가 CREATE 모드 자체를 취소하고 EDIT로 되돌린다.
 4. **finalise**(`canvas.py:749-766`): 캔버스 좌표에서 폭 또는 높이가 1픽셀 미만이면 버리고, 아니면 `current.close()` 후 `shapes`에 추가하고 `newShape.emit()`한다. 라벨 입력을 취소하면 MainWindow가 `cancel_new_shape`(`canvas.py:908-911`)를 호출해 추가된 박스를 제거한다.
 
 `Esc`는 그리던 박스를 취소하고, `Return`은 현재 도형이 3개 이상의 점을 가져 닫을 수 있을 때만 `finalise`한다. 드래그로 만드는 박스는 점 하나만 보유하므로 Return으로 확정되지 않는다(`canvas.py:481-482, 828-851`).
 
 ### 정사각형 그리기(draw_square)
 
-`Ctrl` 키를 누르고 있으면(MainWindow의 `keyPressEvent`/`keyReleaseEvent`가 `set_drawing_shape_to_square` 토글, `labelImg.py:1103-1110`) 그리기 중 `line[1]`이 시작점 기준 정사각형 좌표로 강제된다(`canvas.py:244-253`). 포커스를 잃거나 창이 비활성화되면 캔버스는 옵션의 체크 상태로 돌아간다(`canvas.py:98-100`, `labelImg.py:1097-1101,4139-4145`).
+`Ctrl` 키를 누르고 있으면(MainWindow의 `keyPressEvent`/`keyReleaseEvent`가 `set_drawing_shape_to_square` 토글, `labelImg.py:2112-2119`) 그리기 중 `line[1]`이 시작점 기준 정사각형 좌표로 강제된다(`canvas.py:244-253`). 포커스를 잃거나 창이 비활성화되면 캔버스는 옵션의 체크 상태로 돌아간다(`canvas.py:98-100`, `labelImg.py:2106-2110,6414-6420`).
 
 ## EDIT 모드 — 선택·이동·정점편집
 
@@ -73,7 +73,7 @@ CREATE, EDIT = list(range(2))   # canvas.py:42
 
 휠 입력은 120 단위로 모아 한 단계씩 처리한다. 방향이 바뀌면 이전 방향의 남은 델타를 버려 새 방향의 움직임이 지연되지 않는다(`_wheel_step`, `canvas.py:819-826`).
 
-실제 줌 배율과 밝기는 MainWindow의 `ZoomWidget`/`LightWidget` 값으로 결정되고, `paint_canvas`(`labelImg.py:2635-2642`)가 `canvas.scale = 0.01*zoom_widget.value()`, `canvas.overlay_color = light_widget.color()`를 세팅한다. → [../reference/shortcuts.md](../reference/shortcuts.md) · [architecture.md](architecture.md)
+실제 줌 배율과 밝기는 MainWindow의 `ZoomWidget`/`LightWidget` 값으로 결정되고, `paint_canvas`(`labelImg.py:3643-3650`)가 `canvas.scale = 0.01*zoom_widget.value()`, `canvas.overlay_color = light_widget.color()`를 세팅한다. → [../reference/shortcuts.md](../reference/shortcuts.md) · [architecture.md](architecture.md)
 
 ## 커서
 
