@@ -828,6 +828,16 @@ def test_from_record_rejects_invalid_image_destinations():
     assert limg._ClassifyMoves.from_record({**rec_base, 'image_destinations': [xml_dst]}) is None
     assert limg._ClassifyMoves.from_record({**rec_base, 'image_destinations': [os.path.join(dest, 'ghost.png')]}) is None
     assert limg._ClassifyMoves.from_record({**rec_base, 'image_destinations': [img_dst, img_dst]}) is None
+    assert limg._ClassifyMoves.from_record({
+        **rec_base,
+        'moves': [[img_dst, os.path.join(base, 'a.xml')], [xml_dst, os.path.join(base, 'a.xml.bak')]],
+        'image_destinations': [img_dst],
+    }) is None
+    assert limg._ClassifyMoves.from_record({
+        **rec_base,
+        'moves': [[img_dst, os.path.join(base, 'a.jpg')], [xml_dst, os.path.join(base, 'a.xml')]],
+        'image_destinations': [img_dst],
+    }) is None
     assert limg._ClassifyMoves.from_record({**rec_base, 'image_destinations': [img_dst]}) is not None
 
 
@@ -871,3 +881,110 @@ def test_batch_classify_exclusive_create_collision_rolls_back_cleanly(tmp_path, 
     win.undo_classify()
     assert first.is_file()
     assert not win.classify_history
+
+
+# ---------------------------------------------------------------------------
+# Regression tests for Codex L3 review round 3 (findings #1-#3)
+# ---------------------------------------------------------------------------
+
+def test_occupied_original_unresolved_clears_on_undo_and_restart(tmp_path, monkeypatch):
+    root = tmp_path / 'photos'
+    a, b = _make_images(root, 'a.png', 'b.png')
+    a_bytes = a.read_bytes()
+    a_fp = _fp(a)
+    dest = root.with_name('photos_good')
+
+    win1 = _open_with_settings(tmp_path, root, monkeypatch)
+    try:
+        errors = []
+        monkeypatch.setattr(win1, 'error_message', lambda t, m: errors.append((t, m)))
+        real_move = limg._move_file_exclusive
+
+        def occupy_a_then_fail_b(src, dst, expected_fp=None):
+            if Path(src) == b:
+                a.write_bytes(b'new-occupant')
+                raise OSError('disk full on b')
+            return real_move(src, dst, expected_fp=expected_fp)
+
+        monkeypatch.setattr(limg, '_move_file_exclusive', occupy_a_then_fail_b)
+        _select_rows(win1, [a, b])
+        win1.classify_current_image('good')
+        monkeypatch.setattr(limg, '_move_file_exclusive', real_move)
+
+        assert len(win1.classify_history) == 1
+        assert win1.classify_history[0].unresolved
+
+        # Still blocked while occupant exists.
+        win1.load_file(str(b))
+        win1.undo_classify()
+        assert errors and 'Undo blocked' in errors[-1][0]
+        assert a.read_bytes() == b'new-occupant'
+
+        # Once user removes occupant, Ctrl+Z recovers a.png and clears unresolved.
+        a.unlink()
+        win1.undo_classify()
+        assert a.read_bytes() == a_bytes
+        assert not win1.classify_history
+    finally:
+        win1._settings_reset_in_progress = True
+        win1.close()
+
+    # Restart path: persisted committed entry with occupied-original reason clears on load once src is gone.
+    dest.mkdir(exist_ok=True)
+    dst_a = dest / 'a.png'
+    dst_a.write_bytes(a_bytes)
+    a.unlink()
+    settings_file = tmp_path / '.labelImgSettings.pkl'
+    settings_file.write_bytes(pickle.dumps({
+        SETTING_CLASSIFY_HISTORY: [{
+            'state': 'committed',
+            'moves': [[str(dst_a), str(a)]],
+            'target': 'good',
+            'source_dir': str(root),
+            'dest_dir': str(dest),
+            'src_roots': {str(a): str(root)},
+            'image_count': 1,
+            'image_destinations': [str(dst_a)],
+            'fingerprints': {str(dst_a): a_fp},
+            'undo_attempted': [],
+            'unresolved': [{
+                'dest': str(dst_a),
+                'src': str(a),
+                'reason': 'original path occupied while verified destination survives',
+            }],
+            'copied_dictionary': None,
+        }],
+    }))
+
+    win2 = _open_with_settings(tmp_path, root, monkeypatch)
+    try:
+        assert len(win2.classify_history) == 1
+        assert not win2.classify_history[0].unresolved
+        win2.undo_classify()
+        assert a.read_bytes() == a_bytes
+        assert not win2.classify_history
+    finally:
+        win2.dirty = False
+        win2.close()
+
+
+def test_undo_discard_keeps_dirty_when_wal_checkpoint_fails(tmp_path, open_session, monkeypatch):
+    root = tmp_path / 'photos'
+    a, b = _make_images(root, 'a.png', 'b.png')
+    _voc_file(b.with_suffix('.xml'), b, 'keep')
+    session = open_session(root, root)
+    win = session.window
+    _select(win, a)
+    win.classify_current_image('good')
+    assert win.file_path == str(b)
+    _edit(session, ['keep'], 'unsaved_edit')
+    assert win.dirty
+
+    # User chooses Discard (No) in may_continue(), then WAL checkpoint fails.
+    monkeypatch.setattr(QMessageBox, 'warning', lambda *_a, **_k: QMessageBox.No)
+    monkeypatch.setattr(win, '_persist_classify_history', lambda *_a, **_k: (_ for _ in ()).throw(OSError('disk full')))
+    win.undo_classify()
+
+    assert win.dirty is True
+    assert _canvas_labels(win) == ['unsaved_edit']
+    assert session.errors and 'undo journal' in session.errors[-1][1].lower()

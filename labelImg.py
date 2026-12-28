@@ -519,6 +519,7 @@ class _ClassifyMoves(list):
 
         seen_dst = set()
         seen_src = set()
+        dst_to_src = {}
         pairs = []
         fingerprints = {}
         src_roots = dict(raw_src_roots)
@@ -541,6 +542,7 @@ class _ClassifyMoves(list):
                 return None
             seen_dst.add(dst_key)
             seen_src.add(src_key)
+            dst_to_src[dst_key] = src
             pairs.append((dst, src))
             fingerprints[dst] = {'size': fp['size'], 'sha256': fp['sha256']}
 
@@ -573,9 +575,11 @@ class _ClassifyMoves(list):
             if not os.path.isabs(p):
                 return None
             pkey = os.path.normcase(os.path.abspath(p))
-            if pkey not in seen_dst or pkey in seen_img_dests:
+            if pkey not in dst_to_src or pkey in seen_img_dests:
                 return None
-            if os.path.splitext(p)[1].lower() not in valid_img_exts:
+            dst_ext = os.path.splitext(p)[1].lower()
+            src_ext = os.path.splitext(dst_to_src[pkey])[1].lower()
+            if dst_ext not in valid_img_exts or src_ext not in valid_img_exts or dst_ext != src_ext:
                 return None
             seen_img_dests.add(pkey)
         raw_attempted = record.get('undo_attempted', [])
@@ -722,6 +726,52 @@ def _classify_move_restored(destination, original, expected_fp=None):
     if expected_fp is not None:
         return _matches_fingerprint(original, expected_fp)
     return _is_regular_non_symlink(original)
+
+
+_OCCUPIED_UNRESOLVED_REASONS = (
+    'original path occupied while verified destination survives',
+    'both source and destination exist (non-destructive retention)',
+)
+
+
+def _recheck_occupied_unresolved(entry):
+    """Clear occupied-original unresolved items once src is absent and dst matches fingerprint."""
+    if not entry.unresolved:
+        return False
+    if (_chain_has_symlink_or_reparse(entry.source_dir) is not None
+            or _chain_has_symlink_or_reparse(entry.dest_dir) is not None
+            or not os.path.isdir(entry.source_dir)
+            or not os.path.isdir(entry.dest_dir)):
+        return False
+    move_pairs = {
+        (os.path.normcase(os.path.abspath(d)), os.path.normcase(os.path.abspath(s))): (d, s)
+        for d, s in entry
+    }
+    remaining = []
+    cleared = False
+    for u in entry.unresolved:
+        reason = u.get('reason', '')
+        key = (
+            os.path.normcase(os.path.abspath(u['dest'])),
+            os.path.normcase(os.path.abspath(u['src'])),
+        )
+        pair = move_pairs.get(key) if reason in _OCCUPIED_UNRESOLVED_REASONS else None
+        if pair is not None:
+            dst, src = pair
+            fp = entry.fingerprints.get(dst)
+            if (_validate_dir_binding(dst, entry.dest_dir) is None
+                    and _validate_dir_binding(src, entry.source_root_for(src)) is None
+                    and _is_valid_fp(fp)
+                    and not os.path.lexists(src)
+                    and os.path.lexists(dst)
+                    and _is_regular_non_symlink(dst)
+                    and _matches_fingerprint(dst, fp)):
+                cleared = True
+                continue
+        remaining.append(u)
+    if cleared:
+        entry.unresolved = remaining
+    return cleared
 
 
 def _cleanup_classify_dictionary(moves, restored):
@@ -3767,6 +3817,8 @@ class MainWindow(QMainWindow, WindowMixin):
                         })
                     else:
                         if dst_exists and src_exists:
+                            if _matches_fingerprint(dst, fp):
+                                kept_pairs.append((dst, src))
                             reason = 'both source and destination exist (non-destructive retention)'
                         elif not dst_exists and not src_exists:
                             reason = 'both source and destination are missing'
@@ -3786,8 +3838,9 @@ class MainWindow(QMainWindow, WindowMixin):
                     if os.path.normcase(os.path.abspath(p)) in kept_dst_keys
                 }
                 entry.unresolved = unresolved
-                if unresolved:
-                    for u in unresolved:
+                _recheck_occupied_unresolved(entry)
+                if entry.unresolved:
+                    for u in entry.unresolved:
                         notices.append('Unresolved classify item: "%s" / "%s" (%s).'
                                        % (u['dest'], u['src'], u['reason']))
                     loaded.append(entry)
@@ -3805,6 +3858,8 @@ class MainWindow(QMainWindow, WindowMixin):
                             entry.state = 'in_progress'
                             loaded.append(entry)
             else:
+                if entry.unresolved and _recheck_occupied_unresolved(entry):
+                    changed = True
                 if entry.unresolved:
                     for u in entry.unresolved:
                         notices.append('Unresolved classify item: "%s" / "%s" (%s).'
@@ -4519,10 +4574,17 @@ class MainWindow(QMainWindow, WindowMixin):
 
         moves = self.classify_history[-1]
         if moves.unresolved:
-            details = '\n'.join('- %s / %s (%s)' % (u['dest'], u['src'], u['reason']) for u in moves.unresolved)
-            self.error_message('Undo blocked', escape(
-                'Resolve the following items manually before undoing:\n' + details, quote=False))
-            return
+            cleared = _recheck_occupied_unresolved(moves)
+            if moves.unresolved:
+                if cleared:
+                    try:
+                        self._persist_classify_history(self.classify_history)
+                    except Exception:
+                        pass
+                details = '\n'.join('- %s / %s (%s)' % (u['dest'], u['src'], u['reason']) for u in moves.unresolved)
+                self.error_message('Undo blocked', escape(
+                    'Resolve the following items manually before undoing:\n' + details, quote=False))
+                return
         if not moves:
             if moves.copied_dictionary and moves.copied_dictionary.get('dict_owned', False):
                 dpath = moves.copied_dictionary.get('path', '')
@@ -4579,7 +4641,6 @@ class MainWindow(QMainWindow, WindowMixin):
             if self.dirty:
                 if not self.may_continue():
                     return
-                self.set_clean()
                 pending = preflight()
         except OSError as error:
             self.error_message('Undo failed', escape('Could not restore files: %s' % error, quote=False))
