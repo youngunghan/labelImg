@@ -5004,7 +5004,7 @@ class MainWindow(QMainWindow, WindowMixin):
             try:
                 _move_file_exclusive(src_path, dst_path, expected_fp=fingerprints[dst_path])
             except _MoveHaltError as halt_err:
-                self._classify_refused_image = ref_image
+                self._classify_refused_image = None
                 self.error_message('Classify halted', escape(
                     'Halted with no further moves or rollback: %s\n'
                     'Journal entry retained in_progress for manual inspection.' % halt_err,
@@ -5013,7 +5013,7 @@ class MainWindow(QMainWindow, WindowMixin):
                 self._reconcile_after_halted_or_partial_classify(image_paths, first_idx, discarded)
                 return
             except Exception as error:
-                self._classify_refused_image = ref_image
+                self._classify_refused_image = None
                 # Clean move failure: reverse prior attempted pairs via _move_file_exclusive.
                 halted_during_rollback = None
                 for rev_dst, rev_src in reversed(attempted[:-1]):
@@ -5088,6 +5088,7 @@ class MainWindow(QMainWindow, WindowMixin):
                         except Exception:
                             pass
                     else:
+                        self._classify_refused_image = ref_image
                         self.classify_history = list(prior_history)
                         try:
                             self._persist_classify_history(self.classify_history)
@@ -5192,7 +5193,9 @@ class MainWindow(QMainWindow, WindowMixin):
 
     def undo_classify(self, _value=False):
         """가장 최근 good/bad 분류 이동을 취소하고 파일들을 원위치로 되돌린다."""
-        if self.file_path and self.file_path == self._classify_refused_image:
+        if (self.file_path and self._classify_refused_image
+                and os.path.normcase(os.path.abspath(self.file_path))
+                == os.path.normcase(os.path.abspath(self._classify_refused_image))):
             self.status('No classification to undo for this image.')
             return
         if not self.classify_history:

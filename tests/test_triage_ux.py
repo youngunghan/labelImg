@@ -3759,3 +3759,32 @@ def test_partial_batch_undo_reloads_external_active_image_when_last_open_dir_is_
     finally:
         win._settings_reset_in_progress = True
         win.close()
+
+
+# ---------------------------------------------------------------------------
+# Regression test for Codex L3 review round 38
+# ---------------------------------------------------------------------------
+
+def test_halted_batch_does_not_block_undo_while_active_image_remains_in_place(tmp_path, open_session, monkeypatch):
+    root = tmp_path / 'photos'
+    a, b = _make_images(root, 'a.png', 'b.png')
+    session = open_session(root, root)
+    win = session.window
+    _select(win, b)
+    _select_rows(win, [a, b])
+    real_move = limg._move_file_exclusive
+
+    def halt_b(src, dst, expected_fp=None):
+        if Path(src) == b:
+            raise limg._MoveHaltError('b halted')
+        return real_move(src, dst, expected_fp=expected_fp)
+
+    monkeypatch.setattr(limg, '_move_file_exclusive', halt_b)
+    win.classify_current_image('good')
+    assert (root.with_name('photos_good') / 'a.png').is_file()
+    assert b.is_file() and win.file_path == str(b)
+    assert len(win.classify_history) == 1
+
+    monkeypatch.setattr(limg, '_move_file_exclusive', real_move)
+    win.undo_classify()
+    assert a.is_file() and b.is_file() and not win.classify_history
