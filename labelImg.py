@@ -465,6 +465,9 @@ class _ClassifyMoves(list):
                 'size': int(self.copied_dictionary['size']),
                 'dict_owned': bool(self.copied_dictionary.get('dict_owned', False)),
             }
+            ident = self.copied_dictionary.get('_identity')
+            if isinstance(ident, (tuple, list)) and len(ident) == 2:
+                dict_rec['identity'] = [int(ident[0]), int(ident[1])]
         return {
             'state': self.state,
             'moves': [[dst, src] for dst, src in self],
@@ -611,6 +614,12 @@ class _ClassifyMoves(list):
                 'size': raw_dict['size'],
                 'dict_owned': raw_dict['dict_owned'],
             }
+            if 'identity' in raw_dict:
+                raw_ident = raw_dict['identity']
+                if (not isinstance(raw_ident, (list, tuple)) or len(raw_ident) != 2
+                        or not all(type(v) is int and v >= 0 for v in raw_ident)):
+                    return None
+                copied_dictionary['_identity'] = (raw_ident[0], raw_ident[1])
 
         has_owned_dict = (
             state == 'in_progress'
@@ -749,6 +758,7 @@ def _recheck_occupied_unresolved(entry):
         for d, s in entry
     }
     remaining = []
+    removed_dst_keys = set()
     cleared = False
     for u in entry.unresolved:
         reason = u.get('reason', '')
@@ -760,16 +770,44 @@ def _recheck_occupied_unresolved(entry):
         if pair is not None:
             dst, src = pair
             fp = entry.fingerprints.get(dst)
-            if (_validate_dir_binding(dst, entry.dest_dir) is None
-                    and _validate_dir_binding(src, entry.source_root_for(src)) is None
-                    and _is_valid_fp(fp)
+            bindings_ok = (
+                _validate_dir_binding(dst, entry.dest_dir) is None
+                and _validate_dir_binding(src, entry.source_root_for(src)) is None
+                and _is_valid_fp(fp)
+            )
+            if (bindings_ok
                     and not os.path.lexists(src)
                     and os.path.lexists(dst)
                     and _is_regular_non_symlink(dst)
                     and _matches_fingerprint(dst, fp)):
                 cleared = True
                 continue
+            if (bindings_ok
+                    and reason == 'both source and destination exist (non-destructive retention)'
+                    and (entry.state == 'in_progress'
+                         or (entry.state == 'undoing' and dst in entry.undo_attempted))
+                    and not os.path.lexists(dst)
+                    and os.path.lexists(src)
+                    and _is_regular_non_symlink(src)
+                    and _matches_fingerprint(src, fp)):
+                removed_dst_keys.add(os.path.normcase(os.path.abspath(dst)))
+                cleared = True
+                continue
         remaining.append(u)
+    if removed_dst_keys:
+        entry[:] = [
+            (d, s) for d, s in entry
+            if os.path.normcase(os.path.abspath(d)) not in removed_dst_keys
+        ]
+        entry.image_destinations = [
+            d for d in entry.image_destinations
+            if os.path.normcase(os.path.abspath(d)) not in removed_dst_keys
+        ]
+        entry.image_count = len(entry.image_destinations)
+        entry.undo_attempted = {
+            p for p in entry.undo_attempted
+            if os.path.normcase(os.path.abspath(p)) not in removed_dst_keys
+        }
     if cleared:
         entry.unresolved = remaining
     return cleared
@@ -790,10 +828,11 @@ def _cleanup_classify_dictionary(moves, restored):
         return 'Kept copied dictionary at "%s": %s' % (path, live_err)
     try:
         info = os.lstat(path)
-        if '_identity' in moves.copied_dictionary:
-            expected_id = moves.copied_dictionary['_identity']
-            if expected_id[1] and (info.st_dev, info.st_ino) != expected_id:
-                return 'Kept copied dictionary at "%s".' % path
+        expected_id = moves.copied_dictionary.get('_identity')
+        if (not isinstance(expected_id, (tuple, list)) or len(expected_id) != 2
+                or not expected_id[1] or (os.name == 'nt' and not expected_id[0])
+                or (info.st_dev, info.st_ino) != tuple(expected_id)):
+            return 'Kept copied dictionary at "%s".' % path
         if _matches_fingerprint(path, moves.copied_dictionary) and not _possible_yolo_orphan(os.path.dirname(path)):
             os.remove(path)
             return ''
@@ -3862,7 +3901,11 @@ class MainWindow(QMainWindow, WindowMixin):
                         })
                     else:
                         if dst_exists and src_exists:
-                            if _matches_fingerprint(dst, fp):
+                            if _matches_fingerprint(dst, fp) or (
+                                _matches_fingerprint(src, fp)
+                                and (entry.state == 'in_progress'
+                                     or (entry.state == 'undoing' and dst in entry.undo_attempted))
+                            ):
                                 kept_pairs.append((dst, src))
                             reason = 'both source and destination exist (non-destructive retention)'
                         elif not dst_exists and not src_exists:
@@ -4161,6 +4204,8 @@ class MainWindow(QMainWindow, WindowMixin):
                 self.close_file()
             else:
                 self._remove_images_from_list(removed, next_index=first_idx)
+                if active_discarded and self.file_path and os.path.isfile(self.file_path):
+                    self.load_file(self.file_path)
         elif active_discarded and self.file_path and os.path.isfile(self.file_path):
             self.load_file(self.file_path)
         self._update_triage_stats()
@@ -4640,6 +4685,18 @@ class MainWindow(QMainWindow, WindowMixin):
                 details = '\n'.join('- %s / %s (%s)' % (u['dest'], u['src'], u['reason']) for u in moves.unresolved)
                 self.error_message('Undo blocked', escape(
                     'Resolve the following items manually before undoing:\n' + details, quote=False))
+                return
+            if (cleared and not moves
+                    and not (moves.copied_dictionary
+                             and moves.copied_dictionary.get('dict_owned', False)
+                             and os.path.lexists(moves.copied_dictionary.get('path', '')))):
+                self.classify_history.pop()
+                try:
+                    self._persist_classify_history(self.classify_history)
+                except Exception:
+                    pass
+                self._update_triage_stats()
+                self.status('Cleared resolved recovery entry.')
                 return
         if not moves:
             if moves.copied_dictionary and moves.copied_dictionary.get('dict_owned', False):

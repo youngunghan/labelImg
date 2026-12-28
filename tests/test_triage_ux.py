@@ -1107,3 +1107,109 @@ def test_startup_reconciliation_deduplicates_and_clears_stale_collision(tmp_path
     finally:
         win3.dirty = False
         win3.close()
+
+
+# ---------------------------------------------------------------------------
+# Regression tests for Codex L3 review round 5 (findings #1-#3)
+# ---------------------------------------------------------------------------
+
+def test_partial_dest_with_verified_src_clears_on_undo_and_restart(tmp_path, monkeypatch):
+    root = tmp_path / 'photos'
+    dest = root.with_name('photos_good')
+    (src,) = _make_images(root, 'a.png')
+    payload = src.read_bytes()
+    fp = _fp(src)
+    dest.mkdir()
+    dst = dest / 'a.png'
+    dst.write_bytes(b'partial')
+
+    settings_file = tmp_path / '.labelImgSettings.pkl'
+    settings_file.write_bytes(pickle.dumps({
+        SETTING_CLASSIFY_HISTORY: [{
+            'state': 'in_progress',
+            'moves': [[str(dst), str(src)]],
+            'target': 'good',
+            'source_dir': str(root),
+            'dest_dir': str(dest),
+            'src_roots': {str(src): str(root)},
+            'image_count': 1,
+            'image_destinations': [str(dst)],
+            'fingerprints': {str(dst): fp},
+            'undo_attempted': [],
+            'unresolved': [],
+            'copied_dictionary': None,
+        }],
+    }))
+
+    win1 = _open_with_settings(tmp_path, root, monkeypatch)
+    try:
+        assert len(win1.classify_history) == 1
+        assert len(win1.classify_history[0]) == 1
+        assert len(win1.classify_history[0].unresolved) == 1
+        # Delete partial dst -> immediate Ctrl+Z clears entry without restart.
+        dst.unlink()
+        win1.undo_classify()
+        assert not win1.classify_history
+        assert src.read_bytes() == payload
+    finally:
+        win1._settings_reset_in_progress = True
+        win1.close()
+
+
+def test_persisted_dict_identity_protects_replaced_classes_txt(tmp_path, monkeypatch):
+    root = tmp_path / 'photos'
+    (a,) = _make_images(root, 'a.png')
+    dict_bytes = b'cat\n'
+    (root / 'classes.txt').write_bytes(dict_bytes)
+    (root / 'a.txt').write_bytes(b'0 0.5 0.5 0.4 0.4\n')
+
+    win1 = _open_with_settings(tmp_path, root, monkeypatch)
+    try:
+        win1.classify_current_image('good')
+        dest_dict = root.with_name('photos_good') / 'classes.txt'
+        assert dest_dict.is_file()
+        assert win1.classify_history[0].copied_dictionary.get('_identity')
+    finally:
+        win1._settings_reset_in_progress = True
+        win1.close()
+
+    # Replace classes.txt with identical bytes via new inode (os.replace from sibling).
+    repl = dest_dict.with_name('classes.replacement')
+    repl.write_bytes(dict_bytes)
+    os.replace(repl, dest_dict)
+
+    win2 = _open_with_settings(tmp_path, root, monkeypatch)
+    try:
+        win2.undo_classify()
+        assert a.is_file()
+        assert dest_dict.read_bytes() == dict_bytes
+    finally:
+        win2.dirty = False
+        win2.close()
+
+
+def test_partial_batch_halt_reloads_discarded_still_present_active_image(tmp_path, open_session, monkeypatch):
+    root = tmp_path / 'photos'
+    a, b = _make_images(root, 'a.png', 'b.png')
+    _voc_file(b.with_suffix('.xml'), b, 'keep')
+    session = open_session(root, root)
+    win = session.window
+    _select(win, b, FORMAT_PASCALVOC)
+    _edit(session, ['keep'], 'unsaved_discard')
+
+    _answer_prompt(monkeypatch, [], QMessageBox.No)  # Discard unsaved edits on b.png.
+    real_move = limg._move_file_exclusive
+
+    def halt_on_b(src, dst, expected_fp=None):
+        if Path(src) == b:
+            raise limg._MoveHaltError('halt on b')
+        return real_move(src, dst, expected_fp=expected_fp)
+
+    monkeypatch.setattr(limg, '_move_file_exclusive', halt_on_b)
+    _select_rows(win, [a, b])
+    win.classify_current_image('good')
+
+    assert str(a) not in win.m_img_list
+    assert win.file_path == str(b)
+    assert not win.dirty
+    assert _canvas_labels(win) == ['keep']
