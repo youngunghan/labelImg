@@ -4110,3 +4110,60 @@ def test_partial_undo_restart_retains_undoing_protection_against_eviction(tmp_pa
     finally:
         win._settings_reset_in_progress = True
         win.close()
+
+
+def test_partial_in_progress_batch_retains_protection_across_two_restarts(tmp_path, monkeypatch):
+    root = tmp_path / 'photos'
+    a, b = _make_images(root, 'a.png', 'b.png')
+    dest = root.with_name('photos_good')
+    dest.mkdir()
+    dst_a, dst_b = dest / 'a.png', dest / 'b.png'
+    a_fp, b_fp = _fp(a), _fp(b)
+    dst_a.write_bytes(a.read_bytes())
+    a.unlink()
+    settings_file = tmp_path / '.labelImgSettings.pkl'
+    settings_file.write_bytes(pickle.dumps({
+        SETTING_CLASSIFY_HISTORY: [{
+            'state': 'in_progress',
+            'is_batch': True,
+            'moves': [[str(dst_a), str(a)], [str(dst_b), str(b)]],
+            'target': 'good',
+            'source_dir': str(root),
+            'dest_dir': str(dest),
+            'src_roots': {str(a): str(root), str(b): str(root)},
+            'image_count': 2,
+            'image_destinations': [str(dst_a), str(dst_b)],
+            'fingerprints': {str(dst_a): a_fp, str(dst_b): b_fp},
+            'undo_attempted': [],
+            'unresolved': [],
+            'copied_dictionary': None,
+        }],
+    }))
+    win1 = _open_with_settings(tmp_path, root, monkeypatch)
+    try:
+        assert win1.classify_history[0].state == 'in_progress'
+        assert win1.classify_history[0].partial_recovery is True
+    finally:
+        win1._settings_reset_in_progress = True
+        win1.close()
+
+    win2 = _open_with_settings(tmp_path, root, monkeypatch)
+    try:
+        entry = win2.classify_history[0]
+        assert entry.state == 'in_progress' and entry.partial_recovery is True
+        assert entry.is_protected is True
+        cap = limg.MAX_PERSISTED_CLASSIFY_HISTORY
+        padding = [
+            limg._ClassifyMoves(
+                [(str(dest / ('p_%d.png' % i)), str(root / ('p_%d.png' % i)))],
+                state='committed', target='good', source_dir=str(root), dest_dir=str(dest),
+                image_count=1, image_destinations=[str(dest / ('p_%d.png' % i))],
+                fingerprints={str(dest / ('p_%d.png' % i)): {'size': 1, 'sha256': '0' * 64}},
+            )
+            for i in range(cap)
+        ]
+        trimmed, _blocked = win2._enforce_classify_history_limit([entry, *padding], incoming_protected=True)
+        assert entry in trimmed
+    finally:
+        win2._settings_reset_in_progress = True
+        win2.close()

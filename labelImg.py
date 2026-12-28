@@ -572,7 +572,7 @@ class _ClassifyMoves(list):
     def __init__(self, pairs=(), *, state='committed', target='', source_dir='',
                  dest_dir='', src_roots=None, image_count=1, image_destinations=None,
                  fingerprints=None, undo_attempted=None, unresolved=None,
-                 copied_dictionary=None, is_batch=False):
+                 copied_dictionary=None, is_batch=False, partial_recovery=False):
         super().__init__(pairs)
         self.state = state if state in _CLASSIFY_WAL_STATES else 'committed'
         self.target = target
@@ -587,6 +587,7 @@ class _ClassifyMoves(list):
         self.unresolved = list(unresolved) if unresolved is not None else []
         self.copied_dictionary = dict(copied_dictionary) if copied_dictionary is not None else None
         self.is_batch = bool(is_batch)
+        self.partial_recovery = bool(partial_recovery)
         self._triage_counted = 0
         self._triage_epoch = None
         self._undo_synced_originals = set()
@@ -622,7 +623,7 @@ class _ClassifyMoves(list):
             ident = self.copied_dictionary.get('_identity')
             if isinstance(ident, (tuple, list)) and len(ident) == 2:
                 dict_rec['identity'] = [int(ident[0]), int(ident[1])]
-        return {
+        rec = {
             'state': self.state,
             'moves': [[dst, src] for dst, src in self],
             'target': str(self.target),
@@ -643,6 +644,9 @@ class _ClassifyMoves(list):
             'copied_dictionary': dict_rec,
             'is_batch': bool(self.is_batch),
         }
+        if self.partial_recovery:
+            rec['partial_recovery'] = True
+        return rec
 
     @classmethod
     def from_record(cls, record):
@@ -821,6 +825,9 @@ class _ClassifyMoves(list):
         raw_is_batch = record.get('is_batch', False)
         if type(raw_is_batch) is not bool:
             return None
+        raw_partial = record.get('partial_recovery', False)
+        if type(raw_partial) is not bool or (raw_partial and state == 'committed'):
+            return None
         return cls(
             pairs,
             state=state,
@@ -835,6 +842,7 @@ class _ClassifyMoves(list):
             unresolved=unresolved,
             copied_dictionary=copied_dictionary,
             is_batch=raw_is_batch,
+            partial_recovery=raw_partial,
         )
 
 
@@ -1158,7 +1166,9 @@ def _reconcile_classify_entry(entry):
                            % (u['dest'], u['src'], u['reason']))
         return True, notices
     if kept_pairs:
-        if entry.state != 'undoing' and len(kept_pairs) == original_pair_count:
+        if len(kept_pairs) < original_pair_count:
+            entry.partial_recovery = True
+        if entry.state != 'undoing' and not entry.partial_recovery:
             entry.state = 'committed'
         return True, notices
     dict_path = entry.copied_dictionary.get('path', '') if entry.copied_dictionary else ''
@@ -5348,6 +5358,7 @@ class MainWindow(QMainWindow, WindowMixin):
             prev_attempted = set(moves.undo_attempted)
             prev_unresolved = [dict(u) for u in moves.unresolved]
             prev_dict = dict(moves.copied_dictionary) if moves.copied_dictionary is not None else None
+            prev_partial = moves.partial_recovery
             keep, _notices = _reconcile_classify_entry(moves)
             if not keep:
                 self.classify_history.pop()
@@ -5369,6 +5380,7 @@ class MainWindow(QMainWindow, WindowMixin):
                 moves.undo_attempted = prev_attempted
                 moves.unresolved = prev_unresolved
                 moves.copied_dictionary = prev_dict
+                moves.partial_recovery = prev_partial
                 self.error_message('Undo failed', escape(
                     'Could not persist undo journal before moving files: %s' % error, quote=False))
                 return
