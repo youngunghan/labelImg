@@ -2240,3 +2240,143 @@ def test_reconciled_undo_from_destination_folder_removes_deleted_dest(tmp_path, 
     finally:
         win._settings_reset_in_progress = True
         win.close()
+
+
+# ---------------------------------------------------------------------------
+# Regression tests for Codex L3 review round 20 (findings #1-#3)
+# ---------------------------------------------------------------------------
+
+def test_reconciled_undo_prompts_before_removing_dirty_active_dest(tmp_path, monkeypatch):
+    root = tmp_path / 'photos'
+    dest = root.with_name('photos_good')
+    (a,) = _make_images(root, 'a.png')
+    a_bytes = a.read_bytes()
+    a_fp = _fp(a)
+    dest.mkdir()
+    dst_a = dest / 'a.png'
+    dst_a.write_bytes(a_bytes)
+    _voc_file(dst_a.with_suffix('.xml'), dst_a, 'keep')
+
+    settings_file = tmp_path / '.labelImgSettings.pkl'
+    settings_file.write_bytes(pickle.dumps({
+        SETTING_CLASSIFY_HISTORY: [{
+            'state': 'undoing',
+            'moves': [[str(dst_a), str(a)]],
+            'target': 'good',
+            'source_dir': str(root),
+            'dest_dir': str(dest),
+            'src_roots': {str(a): str(root)},
+            'image_count': 1,
+            'image_destinations': [str(dst_a)],
+            'fingerprints': {str(dst_a): a_fp},
+            'undo_attempted': [str(dst_a)],
+            'unresolved': [{
+                'dest': str(dst_a),
+                'src': str(a),
+                'reason': 'both source and destination exist (non-destructive retention)',
+            }],
+            'copied_dictionary': None,
+        }],
+    }))
+
+    win = _open_with_settings(tmp_path, dest, monkeypatch)
+    try:
+        win.load_file(str(dst_a))
+        from libs.shape import Shape
+        from PyQt5.QtCore import QPointF
+        s = Shape(label='dirty_dest')
+        for x, y in ((4, 4), (12, 4), (12, 12), (4, 12)):
+            s.add_point(QPointF(x, y))
+        s.close()
+        win.add_label(s)
+        win.canvas.load_shapes([s])
+        win.set_dirty()
+
+        prompts = []
+        _answer_prompt(monkeypatch, prompts, QMessageBox.Cancel)
+        dst_a.unlink()
+        win.undo_classify()
+        assert prompts == ['prompt']
+        assert win.file_path == str(dst_a) and win.dirty
+        assert _canvas_labels(win) == ['dirty_dest']
+    finally:
+        win._settings_reset_in_progress = True
+        win.close()
+
+
+def test_eviction_blocks_when_src_lstat_raises_permission_error(tmp_path, open_session, monkeypatch):
+    root = tmp_path / 'photos'
+    dest = root.with_name('photos_good')
+    dest.mkdir()
+    (a,) = _make_images(root, 'a.png')
+    a_bytes = a.read_bytes()
+    a_fp = _fp(a)
+    dst_a = dest / 'a.png'
+    dst_a.write_bytes(a_bytes)
+    a.unlink()
+
+    win = open_session(root, root).window
+    entry = limg._ClassifyMoves(
+        [(str(dst_a), str(a))],
+        state='committed',
+        target='good',
+        source_dir=str(root),
+        dest_dir=str(dest),
+        src_roots={str(a): str(root)},
+        image_count=1,
+        image_destinations=[str(dst_a)],
+        fingerprints={str(dst_a): a_fp},
+    )
+    cap = limg.MAX_PERSISTED_CLASSIFY_HISTORY
+    padding = [
+        limg._ClassifyMoves(
+            [(str(dest / ('p_%d.png' % i)), str(root / ('p_%d.png' % i)))],
+            state='in_progress',
+            target='good',
+            source_dir=str(root),
+            dest_dir=str(dest),
+            image_count=0,
+            image_destinations=[],
+        )
+        for i in range(cap)
+    ]
+    real_lstat = os.lstat
+
+    def deny_src_lstat(path, *args, **kwargs):
+        if os.path.normcase(os.path.abspath(str(path))) == os.path.normcase(os.path.abspath(str(a))):
+            raise PermissionError('denied')
+        return real_lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, 'lstat', deny_src_lstat)
+    trimmed, blocked = win._enforce_classify_history_limit([entry, *padding], incoming_protected=True)
+    assert blocked is not None
+    assert entry in trimmed
+
+
+def test_undo_retains_owned_dict_when_read_raises_permission_error(tmp_path, monkeypatch):
+    root = tmp_path / 'photos'
+    (a,) = _make_images(root, 'a.png')
+    (root / 'classes.txt').write_bytes(b'cat\n')
+    (root / 'a.txt').write_bytes(b'0 0.5 0.5 0.4 0.4\n')
+    dest_dict = root.with_name('photos_good') / 'classes.txt'
+
+    win = _open_with_settings(tmp_path, root, monkeypatch)
+    try:
+        win.classify_current_image('good')
+        assert dest_dict.is_file()
+        real_fp = limg._file_fingerprint
+
+        def deny_dict_fp(path):
+            if os.path.normcase(os.path.abspath(str(path))) == os.path.normcase(os.path.abspath(str(dest_dict))):
+                raise PermissionError('read denied')
+            return real_fp(path)
+
+        monkeypatch.setattr(limg, '_file_fingerprint', deny_dict_fp)
+        win.undo_classify()
+        assert a.is_file()
+        assert len(win.classify_history) == 1
+        assert win.classify_history[0].state == 'in_progress'
+        assert win.classify_history[0].copied_dictionary['dict_owned'] is True
+    finally:
+        win._settings_reset_in_progress = True
+        win.close()

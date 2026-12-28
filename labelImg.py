@@ -1077,7 +1077,14 @@ def _cleanup_classify_dictionary_detailed(moves, restored):
                 or not expected_id[1] or (os.name == 'nt' and not expected_id[0])
                 or (info.st_dev, info.st_ino) != tuple(expected_id)):
             return 'Kept copied dictionary at "%s".' % path, False
-        if _matches_fingerprint(path, moves.copied_dictionary) and not _possible_yolo_orphan(os.path.dirname(path)):
+        if not stat.S_ISREG(info.st_mode):
+            return 'Kept copied dictionary at "%s".' % path, False
+        actual_fp = _file_fingerprint(path)
+        expected_fp = {
+            'size': moves.copied_dictionary['size'],
+            'sha256': moves.copied_dictionary['sha256'],
+        }
+        if actual_fp == expected_fp and not _possible_yolo_orphan(os.path.dirname(path)):
             try:
                 os.remove(path)
             except OSError:
@@ -4010,10 +4017,10 @@ class MainWindow(QMainWindow, WindowMixin):
                 return (dst, src)
             fp = entry.fingerprints.get(dst)
             if (not _is_valid_fp(fp)
-                    or not os.path.lexists(dst)
+                    or not _path_maybe_exists(dst)
                     or not _is_regular_non_symlink(dst)
                     or not _matches_fingerprint(dst, fp)
-                    or os.path.lexists(src)):
+                    or _path_maybe_exists(src)):
                 return (dst, src)
         return None
 
@@ -4294,7 +4301,7 @@ class MainWindow(QMainWindow, WindowMixin):
         chosen_classes = None
         unverified_yolo_labels = []
         dest_dict_path = os.path.join(dest_dir, 'classes.txt')
-        dest_exists = os.path.lexists(dest_dict_path)
+        dest_exists = _path_maybe_exists(dest_dict_path)
 
         for plan in image_plans:
             yolo_path = next((p for p, ext in plan['labels'] if ext == TXT_EXT), None)
@@ -4348,7 +4355,7 @@ class MainWindow(QMainWindow, WindowMixin):
         return chosen_dict, warnings
 
     def _reconcile_after_halted_or_partial_classify(self, src_images, first_idx, active_discarded):
-        removed = [p for p in src_images if not os.path.lexists(p)]
+        removed = [p for p in src_images if not _path_maybe_exists(p)]
         if removed:
             # Remove absent paths from list without silently advancing into the next image on failure.
             if self.file_path in set(removed):
@@ -4517,7 +4524,7 @@ class MainWindow(QMainWindow, WindowMixin):
                 return True
             names = (s + ext for ext in (img_ext, *SIDECAR_EXTENSIONS.values()))
             candidates = (os.path.join(dest_dir, name) for name in names if os.path.normcase(name) != 'classes.txt')
-            return any(os.path.lexists(p) for p in candidates)
+            return any(_path_maybe_exists(p) for p in candidates)
 
         planned_pairs = []
         image_destinations = []
@@ -4699,7 +4706,7 @@ class MainWindow(QMainWindow, WindowMixin):
                 # Clean move failure: reverse prior attempted pairs via _move_file_exclusive.
                 halted_during_rollback = None
                 for rev_dst, rev_src in reversed(attempted[:-1]):
-                    if not os.path.lexists(rev_dst) or os.path.lexists(rev_src):
+                    if not _path_maybe_exists(rev_dst) or _path_maybe_exists(rev_src):
                         continue
                     try:
                         os.makedirs(os.path.dirname(rev_src), exist_ok=True)
@@ -4732,8 +4739,8 @@ class MainWindow(QMainWindow, WindowMixin):
                 unresolved = []
                 for p_dst, p_src in pairs_to_classify:
                     fp = fingerprints[p_dst]
-                    dst_exists = os.path.lexists(p_dst)
-                    src_exists = os.path.lexists(p_src)
+                    dst_exists = _path_maybe_exists(p_dst)
+                    src_exists = _path_maybe_exists(p_src)
                     if not dst_exists and src_exists and _matches_fingerprint(p_src, fp):
                         continue
                     if (dst_exists
@@ -4890,6 +4897,10 @@ class MainWindow(QMainWindow, WindowMixin):
             if not reconciled_pairs:
                 return
             removed_norm = {os.path.normcase(os.path.abspath(d)) for d, _s in reconciled_pairs}
+            active_key = os.path.normcase(os.path.abspath(self.file_path)) if self.file_path else None
+            if active_key in removed_norm and self.dirty:
+                if not self.may_continue():
+                    removed_norm = removed_norm - {active_key}
             listed_removed = [
                 p for p in self.m_img_list
                 if os.path.normcase(os.path.abspath(p)) in removed_norm
@@ -5004,7 +5015,7 @@ class MainWindow(QMainWindow, WindowMixin):
                     raise OSError('Missing or invalid recorded fingerprint for: %s' % dest_path)
                 if dest_path in moves.undo_attempted and _classify_move_restored(dest_path, original_path, fp):
                     continue
-                if os.path.lexists(original_path):
+                if _path_maybe_exists(original_path):
                     raise FileExistsError('Original path already exists: %s' % original_path)
                 if not _is_regular_non_symlink(dest_path):
                     raise OSError('Moved file missing or not a regular file: %s' % dest_path)
