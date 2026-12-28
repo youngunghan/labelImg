@@ -401,6 +401,11 @@ def _move_file_exclusive(src, dst, expected_fp=None):
                 raise _MoveHaltError(
                     'Copied destination failed content verification: %s; preserving both files.' % dst
                 )
+        if not _matches_fingerprint(dst, src_fp) or not _matches_fingerprint(src, src_fp):
+            raise _MoveHaltError(
+                'File content for "%s" changed before removing "%s"; refusing to unlink source.'
+                % (dst, src)
+            )
         try:
             cur_st = os.lstat(dst)
         except OSError as verify_err:
@@ -408,7 +413,8 @@ def _move_file_exclusive(src, dst, expected_fp=None):
                 'Destination "%s" became inaccessible before removing "%s": %s'
                 % (dst, src, verify_err)
             ) from verify_err
-        if (created_dst_id is None or not created_dst_id[1]
+        if (not stat.S_ISREG(cur_st.st_mode)
+                or created_dst_id is None or not created_dst_id[1]
                 or (os.name == 'nt' and not created_dst_id[0])
                 or (cur_st.st_dev, cur_st.st_ino) != created_dst_id):
             raise _MoveHaltError(
@@ -421,16 +427,12 @@ def _move_file_exclusive(src, dst, expected_fp=None):
             raise _MoveHaltError(
                 'Source "%s" became inaccessible before removal: %s' % (src, verify_err)
             ) from verify_err
-        if (src_id is None or not src_id[1]
+        if (not stat.S_ISREG(cur_src_st.st_mode)
+                or src_id is None or not src_id[1]
                 or (os.name == 'nt' and not src_id[0])
                 or (cur_src_st.st_dev, cur_src_st.st_ino) != src_id):
             raise _MoveHaltError(
                 'Source "%s" was replaced before removal; refusing to unlink competing file.' % src
-            )
-        if not _matches_fingerprint(dst, src_fp) or not _matches_fingerprint(src, src_fp):
-            raise _MoveHaltError(
-                'File content for "%s" changed before removing "%s"; refusing to unlink source.'
-                % (dst, src)
             )
         os.unlink(src)
     except _MoveHaltError:
@@ -556,6 +558,8 @@ class _ClassifyMoves(list):
                 'size': int(self.copied_dictionary['size']),
                 'dict_owned': bool(self.copied_dictionary.get('dict_owned', False)),
             }
+            if self.copied_dictionary.get('dict_pending', False):
+                dict_rec['dict_pending'] = True
             ident = self.copied_dictionary.get('_identity')
             if isinstance(ident, (tuple, list)) and len(ident) == 2:
                 dict_rec['identity'] = [int(ident[0]), int(ident[1])]
@@ -732,6 +736,11 @@ class _ClassifyMoves(list):
                 'size': raw_dict['size'],
                 'dict_owned': raw_dict['dict_owned'],
             }
+            if 'dict_pending' in raw_dict:
+                if type(raw_dict['dict_pending']) is not bool:
+                    return None
+                if raw_dict['dict_pending']:
+                    copied_dictionary['dict_pending'] = True
             if 'identity' in raw_dict:
                 raw_ident = raw_dict['identity']
                 if (not isinstance(raw_ident, (list, tuple)) or len(raw_ident) != 2
@@ -742,7 +751,8 @@ class _ClassifyMoves(list):
         has_owned_dict = (
             state == 'in_progress'
             and copied_dictionary is not None
-            and copied_dictionary['dict_owned'] is True
+            and (copied_dictionary['dict_owned'] is True
+                 or copied_dictionary.get('dict_pending', False) is True)
         )
         if not pairs and not unresolved and not has_owned_dict:
             return None
@@ -1047,13 +1057,36 @@ def _reconcile_classify_entry(entry):
         return True, notices
     dict_path = entry.copied_dictionary.get('path', '') if entry.copied_dictionary else ''
     if dict_path and _path_maybe_exists(dict_path):
+        if entry.copied_dictionary.get('dict_owned', False):
+            notices.append(
+                'Kept copied dictionary at "%s" after startup recovery (remove manually if unused).'
+                % dict_path
+            )
+            entry.state = 'in_progress'
+            return True, notices
+        if entry.copied_dictionary.get('dict_pending', False):
+            try:
+                st = os.lstat(dict_path)
+                is_empty_created = stat.S_ISREG(st.st_mode) and st.st_size == 0
+            except FileNotFoundError:
+                return False, notices
+            except OSError:
+                is_empty_created = True
+            if is_empty_created:
+                notices.append(
+                    'Kept empty/unverified dictionary at "%s" from interrupted creation (inspect or remove manually).'
+                    % dict_path
+                )
+                entry.state = 'in_progress'
+                return True, notices
+            notices.append(
+                'Kept non-empty pre-existing dictionary at "%s" after interrupted classify.' % dict_path
+            )
+            return False, notices
         notices.append(
             'Kept copied dictionary at "%s" after startup recovery (remove manually if unused).'
             % dict_path
         )
-        if entry.copied_dictionary.get('dict_owned', False):
-            entry.state = 'in_progress'
-            return True, notices
     return False, notices
 
 
@@ -1070,7 +1103,7 @@ def _cleanup_classify_dictionary_detailed(moves, restored):
         return '', False
     owned = bool(moves.copied_dictionary.get('dict_owned', False))
     try:
-        info = os.lstat(path)
+        os.lstat(path)
     except FileNotFoundError:
         return '', False
     except OSError:
@@ -1083,27 +1116,34 @@ def _cleanup_classify_dictionary_detailed(moves, restored):
     if live_err is not None:
         return 'Kept copied dictionary at "%s": %s' % (path, live_err), False
     try:
+        if _possible_yolo_orphan(os.path.dirname(path)):
+            return 'Kept copied dictionary at "%s".' % path, False
+        info = os.lstat(path)
         expected_id = moves.copied_dictionary.get('_identity')
         if (not isinstance(expected_id, (tuple, list)) or len(expected_id) != 2
                 or not expected_id[1] or (os.name == 'nt' and not expected_id[0])
+                or not stat.S_ISREG(info.st_mode)
                 or (info.st_dev, info.st_ino) != tuple(expected_id)):
-            return 'Kept copied dictionary at "%s".' % path, False
-        if not stat.S_ISREG(info.st_mode):
             return 'Kept copied dictionary at "%s".' % path, False
         actual_fp = _file_fingerprint(path)
         expected_fp = {
             'size': moves.copied_dictionary['size'],
             'sha256': moves.copied_dictionary['sha256'],
         }
-        if actual_fp == expected_fp and not _possible_yolo_orphan(os.path.dirname(path)):
-            try:
-                os.remove(path)
-            except OSError:
-                return 'Kept copied dictionary at "%s".' % path, True
-            return '', False
+        if actual_fp != expected_fp:
+            return 'Kept copied dictionary at "%s".' % path, False
+        cur_info = os.lstat(path)
+        if not stat.S_ISREG(cur_info.st_mode) or (cur_info.st_dev, cur_info.st_ino) != tuple(expected_id):
+            return 'Kept copied dictionary at "%s".' % path, False
+        try:
+            os.remove(path)
+        except OSError:
+            return 'Kept copied dictionary at "%s".' % path, True
+        return '', False
+    except FileNotFoundError:
+        return '', False
     except OSError:
         return 'Kept copied dictionary at "%s".' % path, True
-    return 'Kept copied dictionary at "%s".' % path, False
 
 
 def _cleanup_classify_dictionary(moves, restored):
@@ -4596,7 +4636,8 @@ class MainWindow(QMainWindow, WindowMixin):
                 'path': dict_path,
                 'sha256': hashlib.sha256(dict_data).hexdigest(),
                 'size': len(dict_data),
-                'dict_owned': True,
+                'dict_owned': False,
+                'dict_pending': True,
             }
 
         # 8. Unconditional initial in_progress WAL checkpoint BEFORE any dict create or move.
@@ -4654,6 +4695,7 @@ class MainWindow(QMainWindow, WindowMixin):
                     st = os.fstat(dictionary.fileno())
                     dict_identity = (st.st_dev, st.st_ino)
                     moves.copied_dictionary['dict_owned'] = True
+                    moves.copied_dictionary.pop('dict_pending', None)
                     moves.copied_dictionary['_identity'] = dict_identity
                     try:
                         self._persist_classify_history(self.classify_history)
@@ -4732,6 +4774,7 @@ class MainWindow(QMainWindow, WindowMixin):
                                     rm_err = del_err
                     if rm_err is not None:
                         moves.copied_dictionary['dict_owned'] = True
+                        moves.copied_dictionary.pop('dict_pending', None)
                         if dict_identity is not None:
                             moves.copied_dictionary['_identity'] = dict_identity
                         moves.state = 'in_progress'
@@ -4750,6 +4793,7 @@ class MainWindow(QMainWindow, WindowMixin):
                         self._update_triage_stats()
                         return
                 moves.copied_dictionary['dict_owned'] = False
+                moves.copied_dictionary.pop('dict_pending', None)
                 self.classify_history = list(prior_history)
                 try:
                     self._persist_classify_history(self.classify_history)
@@ -5178,6 +5222,18 @@ class MainWindow(QMainWindow, WindowMixin):
                     'Remove or inspect it manually, then press Ctrl+Z to clear this entry.' % dpath,
                     quote=False,
                 ))
+                return
+            if (moves.copied_dictionary
+                    and moves.copied_dictionary.get('dict_pending', False)
+                    and not moves.copied_dictionary.get('dict_owned', False)):
+                self.classify_history.pop()
+                try:
+                    self._persist_classify_history(self.classify_history)
+                except Exception:
+                    pass
+                _sync_reconciled_images()
+                self._update_triage_stats()
+                self.status('Cleared unconfirmed dictionary creation entry (classes.txt left untouched).')
                 return
             self.error_message('Undo failed', 'No recoverable files recorded in classify history.')
             return

@@ -3127,7 +3127,8 @@ def test_dict_create_checkpoint_remove_and_retry_persist_all_fail_retains_owners
     try:
         assert len(win2.classify_history) == 1
         assert win2.classify_history[0].state == 'in_progress'
-        assert win2.classify_history[0].copied_dictionary['dict_owned'] is True
+        assert win2.classify_history[0].copied_dictionary.get('dict_pending') is True
+        assert win2.classify_history[0].copied_dictionary['dict_owned'] is False
         assert list(win2.classify_history[0]) == []
         assert dest_dict.is_file()
     finally:
@@ -3162,3 +3163,110 @@ def test_batch_yolo_dict_validation_uses_copy_snapshot_not_reread(tmp_path, open
     assert a.is_file() and b.is_file()
     assert not root.with_name('photos_good').exists()
     assert session.errors and 'Incompatible YOLO class dictionaries' in session.errors[0][1]
+
+
+# ---------------------------------------------------------------------------
+# Regression tests for Codex L3 review round 31
+# ---------------------------------------------------------------------------
+
+def test_startup_drops_pending_dict_entry_when_competing_nonempty_dict_exists(tmp_path, monkeypatch):
+    root = tmp_path / 'photos'
+    dest = root.with_name('photos_good')
+    (a,) = _make_images(root, 'a.png')
+    dest.mkdir()
+    dict_path = dest / 'classes.txt'
+    dict_path.write_bytes(b'user_label\n')
+    dict_data = b'cat\n'
+    settings_file = tmp_path / '.labelImgSettings.pkl'
+    settings_file.write_bytes(pickle.dumps({
+        SETTING_CLASSIFY_HISTORY: [{
+            'state': 'in_progress',
+            'moves': [[str(dest / 'a.png'), str(a)]],
+            'target': 'good',
+            'source_dir': str(root),
+            'dest_dir': str(dest),
+            'src_roots': {str(a): str(root)},
+            'image_count': 1,
+            'image_destinations': [str(dest / 'a.png')],
+            'fingerprints': {str(dest / 'a.png'): _fp(a)},
+            'undo_attempted': [],
+            'unresolved': [],
+            'copied_dictionary': {
+                'path': str(dict_path),
+                'sha256': hashlib.sha256(dict_data).hexdigest(),
+                'size': len(dict_data),
+                'dict_owned': False,
+                'dict_pending': True,
+            },
+        }],
+    }))
+
+    win = _open_with_settings(tmp_path, root, monkeypatch)
+    try:
+        assert not win.classify_history
+        assert dict_path.read_bytes() == b'user_label\n'
+    finally:
+        win._settings_reset_in_progress = True
+        win.close()
+
+
+def test_move_file_exclusive_halts_when_src_replaced_during_hashing(tmp_path, monkeypatch):
+    src = tmp_path / 'src.bin'
+    dst = tmp_path / 'dst.bin'
+    repl = tmp_path / 'repl.bin'
+    src.write_bytes(b'orig')
+    repl.write_bytes(b'new-src')
+
+    real_match = limg._matches_fingerprint
+    src_key = os.path.normcase(os.path.abspath(str(src)))
+    replaced = {'done': False}
+
+    def replace_src_during_hash(path, fp):
+        ok = real_match(path, fp)
+        if not replaced['done'] and os.path.normcase(os.path.abspath(str(path))) == src_key:
+            replaced['done'] = True
+            os.replace(repl, src)
+        return ok
+
+    monkeypatch.setattr(limg, '_matches_fingerprint', replace_src_during_hash)
+    with pytest.raises(limg._MoveHaltError):
+        limg._move_file_exclusive(str(src), str(dst))
+    assert replaced['done']
+    assert src.read_bytes() == b'new-src'
+
+
+def test_cleanup_classify_dictionary_refuses_delete_when_replaced_during_orphan_scan(tmp_path, monkeypatch):
+    root = tmp_path / 'photos'
+    dest = root.with_name('photos_good')
+    root.mkdir()
+    dest.mkdir()
+    dict_path = dest / 'classes.txt'
+    dict_data = b'cat\n'
+    dict_path.write_bytes(dict_data)
+    st = os.lstat(dict_path)
+    repl = dest / 'classes.repl'
+    repl.write_bytes(b'competing\n')
+
+    moves = limg._ClassifyMoves(
+        [],
+        state='committed',
+        target='good',
+        source_dir=str(root),
+        dest_dir=str(dest),
+        copied_dictionary={
+            'path': str(dict_path),
+            'sha256': hashlib.sha256(dict_data).hexdigest(),
+            'size': len(dict_data),
+            'dict_owned': True,
+            '_identity': (st.st_dev, st.st_ino),
+        },
+    )
+
+    def replace_during_scan(_dir):
+        os.replace(repl, dict_path)
+        return None
+
+    monkeypatch.setattr(limg, '_possible_yolo_orphan', replace_during_scan)
+    _note, failed = limg._cleanup_classify_dictionary_detailed(moves, restored=True)
+    assert failed is False
+    assert dict_path.read_bytes() == b'competing\n'
