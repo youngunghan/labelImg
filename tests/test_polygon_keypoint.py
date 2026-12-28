@@ -1000,6 +1000,16 @@ def test_sam_prompt_overlay_seam_and_mainwindow_guards(dataset, open_session, mo
     assert [(p.x(), p.y()) for p in orig_shape.points] == orig_pts
     assert list(canvas.shapes) == before_shapes
 
+    # Suppressed keys during prompt_mode must be accepted so Qt never propagates them to parents
+    from PyQt5.QtWidgets import QApplication
+    for key in (Qt.Key_Left, Qt.Key_Delete):
+        k_ev = QKeyEvent(QEvent.KeyPress, key, Qt.NoModifier)
+        k_ev.ignore()
+        QApplication.sendEvent(canvas, k_ev)
+        assert k_ev.isAccepted()
+    assert [(p.x(), p.y()) for p in orig_shape.points] == orig_pts
+    assert list(canvas.shapes) == before_shapes
+
     # Non-bypass guards while prompt_mode is True (each assertion kills its corresponding guard)
     monkeypatch.setattr(w.label_dialog, 'pop_up', lambda *a, **kw: 'HACKED')
     w.label_list.setCurrentRow(0)

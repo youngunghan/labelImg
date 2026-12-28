@@ -837,8 +837,7 @@ class Canvas(QWidget):
                 self.samPromptCancelled.emit()
             elif key == Qt.Key_Return:
                 self.samPromptAccepted.emit()
-            else:
-                ev.ignore()
+            ev.accept()
             return
         if key == Qt.Key_Backspace and self.current is not None and self.current.shape_type == Shape.POLYGON:
             if len(self.current) <= 1:
