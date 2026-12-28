@@ -1722,6 +1722,8 @@ class MainWindow(QMainWindow, WindowMixin):
     @staticmethod
     def _shape_geometry_key(shape):
         if shape.shape_type == Shape.RECT:
+            if not shape.points:
+                return (Shape.RECT, ())
             return MainWindow._shape_bounds(shape)
         return (shape.shape_type, tuple((p.x(), p.y()) for p in shape.points))
 
@@ -2035,8 +2037,19 @@ class MainWindow(QMainWindow, WindowMixin):
             self.canvas.select_shape(shape)
             return self._annotation_save_error(
                 'Unsupported shape type "%s" for COCO format.' % shape.shape_type, autosave)
+        pts = data['points']
+        if not pts or any(_safe_finite_float(x) is None or _safe_finite_float(y) is None for x, y in pts):
+            self.shapes_to_items[shape].setCheckState(Qt.Checked)
+            self.canvas.select_shape(shape)
+            return self._annotation_save_error(
+                'Box "%s" must have finite coordinates.' % shape.label, autosave)
         bounds = self._shape_bounds(shape)
-        x_min, y_min, x_max, y_max = LabelFile.convert_points_to_bnd_box(data['points'])
+        if not (math.isfinite(bounds[2] - bounds[0]) and math.isfinite(bounds[3] - bounds[1])):
+            self.shapes_to_items[shape].setCheckState(Qt.Checked)
+            self.canvas.select_shape(shape)
+            return self._annotation_save_error(
+                'Box "%s" must have finite coordinates.' % shape.label, autosave)
+        x_min, y_min, x_max, y_max = LabelFile.convert_points_to_bnd_box(pts)
         width, height = x_max - x_min, y_max - y_min
         if width < 1 or height < 1:
             reason = 'in this format'

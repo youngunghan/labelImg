@@ -742,6 +742,28 @@ def test_mainwindow_interior_vertex_edit_baseline_and_retry(dataset, open_sessio
     w.canvas.shapes.remove(line_shape)
     w.remove_label(line_shape)
 
+    # Empty RECT and NaN-coordinate RECT must fail cleanly before overwrite guard
+    empty_rect = Shape(label='empty', shape_type=Shape.RECT)
+    w.canvas.shapes.append(empty_rect)
+    w.add_label(empty_rect)
+    assert not w.save_file()
+    assert guard_calls == []
+    assert target.read_bytes() == before_bytes
+    w.canvas.shapes.remove(empty_rect)
+    w.remove_label(empty_rect)
+
+    nan_rect = Shape(label='nanrect', shape_type=Shape.RECT)
+    for x, y in ((10.0, 10.0), (float('nan'), 1.0), (20.0, 20.0), (10.0, 20.0)):
+        nan_rect.add_point(QPointF(x, y))
+    nan_rect.close()
+    w.canvas.shapes.append(nan_rect)
+    w.add_label(nan_rect)
+    assert not w.save_file()
+    assert guard_calls == []
+    assert target.read_bytes() == before_bytes
+    w.canvas.shapes.remove(nan_rect)
+    w.remove_label(nan_rect)
+
     # Failed-save retry with valid edit publishes cleanly and invokes _guard_annotation_save
     w.set_dirty()
     assert w.save_file()
