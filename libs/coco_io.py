@@ -760,7 +760,8 @@ def _classify(row, names):
                     r_min_x, r_min_y = min(xs), min(ys)
                     rbw, rbh = max(xs) - r_min_x, max(ys) - r_min_y
                     if (math.isfinite(rbw) and math.isfinite(rbh)
-                            and math.isfinite(r_min_x + rbw) and math.isfinite(r_min_y + rbh)):
+                            and math.isfinite(r_min_x + rbw) and math.isfinite(r_min_y + rbh)
+                            and math.isfinite(_polygon_area_floats(pts))):
                         return False, label, pts, 'polygon', None
 
     # 2. Native single keypoint/point (zero-size bbox at [kx, ky], v in (1, 2)).

@@ -492,6 +492,12 @@ def test_coco_classify_and_validate_edge_cases(tmp_path):
          'segmentation': [[-1e308, 0, 1e308, 0, 0, 10]]}, names)
     assert label == 'person' and pts is not None and stype == 'rectangle' and vis is None
 
+    # (h) Finite extents with overflowing polygon area fall back to 'rectangle'
+    _, label, pts, stype, vis = _classify(
+        {'id': 18, 'image_id': 1, 'category_id': 1, 'bbox': [0, 0, 1e200, 1e200],
+         'segmentation': [[0, 0, 1e200, 0, 1e200, 1e200, 0, 1e200]]}, names)
+    assert label == 'person' and pts is not None and stype == 'rectangle' and vis is None
+
 
 def test_coco_writer_polygon_and_point_validation(tmp_path):
     img_path = tmp_path / 'a.png'
