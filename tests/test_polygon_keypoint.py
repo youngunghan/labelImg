@@ -683,27 +683,57 @@ def test_mainwindow_interior_vertex_edit_baseline_and_retry(dataset, open_sessio
     saved2 = _read_json(target)['annotations'][0]
     assert saved2['segmentation'] == [[10.0, 10.0, 50.0, 10.0, 50.0, 50.0, 10.0, 50.0]]
 
+    # Spy on _guard_annotation_save to verify invalid edited/new COCO shapes fail BEFORE overwrite prompt.
+    guard_calls = []
+    orig_guard = w._guard_annotation_save
+    monkeypatch.setattr(w, '_guard_annotation_save', lambda *a, **kw: (guard_calls.append(a), orig_guard(*a, **kw))[1])
+
     # Failed save (dragging vertex across edge -> self-intersecting) leaves disk & baseline intact
     before_bytes = target.read_bytes()
     poly.points[1] = QPointF(25, 65)
     w.set_dirty()
     assert not w.save_file()
+    assert guard_calls == []
     assert target.read_bytes() == before_bytes
     assert w._coco_context.records[poly].geometry_key == (
         Shape.POLYGON, ((10.0, 10.0), (50.0, 10.0), (50.0, 50.0), (10.0, 50.0)))
 
-    # Overflowing bbox extent rejected, disk & baseline intact
+    # Overflowing bbox extent rejected before overwrite guard, disk & baseline intact
     poly.points[1] = QPointF(1e308, 0.0)
     poly.points[0] = QPointF(-1e308, 0.0)
     poly.points[2] = QPointF(1e308, 1e-308)
     poly.points[3] = QPointF(-1e308, 1e-308)
     assert not w.save_file()
+    assert guard_calls == []
     assert target.read_bytes() == before_bytes
 
-    # Failed-save retry with valid edit publishes cleanly
+    # Restore valid polygon, then test newly added <1px COCO rect and invalid NaN point fail before guard
     poly.points = [QPointF(10, 10), QPointF(42, 10), QPointF(50, 50), QPointF(10, 50)]
+    tiny_rect = Shape(label='tiny', shape_type=Shape.RECT)
+    for x, y in ((30, 0), (70, 0), (70, 0.4), (30, 0.4)):
+        tiny_rect.add_point(QPointF(x, y))
+    tiny_rect.close()
+    w.canvas.shapes.append(tiny_rect)
+    w.add_label(tiny_rect)
+    assert not w.save_file()
+    assert guard_calls == []
+    assert target.read_bytes() == before_bytes
+    w.canvas.shapes.remove(tiny_rect)
+    w.remove_label(tiny_rect)
+
+    bad_pt = _point_shape('badpt', float('nan'), 1.0)
+    w.canvas.shapes.append(bad_pt)
+    w.add_label(bad_pt)
+    assert not w.save_file()
+    assert guard_calls == []
+    assert target.read_bytes() == before_bytes
+    w.canvas.shapes.remove(bad_pt)
+    w.remove_label(bad_pt)
+
+    # Failed-save retry with valid edit publishes cleanly and invokes _guard_annotation_save
     w.set_dirty()
     assert w.save_file()
+    assert len(guard_calls) == 1
     saved3 = _read_json(target)['annotations'][0]
     assert saved3['segmentation'] == [[10.0, 10.0, 42.0, 10.0, 50.0, 50.0, 10.0, 50.0]]
 
