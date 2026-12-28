@@ -695,10 +695,14 @@ class _ClassifyMoves(list):
         raw_attempted = record.get('undo_attempted', [])
         if not isinstance(raw_attempted, list) or not all(isinstance(p, str) for p in raw_attempted):
             return None
-        canonical_attempted = {
-            dst_key_to_dst.get(os.path.normcase(os.path.abspath(p)), p)
-            for p in raw_attempted
-        }
+        canonical_attempted = set()
+        for p in raw_attempted:
+            if not os.path.isabs(p):
+                return None
+            pkey = os.path.normcase(os.path.abspath(p))
+            if pkey not in dst_key_to_dst:
+                return None
+            canonical_attempted.add(dst_key_to_dst[pkey])
 
         raw_dict = record.get('copied_dictionary')
         copied_dictionary = None
@@ -4888,6 +4892,18 @@ class MainWindow(QMainWindow, WindowMixin):
             (d, s) for d, s in moves
             if os.path.normcase(os.path.abspath(d)) in img_dest_keys
         ]
+        reconciled_active_confirmed = False
+        if self.dirty and self.file_path and (moves.state == 'in_progress' or moves.unresolved):
+            active_key = os.path.normcase(os.path.abspath(self.file_path))
+            reconciled_dest_keys = {
+                os.path.normcase(os.path.abspath(d))
+                for d, s in prev_img_pairs
+                if _classify_move_restored(d, s, moves.fingerprints.get(d))
+            }
+            if active_key in reconciled_dest_keys:
+                if not self.may_continue():
+                    return
+                reconciled_active_confirmed = True
 
         def _sync_reconciled_images():
             reconciled_pairs = [
@@ -4898,7 +4914,7 @@ class MainWindow(QMainWindow, WindowMixin):
                 return
             removed_norm = {os.path.normcase(os.path.abspath(d)) for d, _s in reconciled_pairs}
             active_key = os.path.normcase(os.path.abspath(self.file_path)) if self.file_path else None
-            if active_key in removed_norm and self.dirty:
+            if active_key in removed_norm and self.dirty and not reconciled_active_confirmed:
                 if not self.may_continue():
                     removed_norm = removed_norm - {active_key}
             listed_removed = [

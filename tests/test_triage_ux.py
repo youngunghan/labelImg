@@ -847,6 +847,16 @@ def test_from_record_rejects_invalid_image_destinations():
         'image_destinations': [],
         'image_count': 0,
     }) is None
+    assert limg._ClassifyMoves.from_record({
+        **rec_base,
+        'image_destinations': [img_dst],
+        'undo_attempted': ['a.png'],
+    }) is None
+    assert limg._ClassifyMoves.from_record({
+        **rec_base,
+        'image_destinations': [img_dst],
+        'undo_attempted': [os.path.join(dest, 'unknown.png')],
+    }) is None
     assert limg._ClassifyMoves.from_record({**rec_base, 'image_destinations': [img_dst]}) is not None
 
 
@@ -2302,6 +2312,15 @@ def test_reconciled_undo_prompts_before_removing_dirty_active_dest(tmp_path, mon
         assert prompts == ['prompt']
         assert win.file_path == str(dst_a) and win.dirty
         assert _canvas_labels(win) == ['dirty_dest']
+        assert len(win.classify_history) == 1
+
+        prompts2 = []
+        _answer_prompt(monkeypatch, prompts2, QMessageBox.No)
+        win.undo_classify()
+        assert prompts2 == ['prompt']
+        assert str(dst_a) not in win.m_img_list
+        assert win.file_path is None
+        assert not win.classify_history
     finally:
         win._settings_reset_in_progress = True
         win.close()
