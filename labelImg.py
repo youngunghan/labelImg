@@ -728,14 +728,15 @@ def _classify_move_restored(destination, original, expected_fp=None):
     return _is_regular_non_symlink(original)
 
 
-_OCCUPIED_UNRESOLVED_REASONS = (
+_RECHECKABLE_UNRESOLVED_REASONS = (
     'original path occupied while verified destination survives',
     'both source and destination exist (non-destructive retention)',
+    'live validation failed before eviction',
 )
 
 
 def _recheck_occupied_unresolved(entry):
-    """Clear occupied-original unresolved items once src is absent and dst matches fingerprint."""
+    """Clear recheckable unresolved items once src is absent and dst matches fingerprint."""
     if not entry.unresolved:
         return False
     if (_chain_has_symlink_or_reparse(entry.source_dir) is not None
@@ -755,7 +756,7 @@ def _recheck_occupied_unresolved(entry):
             os.path.normcase(os.path.abspath(u['dest'])),
             os.path.normcase(os.path.abspath(u['src'])),
         )
-        pair = move_pairs.get(key) if reason in _OCCUPIED_UNRESOLVED_REASONS else None
+        pair = move_pairs.get(key) if reason in _RECHECKABLE_UNRESOLVED_REASONS else None
         if pair is not None:
             dst, src = pair
             fp = entry.fingerprints.get(dst)
@@ -3702,19 +3703,32 @@ class MainWindow(QMainWindow, WindowMixin):
     def _serialize_classify_history(self):
         return [m.to_record() for m in self.classify_history]
 
-    def _is_entry_live_evictable(self, entry):
-        """Return True iff entry is committed, has no unresolved pairs, and live FS checks pass."""
-        if entry.is_protected or not entry:
-            return False
+    def _find_eviction_blocker(self, entry):
+        """Return the actual failing (dst, src) pair blocking eviction, or None if evictable."""
+        if not entry:
+            return (entry.dest_dir, entry.source_dir)
+        if (_chain_has_symlink_or_reparse(entry.source_dir) is not None
+                or _chain_has_symlink_or_reparse(entry.dest_dir) is not None
+                or not os.path.isdir(entry.source_dir)
+                or not os.path.isdir(entry.dest_dir)):
+            return entry[0]
         for dst, src in entry:
             if _validate_dir_binding(dst, entry.dest_dir) is not None:
-                return False
+                return (dst, src)
             if _validate_dir_binding(src, entry.source_root_for(src)) is not None:
-                return False
+                return (dst, src)
             fp = entry.fingerprints.get(dst)
-            if not fp or not _matches_fingerprint(dst, fp) or os.path.lexists(src):
-                return False
-        return True
+            if (not _is_valid_fp(fp)
+                    or not os.path.lexists(dst)
+                    or not _is_regular_non_symlink(dst)
+                    or not _matches_fingerprint(dst, fp)
+                    or os.path.lexists(src)):
+                return (dst, src)
+        return None
+
+    def _is_entry_live_evictable(self, entry):
+        """Return True iff entry is committed, has no unresolved pairs, and live FS checks pass."""
+        return not entry.is_protected and self._find_eviction_blocker(entry) is None
 
     def _enforce_classify_history_limit(self, history, *, incoming_protected=False):
         """Evict only oldest non-protected, live-verified committed entries up to cap.
@@ -3726,17 +3740,35 @@ class MainWindow(QMainWindow, WindowMixin):
         while len(items) > cap:
             evict_idx = None
             for i, entry in enumerate(items):
+                if entry.state == 'committed' and entry.unresolved:
+                    _recheck_occupied_unresolved(entry)
                 if entry.is_protected:
                     continue
-                if self._is_entry_live_evictable(entry):
+                blocker = self._find_eviction_blocker(entry)
+                if blocker is None:
                     evict_idx = i
                     break
-                # Live validation failed: protect this entry from silent eviction.
-                entry.unresolved.append({
-                    'dest': entry[0][0] if entry else '',
-                    'src': entry[0][1] if entry else '',
-                    'reason': 'live validation failed before eviction',
-                })
+                b_dst, b_src = blocker
+                b_reason = 'live validation failed before eviction'
+                b_key = (
+                    os.path.normcase(os.path.abspath(b_dst)),
+                    os.path.normcase(os.path.abspath(b_src)),
+                    b_reason,
+                )
+                existing_keys = {
+                    (
+                        os.path.normcase(os.path.abspath(u['dest'])),
+                        os.path.normcase(os.path.abspath(u['src'])),
+                        u.get('reason', ''),
+                    )
+                    for u in entry.unresolved
+                }
+                if b_key not in existing_keys:
+                    entry.unresolved.append({
+                        'dest': b_dst,
+                        'src': b_src,
+                        'reason': b_reason,
+                    })
             if evict_idx is None:
                 if incoming_protected:
                     return items, (
@@ -3790,7 +3822,20 @@ class MainWindow(QMainWindow, WindowMixin):
                     continue
 
                 kept_pairs = []
-                unresolved = list(entry.unresolved)
+                reconciled_pair_keys = {
+                    (os.path.normcase(os.path.abspath(d)), os.path.normcase(os.path.abspath(s)))
+                    for d, s in entry
+                }
+                unresolved = [
+                    u for u in entry.unresolved
+                    if not (
+                        (
+                            os.path.normcase(os.path.abspath(u['dest'])),
+                            os.path.normcase(os.path.abspath(u['src'])),
+                        ) in reconciled_pair_keys
+                        and u.get('reason', '') in _RECHECKABLE_UNRESOLVED_REASONS
+                    )
+                ]
                 for dst, src in entry:
                     dst_bind_err = _validate_dir_binding(dst, entry.dest_dir)
                     src_bind_err = _validate_dir_binding(src, entry.source_root_for(src))
@@ -3837,7 +3882,18 @@ class MainWindow(QMainWindow, WindowMixin):
                     p for p in entry.undo_attempted
                     if os.path.normcase(os.path.abspath(p)) in kept_dst_keys
                 }
-                entry.unresolved = unresolved
+                deduped_unresolved = []
+                seen_unresolved = set()
+                for u in unresolved:
+                    ukey = (
+                        os.path.normcase(os.path.abspath(u['dest'])),
+                        os.path.normcase(os.path.abspath(u['src'])),
+                        u.get('reason', ''),
+                    )
+                    if ukey not in seen_unresolved:
+                        seen_unresolved.add(ukey)
+                        deduped_unresolved.append(u)
+                entry.unresolved = deduped_unresolved
                 _recheck_occupied_unresolved(entry)
                 if entry.unresolved:
                     for u in entry.unresolved:

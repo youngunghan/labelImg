@@ -988,3 +988,122 @@ def test_undo_discard_keeps_dirty_when_wal_checkpoint_fails(tmp_path, open_sessi
     assert win.dirty is True
     assert _canvas_labels(win) == ['unsaved_edit']
     assert session.errors and 'undo journal' in session.errors[-1][1].lower()
+
+
+# ---------------------------------------------------------------------------
+# Regression tests for Codex L3 review round 4 (findings #1-#2)
+# ---------------------------------------------------------------------------
+
+def test_eviction_blocker_records_actual_failing_pair_and_recovers(tmp_path, open_session):
+    root = tmp_path / 'photos'
+    dest = root.with_name('photos_good')
+    a, b = _make_images(root, 'a.png', 'b.png')
+    a_bytes = a.read_bytes()
+    b_bytes = b.read_bytes()
+    a_fp = _fp(a)
+    b_fp = _fp(b)
+    dest.mkdir()
+    dst_a = dest / 'a.png'
+    dst_b = dest / 'b.png'
+    dst_a.write_bytes(a_bytes)
+    a.unlink()
+    b.unlink()
+    # dst_b is temporarily missing; dst_a is completely valid.
+
+    session = open_session(root, root)
+    win = session.window
+    entry = limg._ClassifyMoves(
+        [(str(dst_a), str(a)), (str(dst_b), str(b))],
+        state='committed',
+        target='good',
+        source_dir=str(root),
+        dest_dir=str(dest),
+        src_roots={str(a): str(root), str(b): str(root)},
+        image_count=2,
+        image_destinations=[str(dst_a), str(dst_b)],
+        fingerprints={str(dst_a): a_fp, str(dst_b): b_fp},
+    )
+    cap = limg.MAX_PERSISTED_CLASSIFY_HISTORY
+    padding = [
+        limg._ClassifyMoves(
+            [(str(dest / ('pad_%d.png' % i)), str(root / ('pad_%d.png' % i)))],
+            state='in_progress',
+            target='good',
+            source_dir=str(root),
+            dest_dir=str(dest),
+            image_count=0,
+            image_destinations=[],
+        )
+        for i in range(cap)
+    ]
+    trimmed, blocked = win._enforce_classify_history_limit([entry, *padding], incoming_protected=True)
+    assert blocked is not None
+    assert entry in trimmed
+    assert len(entry.unresolved) == 1
+    assert entry.unresolved[0]['dest'] == str(dst_b)
+    assert entry.unresolved[0]['src'] == str(b)
+    assert entry.unresolved[0]['reason'] == 'live validation failed before eviction'
+
+    # Restore dst_b with valid bytes -> re-check clears blocker and allows eviction.
+    dst_b.write_bytes(b_bytes)
+    trimmed2, blocked2 = win._enforce_classify_history_limit([entry, *padding], incoming_protected=True)
+    assert blocked2 is None
+    assert entry not in trimmed2
+    assert not entry.unresolved
+
+
+def test_startup_reconciliation_deduplicates_and_clears_stale_collision(tmp_path, monkeypatch):
+    root = tmp_path / 'photos'
+    dest = root.with_name('photos_good')
+    (src,) = _make_images(root, 'a.png')
+    payload = src.read_bytes()
+    fp = _fp(src)
+    dest.mkdir()
+    dst = dest / 'a.png'
+    dst.write_bytes(payload)
+
+    settings_file = tmp_path / '.labelImgSettings.pkl'
+    settings_file.write_bytes(pickle.dumps({
+        SETTING_CLASSIFY_HISTORY: [{
+            'state': 'in_progress',
+            'moves': [[str(dst), str(src)]],
+            'target': 'good',
+            'source_dir': str(root),
+            'dest_dir': str(dest),
+            'src_roots': {str(src): str(root)},
+            'image_count': 1,
+            'image_destinations': [str(dst)],
+            'fingerprints': {str(dst): fp},
+            'undo_attempted': [],
+            'unresolved': [],
+            'copied_dictionary': None,
+        }],
+    }))
+
+    # Restart #1: creates exactly 1 unresolved collision item.
+    win1 = _open_with_settings(tmp_path, root, monkeypatch)
+    try:
+        assert len(win1.classify_history) == 1
+        assert len(win1.classify_history[0].unresolved) == 1
+    finally:
+        win1._settings_reset_in_progress = True
+        win1.close()
+
+    # Restart #2: must NOT duplicate the unresolved item.
+    win2 = _open_with_settings(tmp_path, root, monkeypatch)
+    try:
+        assert len(win2.classify_history) == 1
+        assert len(win2.classify_history[0].unresolved) == 1
+    finally:
+        win2._settings_reset_in_progress = True
+        win2.close()
+
+    # User removes destination copy keeping verified source -> Restart #3 clears cleanly.
+    dst.unlink()
+    win3 = _open_with_settings(tmp_path, root, monkeypatch)
+    try:
+        assert not win3.classify_history
+        assert src.read_bytes() == payload
+    finally:
+        win3.dirty = False
+        win3.close()
