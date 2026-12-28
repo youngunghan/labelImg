@@ -221,6 +221,7 @@ class _SharedSidecarConfirmation:
 
 MAX_PERSISTED_CLASSIFY_HISTORY = 200
 _FILE_ATTRIBUTE_REPARSE_POINT = 0x0400
+_IO_REPARSE_TAG_NAME_SURROGATE = 0x20000000
 _SHA256_RE = re.compile(r'^[0-9a-f]{64}$')
 _CLASSIFY_WAL_STATES = ('in_progress', 'committed', 'undoing')
 
@@ -229,23 +230,39 @@ class _MoveHaltError(Exception):
     """Raised when a move encounters a state requiring immediate halt with no further moves."""
 
 
+def _is_symlink_or_reparse_stat(info, *, from_fstat=False):
+    if stat.S_ISLNK(info.st_mode):
+        return True
+    attrs = getattr(info, 'st_file_attributes', 0)
+    if not (attrs & _FILE_ATTRIBUTE_REPARSE_POINT):
+        return False
+    tag = getattr(info, 'st_reparse_tag', None)
+    if tag:
+        return bool(tag & _IO_REPARSE_TAG_NAME_SURROGATE)
+    # On Windows os.fstat(fd) leaves st_reparse_tag == 0 even for non-surrogate
+    # cloud placeholders, whereas os.lstat(path) populates the real tag.
+    return not from_fstat
+
+
 def _is_symlink_or_reparse(path):
     try:
         info = os.lstat(path)
     except OSError:
         return False
-    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, 'st_file_attributes', 0) & _FILE_ATTRIBUTE_REPARSE_POINT)
+    return _is_symlink_or_reparse_stat(info)
 
 
-def _chain_has_symlink_or_reparse(path):
+def _relative_chain_has_symlink_or_reparse(path, root):
+    abs_root = os.path.normcase(os.path.abspath(root))
     current = os.path.abspath(path)
-    while True:
+    while os.path.normcase(current) != abs_root:
         if os.path.lexists(current) and _is_symlink_or_reparse(current):
             return current
         parent = os.path.dirname(current)
         if parent == current:
-            return None
+            return current
         current = parent
+    return None
 
 
 def _is_regular_non_symlink(path):
@@ -253,7 +270,7 @@ def _is_regular_non_symlink(path):
         info = os.lstat(path)
     except OSError:
         return False
-    if stat.S_ISLNK(info.st_mode) or bool(getattr(info, 'st_file_attributes', 0) & _FILE_ATTRIBUTE_REPARSE_POINT):
+    if _is_symlink_or_reparse_stat(info):
         return False
     return stat.S_ISREG(info.st_mode)
 
@@ -267,7 +284,7 @@ def _file_fingerprint(path):
     fd = os.open(path, flags)
     try:
         st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode) or bool(getattr(st, 'st_file_attributes', 0) & _FILE_ATTRIBUTE_REPARSE_POINT):
+        if not stat.S_ISREG(st.st_mode) or _is_symlink_or_reparse_stat(st, from_fstat=True):
             raise OSError('Not a regular non-symlink file: %s' % path)
         while True:
             chunk = os.read(fd, 65536)
@@ -305,12 +322,13 @@ def _validate_dir_binding(path, root):
     """Return error string if root/path escape or traverse symlinks/reparse points, else None."""
     if not os.path.isabs(root) or not os.path.isabs(path):
         return 'Non-absolute path binding: %s / %s' % (path, root)
-    bad = _chain_has_symlink_or_reparse(root)
-    if bad is not None:
-        return 'Symlink or reparse point in directory chain: %s' % bad
+    if '..' in path.replace('\\', '/').split('/'):
+        return 'Relative parent segment in path: %s' % path
     if not os.path.isdir(root):
         return 'Directory missing or not a directory: %s' % root
-    bad_path = _chain_has_symlink_or_reparse(path)
+    if not _lexically_within(path, root):
+        return 'Path escapes bound directory "%s": %s' % (root, path)
+    bad_path = _relative_chain_has_symlink_or_reparse(path, root)
     if bad_path is not None:
         return 'Symlink or reparse point in path chain: %s' % bad_path
     real_root = os.path.normcase(os.path.realpath(root))
@@ -337,12 +355,10 @@ def _move_file_exclusive(src, dst, expected_fp=None):
     Trust boundary: single-user local desktop workspace (matches libs/build_resources.py).
     Raises _MoveHaltError if symlink/reparse is detected or owned cleanup fails.
     """
-    bad_src = _chain_has_symlink_or_reparse(src)
-    if bad_src is not None:
-        raise _MoveHaltError('Symlink or reparse point detected at source path: %s' % bad_src)
-    bad_dst = _chain_has_symlink_or_reparse(os.path.dirname(dst))
-    if bad_dst is not None:
-        raise _MoveHaltError('Symlink or reparse point detected at destination parent: %s' % bad_dst)
+    if _is_symlink_or_reparse(src):
+        raise _MoveHaltError('Symlink or reparse point detected at source path: %s' % src)
+    if os.path.lexists(dst) and _is_symlink_or_reparse(dst):
+        raise _MoveHaltError('Symlink or reparse point detected at destination path: %s' % dst)
     if not _is_regular_non_symlink(src):
         raise OSError('Source is missing or not a regular file: %s' % src)
     if expected_fp is not None and not _matches_fingerprint(src, expected_fp):
@@ -930,15 +946,40 @@ def _classify_move_restored(destination, original, expected_fp=None):
     return _is_regular_non_symlink(original)
 
 
+def _lstat_state(path):
+    """Return ('ok', stat_result), ('missing', None), or ('error', OSError)."""
+    try:
+        return 'ok', os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return 'missing', None
+    except OSError as err:
+        return 'error', err
+
+
+def _pair_eviction_blocker(entry, dst, src):
+    """Return True iff a committed pair has a live conflict, escape, or unreadable error."""
+    bound_src_root = entry.source_root_for(src)
+    if not _lexically_within(dst, entry.dest_dir) or not _lexically_within(src, bound_src_root):
+        return True
+    dst_state, dst_st = _lstat_state(dst)
+    src_state, _src_st = _lstat_state(src)
+    if dst_state == 'error' or src_state == 'error':
+        return True
+    if dst_state == 'ok' and src_state == 'ok':
+        return True
+    if dst_state == 'ok':
+        if _validate_dir_binding(dst, entry.dest_dir) is not None or _is_symlink_or_reparse_stat(dst_st):
+            return True
+    return False
+
+
 def _recheck_occupied_unresolved(entry):
     """Clear unresolved items once live FS state resolves them back to a verified pair."""
     if not entry.unresolved:
         return False
-    if (_chain_has_symlink_or_reparse(entry.source_dir) is not None
-            or _chain_has_symlink_or_reparse(entry.dest_dir) is not None
-            or not os.path.isdir(entry.source_dir)
-            or not os.path.isdir(entry.dest_dir)):
-        return False
+    src_dir_state, _ = _lstat_state(entry.source_dir)
+    dst_dir_state, _ = _lstat_state(entry.dest_dir)
+    dirs_ok = os.path.isdir(entry.source_dir) and os.path.isdir(entry.dest_dir)
     move_pairs = {
         (os.path.normcase(os.path.abspath(d)), os.path.normcase(os.path.abspath(s))): (d, s)
         for d, s in entry
@@ -954,29 +995,37 @@ def _recheck_occupied_unresolved(entry):
         pair = move_pairs.get(key)
         if pair is not None:
             dst, src = pair
-            fp = entry.fingerprints.get(dst)
-            bindings_ok = (
-                _validate_dir_binding(dst, entry.dest_dir) is None
-                and _validate_dir_binding(src, entry.source_root_for(src)) is None
-                and _is_valid_fp(fp)
-            )
-            if (bindings_ok
-                    and not _path_maybe_exists(src)
-                    and os.path.lexists(dst)
-                    and _is_regular_non_symlink(dst)
-                    and _matches_fingerprint(dst, fp)):
+            if (entry.state == 'committed'
+                    and u.get('reason') == 'live validation failed before eviction'
+                    and src_dir_state != 'error'
+                    and dst_dir_state != 'error'
+                    and not _pair_eviction_blocker(entry, dst, src)):
                 cleared = True
                 continue
-            if (bindings_ok
-                    and (entry.state == 'in_progress'
-                         or (entry.state == 'undoing' and dst in entry.undo_attempted))
-                    and not _path_maybe_exists(dst)
-                    and os.path.lexists(src)
-                    and _is_regular_non_symlink(src)
-                    and _matches_fingerprint(src, fp)):
-                removed_dst_keys.add(os.path.normcase(os.path.abspath(dst)))
-                cleared = True
-                continue
+            if dirs_ok:
+                fp = entry.fingerprints.get(dst)
+                bindings_ok = (
+                    _validate_dir_binding(dst, entry.dest_dir) is None
+                    and _validate_dir_binding(src, entry.source_root_for(src)) is None
+                    and _is_valid_fp(fp)
+                )
+                if (bindings_ok
+                        and not _path_maybe_exists(src)
+                        and os.path.lexists(dst)
+                        and _is_regular_non_symlink(dst)
+                        and _matches_fingerprint(dst, fp)):
+                    cleared = True
+                    continue
+                if (bindings_ok
+                        and (entry.state == 'in_progress'
+                             or (entry.state == 'undoing' and dst in entry.undo_attempted))
+                        and not _path_maybe_exists(dst)
+                        and os.path.lexists(src)
+                        and _is_regular_non_symlink(src)
+                        and _matches_fingerprint(src, fp)):
+                    removed_dst_keys.add(os.path.normcase(os.path.abspath(dst)))
+                    cleared = True
+                    continue
         remaining.append(u)
     if removed_dst_keys:
         entry[:] = [
@@ -1004,11 +1053,7 @@ def _reconcile_classify_entry(entry):
     """
     notices = []
     dir_err = None
-    if _chain_has_symlink_or_reparse(entry.source_dir) is not None:
-        dir_err = 'symlink/reparse in source_dir "%s"' % entry.source_dir
-    elif _chain_has_symlink_or_reparse(entry.dest_dir) is not None:
-        dir_err = 'symlink/reparse in dest_dir "%s"' % entry.dest_dir
-    elif not os.path.isdir(entry.source_dir) or not os.path.isdir(entry.dest_dir):
+    if not os.path.isdir(entry.source_dir) or not os.path.isdir(entry.dest_dir):
         if (os.path.isdir(entry.source_dir)
                 and not _path_maybe_exists(entry.dest_dir)
                 and not entry.unresolved
@@ -4125,22 +4170,12 @@ class MainWindow(QMainWindow, WindowMixin):
         """Return the actual failing (dst, src) pair blocking eviction, or None if evictable."""
         if not entry:
             return (entry.dest_dir, entry.source_dir)
-        if (_chain_has_symlink_or_reparse(entry.source_dir) is not None
-                or _chain_has_symlink_or_reparse(entry.dest_dir) is not None
-                or not os.path.isdir(entry.source_dir)
-                or not os.path.isdir(entry.dest_dir)):
+        src_dir_state, _ = _lstat_state(entry.source_dir)
+        dst_dir_state, _ = _lstat_state(entry.dest_dir)
+        if src_dir_state == 'error' or dst_dir_state == 'error':
             return entry[0]
         for dst, src in entry:
-            if _validate_dir_binding(dst, entry.dest_dir) is not None:
-                return (dst, src)
-            if _validate_dir_binding(src, entry.source_root_for(src)) is not None:
-                return (dst, src)
-            fp = entry.fingerprints.get(dst)
-            if (not _is_valid_fp(fp)
-                    or not _path_maybe_exists(dst)
-                    or not _is_regular_non_symlink(dst)
-                    or not _matches_fingerprint(dst, fp)
-                    or _path_maybe_exists(src)):
+            if _pair_eviction_blocker(entry, dst, src):
                 return (dst, src)
         return None
 
@@ -4563,12 +4598,6 @@ class MainWindow(QMainWindow, WindowMixin):
         if _path_is_within(os.path.realpath(dest_dir), os.path.realpath(base)):
             report_refusal(escape('Destination "%s" is inside the opened image directory.' % dest_dir, quote=False))
             return
-        if _chain_has_symlink_or_reparse(base) is not None:
-            report_refusal(escape('Opened directory contains a symlink or reparse point: "%s".' % base, quote=False))
-            return
-        if _chain_has_symlink_or_reparse(dest_dir) is not None:
-            report_refusal(escape('Destination contains a symlink or reparse point: "%s".' % dest_dir, quote=False))
-            return
 
         # 4. Re-collect sidecars after potential autosave and process confirmations.
         image_plans = []
@@ -4694,17 +4723,19 @@ class MainWindow(QMainWindow, WindowMixin):
                 img_dst = os.path.join(dest_dir, new_stem + img_ext)
                 image_destinations.append(img_dst)
                 for src_path, ext in [(plan['src'], img_ext), *plan['labels']]:
-                    if _chain_has_symlink_or_reparse(src_path) is not None:
-                        raise ValueError('Refusing to move symlink/reparse path: "%s".' % src_path)
+                    if _lexically_within(src_path, base):
+                        bound_root = os.path.abspath(base)
+                    elif self.default_save_dir and _lexically_within(src_path, self.default_save_dir):
+                        bound_root = os.path.abspath(self.default_save_dir)
+                    else:
+                        bound_root = os.path.dirname(os.path.abspath(src_path))
+                    bind_err = _validate_dir_binding(src_path, bound_root)
+                    if bind_err is not None:
+                        raise ValueError('Refusing to move symlink/reparse path: "%s" (%s).' % (src_path, bind_err))
                     dst_path = os.path.join(dest_dir, new_stem + ext)
                     planned_pairs.append((dst_path, src_path))
                     fingerprints[dst_path] = _file_fingerprint(src_path)
-                    if _lexically_within(src_path, base):
-                        src_roots[src_path] = os.path.abspath(base)
-                    elif self.default_save_dir and _lexically_within(src_path, self.default_save_dir):
-                        src_roots[src_path] = os.path.abspath(self.default_save_dir)
-                    else:
-                        src_roots[src_path] = os.path.dirname(os.path.abspath(src_path))
+                    src_roots[src_path] = bound_root
         except (OSError, ValueError) as error:
             _cleanup_dest_dir()
             report_refusal(escape(str(error), quote=False))
@@ -5360,10 +5391,6 @@ class MainWindow(QMainWindow, WindowMixin):
             return
 
         def preflight():
-            if _chain_has_symlink_or_reparse(moves.source_dir) is not None:
-                raise OSError('Symlink or reparse point in source directory: %s' % moves.source_dir)
-            if _chain_has_symlink_or_reparse(moves.dest_dir) is not None:
-                raise OSError('Symlink or reparse point in destination directory: %s' % moves.dest_dir)
             if not os.path.isdir(moves.source_dir) or not os.path.isdir(moves.dest_dir):
                 raise OSError('Recorded source or destination directory is missing.')
             pending = []

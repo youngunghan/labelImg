@@ -3,6 +3,7 @@
 import hashlib
 import os
 import pickle
+import subprocess
 import sys
 from pathlib import Path
 from unittest import mock
@@ -1025,9 +1026,9 @@ def test_eviction_blocker_records_actual_failing_pair_and_recovers(tmp_path, ope
     dst_a = dest / 'a.png'
     dst_b = dest / 'b.png'
     dst_a.write_bytes(a_bytes)
+    dst_b.write_bytes(b_bytes)
     a.unlink()
-    b.unlink()
-    # dst_b is temporarily missing; dst_a is completely valid.
+    # Live conflict on pair b: both dst_b and b exist simultaneously.
 
     session = open_session(root, root)
     win = session.window
@@ -1063,8 +1064,8 @@ def test_eviction_blocker_records_actual_failing_pair_and_recovers(tmp_path, ope
     assert entry.unresolved[0]['src'] == str(b)
     assert entry.unresolved[0]['reason'] == 'live validation failed before eviction'
 
-    # Restore dst_b with valid bytes -> re-check clears blocker and allows eviction.
-    dst_b.write_bytes(b_bytes)
+    # Resolve duplicate source b -> re-check clears blocker and allows eviction.
+    b.unlink()
     trimmed2, blocked2 = win._enforce_classify_history_limit([entry, *padding], incoming_protected=True)
     assert blocked2 is None
     assert entry not in trimmed2
@@ -3842,3 +3843,124 @@ def test_batch_undo_reloads_external_active_image_even_when_other_image_inserted
     finally:
         win._settings_reset_in_progress = True
         win.close()
+
+
+# ---------------------------------------------------------------------------
+# Regression tests for Claude L3 second_review findings (reparse & eviction)
+# ---------------------------------------------------------------------------
+
+def test_eviction_allows_committed_entries_after_dest_deleted_or_edited(tmp_path, open_session):
+    root = tmp_path / 'photos'
+    dest = root.with_name('photos_good')
+    (img201,) = _make_images(root, 'new_201.png')
+    edited_dest = tmp_path / 'edited_good'
+    edited_dest.mkdir()
+    fp = {'size': 3, 'sha256': hashlib.sha256(b'old').hexdigest()}
+    cap = limg.MAX_PERSISTED_CLASSIFY_HISTORY
+    entries = []
+    for i in range(cap):
+        s = root / ('old_%d.png' % i)
+        if i == 1:
+            d = edited_dest / ('old_%d.png' % i)
+            d.write_bytes(b'user-edited')
+            d_dir = edited_dest
+        else:
+            d = dest / ('old_%d.png' % i)
+            d_dir = dest
+        unresolved = (
+            [{'dest': str(d), 'src': str(s), 'reason': 'live validation failed before eviction'}]
+            if i == 0 else []
+        )
+        entries.append(limg._ClassifyMoves(
+            [(str(d), str(s))], state='committed', target='good',
+            source_dir=str(root), dest_dir=str(d_dir), src_roots={str(s): str(root)},
+            image_count=1, image_destinations=[str(d)], fingerprints={str(d): fp},
+            unresolved=unresolved,
+        ))
+    win = open_session(root, root).window
+    win.classify_history = list(entries)
+    _select(win, img201)
+    win.classify_current_image('good')
+    assert len(win.classify_history) == cap
+    assert (dest / 'new_201.png').is_file()
+    assert not win._classify_refused_image
+
+
+def test_classify_and_undo_allow_non_surrogate_reparse_and_reject_surrogate(tmp_path, open_session, monkeypatch):
+    root = tmp_path / 'photos'
+    dest = root.with_name('photos_good')
+    (a, b) = _make_images(root, 'a.png', 'b.png')
+    win = open_session(root, root).window
+    real_lstat, real_fstat = os.lstat, os.fstat
+    target_paths = {os.path.normcase(os.path.abspath(str(p))) for p in (root, dest, a, dest / 'a.png')}
+    surrogate_key = os.path.normcase(os.path.abspath(str(b)))
+
+    class _AttrStat:
+        def __init__(self, inner, tag):
+            self._inner = inner
+            self.st_file_attributes = limg._FILE_ATTRIBUTE_REPARSE_POINT
+            self.st_reparse_tag = tag
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+    def fake_lstat(path, *args, **kwargs):
+        st = real_lstat(path, *args, **kwargs)
+        key = os.path.normcase(os.path.abspath(str(path)))
+        if key == surrogate_key:
+            return _AttrStat(st, 0xA0000003)
+        if key in target_paths:
+            return _AttrStat(st, 0x9000001A)
+        return st
+
+    def fake_fstat(fd):
+        return _AttrStat(real_fstat(fd), 0)
+
+    monkeypatch.setattr(os, 'lstat', fake_lstat)
+    monkeypatch.setattr(os, 'fstat', fake_fstat)
+    _select(win, a)
+    win.classify_current_image('good')
+    assert (dest / 'a.png').is_file()
+    win.undo_classify()
+    assert a.is_file() and not win.classify_history
+
+    _select(win, b)
+    win.classify_current_image('good')
+    assert b.is_file() and not (dest / 'b.png').exists()
+    assert not win.classify_history
+
+
+def test_classify_and_undo_allow_symlinked_ancestor_but_reject_interior_link(tmp_path, open_session):
+    real_parent = tmp_path / 'real_parent'
+    root = real_parent / 'photos'
+    _make_images(root, 'a.png')
+    outside = tmp_path / 'outside'
+    outside.mkdir()
+    parent_link = tmp_path / 'parent_link'
+    interior_link = root / 'sub'
+
+    def _link_dir(link, target):
+        try:
+            link.symlink_to(target, target_is_directory=True)
+            return True
+        except (NotImplementedError, OSError):
+            if os.name != 'nt':
+                return False
+            res = subprocess.run(['cmd.exe', '/d', '/c', 'mklink', '/J', str(link), str(target)], capture_output=True)
+            return res.returncode == 0
+
+    if not _link_dir(parent_link, real_parent):
+        pytest.skip('Directory symlinks and junctions unavailable')
+    alias_root = parent_link / 'photos'
+    alias_a = alias_root / 'a.png'
+    win = open_session(alias_root, alias_root).window
+    _select(win, alias_a)
+    win.classify_current_image('good')
+    assert (parent_link / 'photos_good' / 'a.png').is_file()
+    win.undo_classify()
+    assert alias_a.is_file() and not win.classify_history
+
+    if _link_dir(interior_link, outside):
+        escaped = alias_root / 'sub' / 'x.png'
+        escaped.write_bytes(b'x')
+        assert limg._validate_dir_binding(str(escaped), str(alias_root)) is not None
