@@ -1377,6 +1377,7 @@ class MainWindow(QMainWindow, WindowMixin):
         self.actions.save.setEnabled(False)
         if self.canvas.current is None and not self.canvas.drawing():
             self.actions.create.setEnabled(True)
+            self.actions.createMode.setEnabled(True)
             self.actions.createPolygon.setEnabled(True)
             self.actions.createPoint.setEnabled(True)
 
@@ -1468,10 +1469,10 @@ class MainWindow(QMainWindow, WindowMixin):
         self.canvas.set_create_shape_type(shape_type)
         self.canvas.set_editing(False)
         self.actions.create.setEnabled(False)
+        self.actions.createMode.setEnabled(False)
         self.actions.createPolygon.setEnabled(False)
         self.actions.createPoint.setEnabled(False)
         if not self.beginner():
-            self.actions.createMode.setEnabled(False)
             self.actions.editMode.setEnabled(True)
 
     def toggle_drawing_sensitive(self, drawing=True):
@@ -1479,19 +1480,17 @@ class MainWindow(QMainWindow, WindowMixin):
         self.actions.editMode.setEnabled(not drawing)
         if drawing:
             self.actions.create.setEnabled(False)
+            self.actions.createMode.setEnabled(False)
             self.actions.createPolygon.setEnabled(False)
             self.actions.createPoint.setEnabled(False)
-            if not self.beginner():
-                self.actions.createMode.setEnabled(False)
         else:
             if self.beginner():
                 # Cancel creation.
                 print('Cancel creation.')
                 self.canvas.set_editing(True)
                 self.canvas.restore_cursor()
-            else:
-                self.actions.createMode.setEnabled(True)
             self.actions.create.setEnabled(True)
+            self.actions.createMode.setEnabled(True)
             self.actions.createPolygon.setEnabled(True)
             self.actions.createPoint.setEnabled(True)
 

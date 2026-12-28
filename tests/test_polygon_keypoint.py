@@ -948,6 +948,7 @@ def test_sam_prompt_overlay_seam_and_mainwindow_guards(dataset, open_session, mo
     canvas.mousePressEvent(_mouse_event(QEvent.MouseButtonPress, canvas, 20, 20))
     assert canvas.current is not None and canvas._hide_background
     assert not w.actions.create.isEnabled()
+    assert not w.actions.createMode.isEnabled()
     assert not w.actions.createPolygon.isEnabled()
     assert not w.actions.createPoint.isEnabled()
     # Saving mid-draft in beginner mode must keep creation actions disabled and draft intact
@@ -956,6 +957,7 @@ def test_sam_prompt_overlay_seam_and_mainwindow_guards(dataset, open_session, mo
     assert w.save_file()
     assert canvas.current is draft
     assert not w.actions.create.isEnabled()
+    assert not w.actions.createMode.isEnabled()
     assert not w.actions.createPolygon.isEnabled()
     assert not w.actions.createPoint.isEnabled()
 
@@ -965,6 +967,7 @@ def test_sam_prompt_overlay_seam_and_mainwindow_guards(dataset, open_session, mo
     assert canvas.current is None
     assert not canvas._hide_background
     assert w.actions.create.isEnabled()
+    assert w.actions.createMode.isEnabled()
     assert w.actions.createPolygon.isEnabled()
     assert w.actions.createPoint.isEnabled()
     assert w.actions.editMode.isEnabled()
