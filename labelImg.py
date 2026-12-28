@@ -651,6 +651,9 @@ class _ClassifyMoves(list):
             ident = self.copied_dictionary.get('_identity')
             if isinstance(ident, (tuple, list)) and len(ident) == 2:
                 dict_rec['identity'] = [int(ident[0]), int(ident[1])]
+            mtime_ns = self.copied_dictionary.get('mtime_ns')
+            if type(mtime_ns) is int and mtime_ns >= 0:
+                dict_rec['mtime_ns'] = mtime_ns
         rec = {
             'state': self.state,
             'moves': [[dst, src] for dst, src in self],
@@ -839,6 +842,11 @@ class _ClassifyMoves(list):
                         or not all(type(v) is int and v >= 0 for v in raw_ident)):
                     return None
                 copied_dictionary['_identity'] = (raw_ident[0], raw_ident[1])
+            if 'mtime_ns' in raw_dict:
+                raw_mtime = raw_dict['mtime_ns']
+                if type(raw_mtime) is not int or raw_mtime < 0:
+                    return None
+                copied_dictionary['mtime_ns'] = raw_mtime
 
         has_owned_dict = (
             state == 'in_progress'
@@ -1283,6 +1291,9 @@ def _cleanup_classify_dictionary_detailed(moves, restored):
                 or not expected_id[1] or (os.name == 'nt' and not expected_id[0])
                 or not stat.S_ISREG(info.st_mode)
                 or (info.st_dev, info.st_ino) != tuple(expected_id)):
+            return 'Kept copied dictionary at "%s".' % path, False
+        expected_mtime = moves.copied_dictionary.get('mtime_ns')
+        if expected_mtime is not None and info.st_mtime_ns != expected_mtime:
             return 'Kept copied dictionary at "%s".' % path, False
         actual_fp = _file_fingerprint(path)
         expected_fp = {
@@ -4519,16 +4530,18 @@ class MainWindow(QMainWindow, WindowMixin):
         return [self.m_img_list[r] for r in rows if 0 <= r < len(self.m_img_list)]
 
     def _image_size_for_classify(self, path):
-        if path == self.file_path and not self.image.isNull():
+        if (self.file_path is not None and not self.image.isNull()
+                and (set(_path_match_keys(path)) & set(_path_match_keys(self.file_path)))):
             return self.image
-        reader = QImageReader(path)
-        sz = reader.size()
+        sz = QImageReader(path).size()
         if not sz.isValid():
-            return self.image if not self.image.isNull() else QImage(path)
+            img = read(path)
+            if img is None or img.isNull():
+                raise ValueError('Cannot determine image dimensions for "%s".' % path)
+            return img
         class _SizeOnly:
             def __init__(self, w, h):
-                self._w = w
-                self._h = h
+                self._w, self._h = w, h
             def width(self):
                 return self._w
             def height(self):
@@ -5115,6 +5128,11 @@ class MainWindow(QMainWindow, WindowMixin):
                 ))
                 self._update_triage_stats()
                 return
+            moves.copied_dictionary['mtime_ns'] = int(cur_dict_st.st_mtime_ns)
+            try:
+                self._persist_classify_history(self.classify_history)
+            except Exception:
+                pass
 
         # 10. Execute moves with collision-safe helper and halt-precedence rollback.
         discarded = involves_active and self.dirty

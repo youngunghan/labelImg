@@ -4329,3 +4329,22 @@ def test_from_record_rejects_orphan_unresolved_and_undo_keeps_entry_on_persist_f
     monkeypatch.setattr(win, '_persist_classify_history', lambda *_a, **_k: (_ for _ in ()).throw(OSError('disk full')))
     win.undo_classify()
     assert len(win.classify_history) == 1 and list(win.classify_history[0]) == list(ent)
+
+
+def test_batch_refuses_unreadable_image_size_and_undo_checks_dict_mtime(tmp_path, open_session):
+    root = tmp_path / 'photos'
+    (a,) = _make_images(root, 'a.png')
+    bad = root / 'bad.png'
+    bad.write_bytes(b'not-an-image')
+    (root / 'classes.txt').write_bytes(b'cat\n')
+    (root / 'a.txt').write_bytes(b'0 0.5 0.5 0.4 0.4\n')
+    win = open_session(root, root).window
+    _select(win, a)
+    with pytest.raises(ValueError, match='Cannot determine image dimensions'):
+        win._image_size_for_classify(str(bad))
+    win.classify_current_image('good')
+    dest_dict = root.with_name('photos_good') / 'classes.txt'
+    st = os.lstat(dest_dict)
+    os.utime(dest_dict, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
+    win.undo_classify()
+    assert a.is_file() and dest_dict.is_file() and not win.classify_history
