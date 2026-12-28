@@ -285,6 +285,18 @@ def test_canvas_polygon_draw_snap_undo_cancel_return(qt_app):  # noqa: F811
     canvas.keyPressEvent(_key_event(Qt.Key_Escape))
     assert canvas.current is None
 
+    # Sub-1px-extent polygon with area >= 0.5 (0.75 x 0.75 = 0.5625) finalises cleanly via Return
+    canvas.set_editing(False)
+    sub_draft = Shape(shape_type=Shape.POLYGON)
+    for x, y in [(10.0, 10.0), (10.75, 10.0), (10.75, 10.75), (10.0, 10.75)]:
+        sub_draft.add_point(QPointF(x, y))
+    canvas.current = sub_draft
+    canvas.keyPressEvent(_key_event(Qt.Key_Return))
+    assert len(canvas.shapes) == 3
+    sub_pts = [(p.x(), p.y()) for p in canvas.shapes[-1].points]
+    assert len(sub_pts) == 4
+    assert polygon_area(sub_pts) == pytest.approx(0.5625)
+
 
 def test_canvas_polygon_double_click_sequences(qt_app):  # noqa: F811
     _win, canvas = _make_canvas(qt_app)
@@ -543,22 +555,24 @@ def test_coco_writer_polygon_and_point_validation(tmp_path):
         writer.save(target_file=str(target), class_list=['person'])
     assert not target.exists()
 
-    # Valid polygon + large-coord polygon (1e9) + occluded point (v=1) + default point (v=2)
+    # Valid polygon + sub-1px-extent valid polygon (0.5625) + large-coord polygon (1e9) + points
     writer = COCOWriter(str(tmp_path), 'a.png', (100, 100, 3), local_img_path=str(img_path))
     writer.add_polygon([(10, 10), (50, 10), (50, 40), (20, 45)], 'person', 0)
     writer.add_polygon([(1e9, 1e9), (1e9 + 10.0, 1e9), (1e9 + 10.0, 1e9 + 10.0), (1e9, 1e9 + 10.0)], 'person', 0)
+    writer.add_polygon([(10.0, 10.0), (10.75, 10.0), (10.75, 10.75), (10.0, 10.75)], 'person', 0)
     writer.add_point(25.5, 30.5, 'person', 0, existing_visibility=1)
     writer.add_point(60.0, 70.0, 'car', 0)
     writer.save(target_file=str(target), class_list=['person', 'car'])
 
     saved_data = _read_json(target)
     assert saved_data['annotations'][1]['area'] == 100.0
+    assert saved_data['annotations'][2]['area'] == 0.5625
     reader = COCOReader(str(target), str(img_path))
-    assert reader.shape_types == ['polygon', 'polygon', 'point', 'point']
-    assert reader.point_visibilities == [None, None, 1, 2]
+    assert reader.shape_types == ['polygon', 'polygon', 'polygon', 'point', 'point']
+    assert reader.point_visibilities == [None, None, None, 1, 2]
     assert len(reader.shapes[0][1]) == 4
-    assert reader.shapes[2][1] == [(25.5, 30.5)]
-    assert reader.shapes[3][1] == [(60.0, 70.0)]
+    assert reader.shapes[3][1] == [(25.5, 30.5)]
+    assert reader.shapes[4][1] == [(60.0, 70.0)]
 
 
 # ---------------------------------------------------------------------------

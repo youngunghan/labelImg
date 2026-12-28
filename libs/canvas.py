@@ -752,11 +752,8 @@ class Canvas(QWidget):
         if shape.shape_type == Shape.POINT:
             valid = len(shape) == 1 and not self.out_of_pixmap(shape[0])
         elif shape.shape_type == Shape.POLYGON:
-            bounds = shape.bounding_rect()
             pts = [(p.x(), p.y()) for p in shape.points]
-            valid = (len(shape) >= 3
-                     and (bounds.width() >= 1 or bounds.height() >= 1)
-                     and is_simple_polygon(pts, min_area=0.5))
+            valid = len(shape) >= 3 and is_simple_polygon(pts, min_area=0.5)
         else:
             bounds = shape.bounding_rect()
             valid = bounds.width() >= 1 and bounds.height() >= 1
