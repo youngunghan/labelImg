@@ -438,6 +438,22 @@ def _move_file_exclusive(src, dst, expected_fp=None):
     except Exception:
         if created_dst:
             try:
+                cur_src = os.lstat(src)
+            except OSError as src_err:
+                raise _MoveHaltError(
+                    'Move failed and source "%s" could not be verified (%s); preserving destination "%s".'
+                    % (src, src_err, dst)
+                ) from src_err
+            if (not stat.S_ISREG(cur_src.st_mode)
+                    or src_id is None or not src_id[1]
+                    or (os.name == 'nt' and not src_id[0])
+                    or (cur_src.st_dev, cur_src.st_ino) != src_id
+                    or not _matches_fingerprint(src, src_fp)):
+                raise _MoveHaltError(
+                    'Move failed and source "%s" no longer matches original; preserving destination "%s".'
+                    % (src, dst)
+                )
+            try:
                 cur_st = os.lstat(dst)
             except FileNotFoundError:
                 raise
@@ -445,26 +461,12 @@ def _move_file_exclusive(src, dst, expected_fp=None):
                 raise _MoveHaltError(
                     'Move failed and could not inspect "%s" before cleanup: %s' % (dst, stat_err)
                 ) from stat_err
-            if (created_dst_id is None or not created_dst_id[1]
+            if (not stat.S_ISREG(cur_st.st_mode)
+                    or created_dst_id is None or not created_dst_id[1]
                     or (os.name == 'nt' and not created_dst_id[0])
                     or (cur_st.st_dev, cur_st.st_ino) != created_dst_id):
                 raise _MoveHaltError(
                     'Move failed and "%s" was replaced before cleanup; refusing to delete competing file.' % dst
-                )
-            try:
-                cur_src = os.lstat(src)
-            except OSError as src_err:
-                raise _MoveHaltError(
-                    'Move failed and source "%s" could not be verified (%s); preserving destination "%s".'
-                    % (src, src_err, dst)
-                ) from src_err
-            if (src_id is None or not src_id[1]
-                    or (os.name == 'nt' and not src_id[0])
-                    or (cur_src.st_dev, cur_src.st_ino) != src_id
-                    or not _matches_fingerprint(src, src_fp)):
-                raise _MoveHaltError(
-                    'Move failed and source "%s" no longer matches original; preserving destination "%s".'
-                    % (src, dst)
                 )
             if expected_dst_fp is None or not _matches_fingerprint(dst, expected_dst_fp):
                 raise _MoveHaltError(
@@ -4644,7 +4646,8 @@ class MainWindow(QMainWindow, WindowMixin):
                         cur_st = None
                         rm_err = stat_err
                     if cur_st is not None:
-                        if (dict_identity is None or not dict_identity[1]
+                        if (not stat.S_ISREG(cur_st.st_mode)
+                                or dict_identity is None or not dict_identity[1]
                                 or (os.name == 'nt' and not dict_identity[0])
                                 or (cur_st.st_dev, cur_st.st_ino) != dict_identity):
                             rm_err = OSError('dictionary file identity changed or unverified; refusing to delete')
@@ -4679,6 +4682,46 @@ class MainWindow(QMainWindow, WindowMixin):
                     pass
                 _cleanup_dest_dir()
                 report_refusal(escape('Could not create "%s": %s' % (dict_path, error), quote=False))
+                return
+            try:
+                cur_dict_st = os.lstat(dict_path)
+            except OSError as verify_err:
+                cur_dict_st = None
+                dict_verify_err = (
+                    'Destination dictionary "%s" could not be verified after writing: %s'
+                    % (dict_path, verify_err)
+                )
+            else:
+                if (not stat.S_ISREG(cur_dict_st.st_mode)
+                        or dict_identity is None or not dict_identity[1]
+                        or (os.name == 'nt' and not dict_identity[0])
+                        or (cur_dict_st.st_dev, cur_dict_st.st_ino) != dict_identity):
+                    dict_verify_err = (
+                        'Destination dictionary "%s" was replaced during creation.' % dict_path
+                    )
+                elif not _matches_fingerprint(dict_path, moves.copied_dictionary):
+                    dict_verify_err = (
+                        'Destination dictionary "%s" content changed during creation.' % dict_path
+                    )
+                else:
+                    dict_verify_err = None
+            if dict_verify_err is not None:
+                moves.copied_dictionary['dict_owned'] = False
+                self.classify_history = list(prior_history)
+                wal_note = ''
+                try:
+                    self._persist_classify_history(self.classify_history)
+                except Exception as wal_err:
+                    wal_note = ' Journal cleanup failed: %s.' % wal_err
+                if cur_dict_st is None and not _path_maybe_exists(dict_path):
+                    _cleanup_dest_dir()
+                    report_refusal(escape(dict_verify_err + ' No files were moved.' + wal_note, quote=False))
+                    return
+                self.error_message('Classify halted', escape(
+                    dict_verify_err + ' No files were moved; inspect "%s".%s' % (dict_path, wal_note),
+                    quote=False,
+                ))
+                self._update_triage_stats()
                 return
             moves.copied_dictionary['dict_owned'] = True
             if dict_identity is not None:

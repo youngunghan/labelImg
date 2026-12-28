@@ -2561,3 +2561,98 @@ def test_partial_batch_undo_retry_preserves_dirty_already_restored_active_image(
     assert b.is_file() and b.with_suffix('.xml').is_file() and str(b) in win.m_img_list
     assert win.file_path == str(a) and win.dirty is True and 'edited_a' in _canvas_labels(win)
     assert not win.classify_history
+
+
+# ---------------------------------------------------------------------------
+# Regression tests for Codex L3 review round 26
+# ---------------------------------------------------------------------------
+
+def test_classify_halts_when_copied_dictionary_edited_during_creation(tmp_path, open_session, monkeypatch):
+    root = tmp_path / 'photos'
+    (a,) = _make_images(root, 'a.png')
+    (root / 'a.txt').write_bytes(b'0 0.5 0.5 0.4 0.4\n')
+    (root / 'classes.txt').write_bytes(b'cat\n')
+    dest = root.with_name('photos_good')
+    dest_dict = dest / 'classes.txt'
+
+    session = open_session(root, root)
+    win = session.window
+
+    real_fsync = os.fsync
+    mutated = False
+
+    def mutate_after_fsync(fd):
+        nonlocal mutated
+        real_fsync(fd)
+        if not mutated and dest_dict.is_file():
+            mutated = True
+            with open(dest_dict, 'r+b') as fh:
+                fh.seek(0)
+                fh.write(b'dog\n')
+                fh.truncate()
+
+    monkeypatch.setattr(os, 'fsync', mutate_after_fsync)
+    win.classify_current_image('good')
+
+    assert mutated
+    assert a.is_file()
+    assert (root / 'a.txt').is_file()
+    assert not (dest / 'a.png').exists()
+    assert dest_dict.read_bytes() == b'dog\n'
+    assert not win.classify_history
+    assert session.errors and 'content changed' in session.errors[-1][1].lower()
+
+
+def test_classify_halts_when_copied_dictionary_replaced_during_creation(tmp_path, open_session, monkeypatch):
+    root = tmp_path / 'photos'
+    (a,) = _make_images(root, 'a.png')
+    (root / 'a.txt').write_bytes(b'0 0.5 0.5 0.4 0.4\n')
+    (root / 'classes.txt').write_bytes(b'cat\n')
+    dest = root.with_name('photos_good')
+    dest_dict = dest / 'classes.txt'
+    dest.mkdir()
+    other_dict = dest / 'classes.other'
+    other_dict.write_bytes(b'cat\n')
+
+    session = open_session(root, root)
+    win = session.window
+
+    real_lstat = os.lstat
+    dict_key = os.path.normcase(os.path.abspath(str(dest_dict)))
+
+    def fake_replaced_lstat(path, *args, **kwargs):
+        if os.path.normcase(os.path.abspath(str(path))) == dict_key and dest_dict.is_file():
+            return real_lstat(str(other_dict))
+        return real_lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, 'lstat', fake_replaced_lstat)
+    win.classify_current_image('good')
+
+    assert a.is_file()
+    assert (root / 'a.txt').is_file()
+    assert not (dest / 'a.png').exists()
+    assert dest_dict.is_file()
+    assert not win.classify_history
+    assert session.errors and 'replaced' in session.errors[-1][1].lower()
+
+
+def test_move_file_exclusive_halts_when_both_src_and_dst_vanish_during_failure_cleanup(tmp_path, monkeypatch):
+    src = tmp_path / 'a.png'
+    src.write_bytes(b'payload')
+    dest = tmp_path / 'dest'
+    dest.mkdir()
+    dst = dest / 'a.png'
+
+    real_unlink = os.unlink
+    src_key = os.path.normcase(os.path.abspath(str(src)))
+
+    def vanish_both_and_fail(path, *args, **kwargs):
+        if os.path.normcase(os.path.abspath(str(path))) == src_key:
+            real_unlink(str(dst))
+            real_unlink(str(src))
+            raise OSError('simulated unlink error after both vanished')
+        return real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, 'unlink', vanish_both_and_fail)
+    with pytest.raises(limg._MoveHaltError):
+        limg._move_file_exclusive(str(src), str(dst))
