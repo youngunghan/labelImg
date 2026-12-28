@@ -175,12 +175,28 @@ def _polygon_area_floats(pts):
     n = len(pts)
     if n < 3:
         return 0.0
+    ox, oy = pts[0]
     total = 0.0
+    mag = 0.0
     for i in range(n):
-        x1, y1 = pts[i]
-        x2, y2 = pts[(i + 1) % n]
-        total += x1 * y2 - x2 * y1
-    return abs(total) * 0.5
+        x1, y1 = pts[i][0] - ox, pts[i][1] - oy
+        x2, y2 = pts[(i + 1) % n][0] - ox, pts[(i + 1) % n][1] - oy
+        t1 = x1 * y2
+        t2 = x2 * y1
+        total += t1 - t2
+        mag += abs(t1) + abs(t2)
+    if math.isfinite(total) and math.isfinite(mag) and abs(total) > 1e-12 * mag:
+        return abs(total) * 0.5
+    fox, foy = Fraction(ox), Fraction(oy)
+    exact = Fraction(0)
+    for i in range(n):
+        x1, y1 = Fraction(pts[i][0]) - fox, Fraction(pts[i][1]) - foy
+        x2, y2 = Fraction(pts[(i + 1) % n][0]) - fox, Fraction(pts[(i + 1) % n][1]) - foy
+        exact += x1 * y2 - x2 * y1
+    try:
+        return float(abs(exact) / 2)
+    except OverflowError:
+        return float('inf')
 
 
 def polygon_area(points):

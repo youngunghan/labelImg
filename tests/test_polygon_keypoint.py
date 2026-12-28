@@ -205,6 +205,13 @@ def test_is_simple_polygon_invariants():
     extreme_crossing_large = [(2e199, -1e-200), (1e200, 0.0), (0.0, 2e-199), (8e199, 5e-200)]
     assert polygon_area(extreme_crossing_large) >= 0.5
     assert not is_simple_polygon(extreme_crossing_large)
+    # Numerically stable shifted shoelace area at large coordinates (1e9)
+    unit_far = [(1e9, 1e9), (1e9 + 1.0, 1e9), (1e9 + 1.0, 1e9 + 1.0), (1e9, 1e9 + 1.0)]
+    assert polygon_area(unit_far) == 1.0
+    assert is_simple_polygon(unit_far)
+    ten_far = [(1e9, 1e9), (1e9 + 10.0, 1e9), (1e9 + 10.0, 1e9 + 10.0), (1e9, 1e9 + 10.0)]
+    assert polygon_area(ten_far) == 100.0
+    assert is_simple_polygon(ten_far)
     # Oversized int
     assert not is_simple_polygon([(0, 0), (10**400, 0), (0, 10)])
 
@@ -287,6 +294,19 @@ def test_canvas_polygon_double_click_sequences(qt_app):  # noqa: F811
     for x, y in pts_b:
         canvas.mousePressEvent(_mouse_event(QEvent.MouseButtonPress, canvas, x, y))
         canvas.mouseReleaseEvent(_mouse_event(QEvent.MouseButtonRelease, canvas, x, y))
+    # Right-button double-click and out-of-pixmap left double-click must NOT finalise or pop vertices
+    canvas.mouseDoubleClickEvent(_mouse_event(QEvent.MouseButtonDblClick, canvas, 35, 150, button=Qt.RightButton))
+    assert canvas.current is not None and len(canvas.current) == 3 and len(canvas.shapes) == 1
+    canvas.mouseDoubleClickEvent(_mouse_event(QEvent.MouseButtonDblClick, canvas, 250, 250, button=Qt.LeftButton))
+    assert canvas.current is not None and len(canvas.current) == 3 and len(canvas.shapes) == 1
+    # Same guard on a 4-vertex draft (must not fall through to legacy can_close_shape branch)
+    canvas.mousePressEvent(_mouse_event(QEvent.MouseButtonPress, canvas, 10, 150))
+    canvas.mouseDoubleClickEvent(_mouse_event(QEvent.MouseButtonDblClick, canvas, 10, 150, button=Qt.RightButton))
+    assert canvas.current is not None and len(canvas.current) == 4 and len(canvas.shapes) == 1
+    canvas.mouseDoubleClickEvent(_mouse_event(QEvent.MouseButtonDblClick, canvas, 250, 250, button=Qt.LeftButton))
+    assert canvas.current is not None and len(canvas.current) == 4 and len(canvas.shapes) == 1
+    canvas.keyPressEvent(_key_event(Qt.Key_Backspace))
+    assert len(canvas.current) == 3
     canvas.mousePressEvent(_mouse_event(QEvent.MouseButtonPress, canvas, 35, 150))
     canvas.mouseDoubleClickEvent(_mouse_event(QEvent.MouseButtonDblClick, canvas, 35, 150))
     canvas.mouseReleaseEvent(_mouse_event(QEvent.MouseButtonRelease, canvas, 35, 150))
@@ -452,19 +472,22 @@ def test_coco_writer_polygon_and_point_validation(tmp_path):
         writer.save(target_file=str(target), class_list=['person'])
     assert not target.exists()
 
-    # Valid polygon + occluded point (v=1) + default point (v=2) round-trip cleanly
+    # Valid polygon + large-coord polygon (1e9) + occluded point (v=1) + default point (v=2)
     writer = COCOWriter(str(tmp_path), 'a.png', (100, 100, 3), local_img_path=str(img_path))
     writer.add_polygon([(10, 10), (50, 10), (50, 40), (20, 45)], 'person', 0)
+    writer.add_polygon([(1e9, 1e9), (1e9 + 10.0, 1e9), (1e9 + 10.0, 1e9 + 10.0), (1e9, 1e9 + 10.0)], 'person', 0)
     writer.add_point(25.5, 30.5, 'person', 0, existing_visibility=1)
     writer.add_point(60.0, 70.0, 'car', 0)
     writer.save(target_file=str(target), class_list=['person', 'car'])
 
+    saved_data = _read_json(target)
+    assert saved_data['annotations'][1]['area'] == 100.0
     reader = COCOReader(str(target), str(img_path))
-    assert reader.shape_types == ['polygon', 'point', 'point']
-    assert reader.point_visibilities == [None, 1, 2]
+    assert reader.shape_types == ['polygon', 'polygon', 'point', 'point']
+    assert reader.point_visibilities == [None, None, 1, 2]
     assert len(reader.shapes[0][1]) == 4
-    assert reader.shapes[1][1] == [(25.5, 30.5)]
-    assert reader.shapes[2][1] == [(60.0, 70.0)]
+    assert reader.shapes[2][1] == [(25.5, 30.5)]
+    assert reader.shapes[3][1] == [(60.0, 70.0)]
 
 
 # ---------------------------------------------------------------------------

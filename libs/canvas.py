@@ -478,12 +478,16 @@ class Canvas(QWidget):
     def mouseDoubleClickEvent(self, ev):
         if self.prompt_mode:
             return
-        if (self.create_shape_type == Shape.POLYGON
-                and self.drawing()
-                and self.current is not None
-                and self.current.shape_type == Shape.POLYGON
-                and len(self.current) >= 3):
-            self.finalise()
+        if self.create_shape_type == Shape.POLYGON:
+            if (ev.button() == Qt.LeftButton
+                    and self.drawing()
+                    and self.current is not None
+                    and self.current.shape_type == Shape.POLYGON
+                    and len(self.current) >= 3
+                    and not self.out_of_pixmap(self.transform_pos(ev.pos()))):
+                self.finalise()
+            return
+        if self.create_shape_type == Shape.POINT:
             return
         # We need at least 4 points here, since the mousePress handler
         # adds an extra one before this handler is called.
