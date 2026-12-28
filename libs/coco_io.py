@@ -175,19 +175,7 @@ def _polygon_area_floats(pts):
     n = len(pts)
     if n < 3:
         return 0.0
-    ox, oy = pts[0]
-    total = 0.0
-    mag = 0.0
-    for i in range(n):
-        x1, y1 = pts[i][0] - ox, pts[i][1] - oy
-        x2, y2 = pts[(i + 1) % n][0] - ox, pts[(i + 1) % n][1] - oy
-        t1 = x1 * y2
-        t2 = x2 * y1
-        total += t1 - t2
-        mag += abs(t1) + abs(t2)
-    if math.isfinite(total) and math.isfinite(mag) and abs(total) > 1e-12 * mag:
-        return abs(total) * 0.5
-    fox, foy = Fraction(ox), Fraction(oy)
+    fox, foy = Fraction(pts[0][0]), Fraction(pts[0][1])
     exact = Fraction(0)
     for i in range(n):
         x1, y1 = Fraction(pts[i][0]) - fox, Fraction(pts[i][1]) - foy
@@ -212,18 +200,8 @@ _shoelace_area = polygon_area
 
 
 def _orient(a, b, c):
-    ax, ay = a
-    bx, by = b
-    cx, cy = c
-    ux, uy = bx - ax, by - ay
-    vx, vy = cx - ax, cy - ay
-    det = ux * vy - uy * vx
-    bound = (abs(ux * vy) + abs(uy * vx)) * 1e-12
-    if math.isfinite(det) and math.isfinite(bound) and abs(det) > bound:
-        return 1 if det > 0.0 else -1
-    # Exact arithmetic fallback prevents float underflow/overflow/cancellation.
-    fux, fuy = Fraction(bx) - Fraction(ax), Fraction(by) - Fraction(ay)
-    fvx, fvy = Fraction(cx) - Fraction(ax), Fraction(cy) - Fraction(ay)
+    fux, fuy = Fraction(b[0]) - Fraction(a[0]), Fraction(b[1]) - Fraction(a[1])
+    fvx, fvy = Fraction(c[0]) - Fraction(a[0]), Fraction(c[1]) - Fraction(a[1])
     exact = fux * fvy - fuy * fvx
     if exact > 0:
         return 1
@@ -271,11 +249,21 @@ def is_simple_polygon(points, *, min_area=0.5):
             and bw > 0.0 and bh > 0.0):
         return False
     area = _polygon_area_floats(pts)
-    if not math.isfinite(area) or area < min_area:
+    if not math.isfinite(area) or area <= 0.0 or area < min_area:
         return False
     n = len(pts)
     if len(set(pts)) != n:
         return False
+    # Reject adjacent 180-degree retracing edges (collinear spikes).
+    for i in range(n):
+        prev_pt, curr_pt, next_pt = pts[i - 1], pts[i], pts[(i + 1) % n]
+        if _orient(prev_pt, curr_pt, next_pt) == 0:
+            dx1 = Fraction(curr_pt[0]) - Fraction(prev_pt[0])
+            dy1 = Fraction(curr_pt[1]) - Fraction(prev_pt[1])
+            dx2 = Fraction(next_pt[0]) - Fraction(curr_pt[0])
+            dy2 = Fraction(next_pt[1]) - Fraction(curr_pt[1])
+            if dx1 * dx2 + dy1 * dy2 < 0:
+                return False
     # Sorted x-interval sweep pruning for non-adjacent edge intersections.
     edges = []
     for i in range(n):
@@ -753,7 +741,7 @@ def _classify(row, names):
             ring = seg[0]
             if isinstance(ring, list) and len(ring) >= 6 and len(ring) % 2 == 0:
                 f_ring = [_safe_finite_float(v) for v in ring]
-                if all(v is not None for v in f_ring):
+                if all(fv is not None and fv == v for fv, v in zip(f_ring, ring)):
                     pts = [(f_ring[i], f_ring[i + 1]) for i in range(0, len(f_ring), 2)]
                     return False, label, pts, 'polygon', None
 

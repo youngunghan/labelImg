@@ -8,7 +8,7 @@ from PyQt5.QtWidgets import QFileDialog
 
 from libs.canvas import Canvas
 from libs.coco_io import (COCOParseError, COCOReader, COCOWriter,
-                          _classify, _validate_dataset, dataset_relative_name,
+                          _classify, _orient, _validate_dataset, dataset_relative_name,
                           is_simple_polygon, polygon_area)
 from libs.constants import FORMAT_COCO, FORMAT_CREATEML, FORMAT_PASCALVOC, FORMAT_YOLO
 from libs.labelFile import LabelFile, LabelFileError, LabelFileFormat
@@ -212,6 +212,10 @@ def test_is_simple_polygon_invariants():
     ten_far = [(1e9, 1e9), (1e9 + 10.0, 1e9), (1e9 + 10.0, 1e9 + 10.0), (1e9, 1e9 + 10.0)]
     assert polygon_area(ten_far) == 100.0
     assert is_simple_polygon(ten_far)
+    # Collinear degenerate ring must be rejected even with min_area=0.0
+    assert not is_simple_polygon([(0, 0), (1, 1), (2, 2)], min_area=0.0)
+    # Mixed int/float orientation must remain exact (no float subtraction rounding)
+    assert _orient((9007199254740992.0, 0), (9007199254740993, 1), (9007199254740994, 3)) == 1
     # Oversized int
     assert not is_simple_polygon([(0, 0), (10**400, 0), (0, 10)])
 
@@ -462,6 +466,12 @@ def test_coco_classify_and_validate_edge_cases(tmp_path):
     _, label, pts, stype, vis = _classify(
         {'id': 15, 'image_id': 1, 'category_id': 1, 'bbox': [9007199254740993, 0, 0, 0],
          'keypoints': [9007199254740993, 0, 1], 'num_keypoints': 1}, names)
+    assert label == 'person' and pts is not None and stype == 'rectangle' and vis is None
+
+    # (f) Polygon ring containing unrepresentable int (2^53 + 1) falls back to 'rectangle'
+    _, label, pts, stype, vis = _classify(
+        {'id': 16, 'image_id': 1, 'category_id': 1, 'bbox': [0, 0, 10, 10],
+         'segmentation': [[9007199254740993, 0, 10, 0, 10, 10]]}, names)
     assert label == 'person' and pts is not None and stype == 'rectangle' and vis is None
 
 
