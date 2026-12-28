@@ -307,6 +307,11 @@ def _matches_fingerprint(path, fp):
     return live['size'] == fp['size'] and live['sha256'] == fp['sha256']
 
 
+def _path_match_keys(path):
+    abs_p = os.path.abspath(path)
+    return (os.path.normcase(abs_p), os.path.normcase(os.path.realpath(abs_p)))
+
+
 def _lexically_within(path, root):
     abs_path = os.path.normcase(os.path.abspath(path))
     abs_root = os.path.normcase(os.path.abspath(root))
@@ -1034,7 +1039,9 @@ def _recheck_occupied_unresolved(entry):
                     continue
                 if (bindings_ok
                         and (entry.state == 'in_progress'
-                             or (entry.state == 'undoing' and dst in entry.undo_attempted))
+                             or (entry.state == 'undoing' and dst in entry.undo_attempted)
+                             or (entry.state == 'committed'
+                                 and u.get('reason') == 'original path occupied while verified destination survives'))
                         and not _path_maybe_exists(dst)
                         and os.path.lexists(src)
                         and _is_regular_non_symlink(src)
@@ -4193,7 +4200,13 @@ class MainWindow(QMainWindow, WindowMixin):
     def _find_eviction_blocker(self, entry):
         """Return the actual failing (dst, src) pair blocking eviction, or None if evictable."""
         if not entry:
-            return (entry.dest_dir, entry.source_dir)
+            dict_info = entry.copied_dictionary or {}
+            dict_path = dict_info.get('path', '')
+            if (dict_path
+                    and (dict_info.get('dict_owned', False) or dict_info.get('dict_pending', False))
+                    and _path_maybe_exists(dict_path)):
+                return (entry.dest_dir, entry.source_dir)
+            return None
         src_dir_state, _ = _lstat_state(entry.source_dir)
         dst_dir_state, dst_dir_st = _lstat_state(entry.dest_dir)
         if (src_dir_state == 'error' or dst_dir_state == 'error'
@@ -4289,6 +4302,12 @@ class MainWindow(QMainWindow, WindowMixin):
             else:
                 if entry.unresolved and _recheck_occupied_unresolved(entry):
                     changed = True
+                if not entry and not entry.unresolved:
+                    dict_path = entry.copied_dictionary.get('path', '') if entry.copied_dictionary else ''
+                    if not (dict_path and entry.copied_dictionary.get('dict_owned', False)
+                            and _path_maybe_exists(dict_path)):
+                        continue
+                    entry.state = 'in_progress'
                 if entry.unresolved:
                     for u in entry.unresolved:
                         notices.append('Unresolved classify item: "%s" / "%s" (%s).'
@@ -4331,19 +4350,19 @@ class MainWindow(QMainWindow, WindowMixin):
                 item.setSelected(True)
 
     def _remove_images_from_list(self, removed_paths, next_index=None):
-        removed_keys = {os.path.normcase(os.path.abspath(p)) for p in removed_paths}
+        removed_keys = {k for p in removed_paths for k in _path_match_keys(p)}
         if not removed_keys:
             return
         rows_to_remove = [
             i for i, p in enumerate(self.m_img_list)
-            if os.path.normcase(os.path.abspath(p)) in removed_keys
+            if any(k in removed_keys for k in _path_match_keys(p))
         ]
         if not rows_to_remove:
             self._update_triage_stats()
             return
         removed_listed = [self.m_img_list[i] for i in rows_to_remove]
-        active_key = os.path.normcase(os.path.abspath(self.file_path)) if self.file_path is not None else None
-        removed_active = (active_key in removed_keys) if active_key is not None else True
+        active_keys = set(_path_match_keys(self.file_path)) if self.file_path is not None else set()
+        removed_active = bool(active_keys & removed_keys) if self.file_path is not None else True
         remaining = [p for i, p in enumerate(self.m_img_list) if i not in set(rows_to_remove)]
         self.m_img_list = remaining
         self.img_count = len(remaining)
@@ -4357,9 +4376,9 @@ class MainWindow(QMainWindow, WindowMixin):
                 self.file_list_widget.takeItem(row)
 
         if not removed_active and self.file_path is not None:
-            listed_keys = {os.path.normcase(os.path.abspath(p)): p for p in self.m_img_list}
-            if active_key in listed_keys:
-                listed_active = listed_keys[active_key]
+            listed_keys = {k: p for p in self.m_img_list for k in _path_match_keys(p)}
+            listed_active = next((listed_keys[k] for k in active_keys if k in listed_keys), None)
+            if listed_active is not None:
                 self.cur_img_idx = self.m_img_list.index(listed_active)
                 self._update_window_title_counter()
                 self._select_file_list_path(listed_active)
@@ -4553,12 +4572,12 @@ class MainWindow(QMainWindow, WindowMixin):
         removed = [p for p in src_images if not _path_maybe_exists(p)]
         if removed:
             # Remove absent paths from list without silently advancing into the next image on failure.
-            removed_keys = {os.path.normcase(os.path.abspath(p)) for p in removed}
-            active_key = os.path.normcase(os.path.abspath(self.file_path)) if self.file_path is not None else None
-            if active_key is not None and active_key in removed_keys:
+            removed_keys = {k for p in removed for k in _path_match_keys(p)}
+            active_keys = set(_path_match_keys(self.file_path)) if self.file_path is not None else set()
+            if active_keys & removed_keys:
                 rows_to_remove = [
                     i for i, p in enumerate(self.m_img_list)
-                    if os.path.normcase(os.path.abspath(p)) in removed_keys
+                    if any(k in removed_keys for k in _path_match_keys(p))
                 ]
                 removed_listed = {self.m_img_list[i] for i in rows_to_remove}
                 row_set = set(rows_to_remove)
@@ -4585,16 +4604,22 @@ class MainWindow(QMainWindow, WindowMixin):
         if not self.last_open_dir:
             self.status('Open a directory first (Open Dir).')
             return
-        listed_by_key = {os.path.normcase(os.path.abspath(p)): p for p in self.m_img_list}
-        if not self.m_img_list or any(os.path.normcase(os.path.abspath(p)) not in listed_by_key for p in image_paths):
-            self.status('Classify needs the current image to belong to the opened directory (use Open Dir).')
-            return
-        image_paths = [listed_by_key[os.path.normcase(os.path.abspath(p))] for p in image_paths]
+        listed_by_abs = {os.path.normcase(os.path.abspath(p)): p for p in self.m_img_list}
+        listed_by_real = {os.path.normcase(os.path.realpath(p)): p for p in self.m_img_list}
+        resolved_paths = []
+        for p in image_paths:
+            hit = (listed_by_abs.get(os.path.normcase(os.path.abspath(p)))
+                   or listed_by_real.get(os.path.normcase(os.path.realpath(p))))
+            if hit is None:
+                self.status('Classify needs the current image to belong to the opened directory (use Open Dir).')
+                return
+            resolved_paths.append(hit)
+        image_paths = resolved_paths
 
         selected_set = set(image_paths)
-        selected_keys = {os.path.normcase(os.path.abspath(p)) for p in image_paths}
-        active_key = os.path.normcase(os.path.abspath(self.file_path)) if self.file_path is not None else None
-        involves_active = active_key is not None and active_key in selected_keys
+        selected_keys = {k for p in image_paths for k in _path_match_keys(p)}
+        active_keys = set(_path_match_keys(self.file_path)) if self.file_path is not None else set()
+        involves_active = bool(active_keys & selected_keys)
         first_idx = min(self.m_img_list.index(p) for p in image_paths)
         ref_image = self.file_path if involves_active else image_paths[0]
 
@@ -5270,7 +5295,9 @@ class MainWindow(QMainWindow, WindowMixin):
 
         moves = self.classify_history[-1]
         active_norm = os.path.normcase(os.path.abspath(self.file_path)) if self.file_path else None
+        active_real = os.path.normcase(os.path.realpath(self.file_path)) if self.file_path else None
         active_dir = os.path.normcase(os.path.dirname(os.path.abspath(self.file_path))) if self.file_path else None
+        active_real_dir = os.path.normcase(os.path.dirname(os.path.realpath(self.file_path))) if self.file_path else None
         active_stem = (
             os.path.normcase(os.path.splitext(os.path.basename(self.file_path))[0])
             if self.file_path else None
@@ -5279,20 +5306,26 @@ class MainWindow(QMainWindow, WindowMixin):
             os.path.normcase(os.path.abspath(self.default_save_dir))
             if self.default_save_dir else None
         )
+        save_real_dir = (
+            os.path.normcase(os.path.realpath(self.default_save_dir))
+            if self.default_save_dir else None
+        )
         sidecar_exts = set(SIDECAR_EXTENSIONS.values())
 
         def _path_touches_active(p):
             if not self.file_path:
                 return False
             p_abs = os.path.abspath(p)
-            if os.path.normcase(p_abs) == active_norm:
+            if os.path.normcase(p_abs) == active_norm or os.path.normcase(os.path.realpath(p_abs)) == active_real:
                 return True
             p_stem, p_ext = os.path.splitext(os.path.basename(p_abs))
             p_dir = os.path.normcase(os.path.dirname(p_abs))
+            p_real_dir = os.path.normcase(os.path.dirname(os.path.realpath(p_abs)))
+            dirs = (active_dir, active_real_dir, save_dir_norm, save_real_dir)
             return (
                 p_ext.lower() in sidecar_exts
                 and os.path.normcase(p_stem) == active_stem
-                and p_dir in (active_dir, save_dir_norm)
+                and (p_dir in dirs or p_real_dir in dirs)
             )
 
         img_dest_keys = {os.path.normcase(os.path.abspath(p)) for p in moves.image_destinations}

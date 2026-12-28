@@ -4178,3 +4178,95 @@ def test_partial_in_progress_batch_retains_protection_across_two_restarts(tmp_pa
     finally:
         win2._settings_reset_in_progress = True
         win2.close()
+
+
+def test_batch_classify_matches_active_image_across_symlinked_ancestor_and_real_path(tmp_path, open_session, monkeypatch):
+    real_parent = tmp_path / 'real_parent'
+    root = real_parent / 'photos'
+    real_a, _real_b = _make_images(root, 'a.png', 'b.png')
+    parent_link = tmp_path / 'parent_link'
+    try:
+        parent_link.symlink_to(real_parent, target_is_directory=True)
+    except (NotImplementedError, OSError):
+        if os.name != 'nt':
+            pytest.skip('Directory symlinks unavailable')
+        res = subprocess.run(['cmd.exe', '/d', '/c', 'mklink', '/J', str(parent_link), str(real_parent)], capture_output=True)
+        if res.returncode != 0:
+            pytest.skip('Directory junctions unavailable')
+    alias_root = parent_link / 'photos'
+    win = open_session(alias_root, alias_root).window
+    win.load_file(str(alias_root / 'a.png'))
+    win.file_path = str(real_a)
+    win.set_dirty()
+    prompts = []
+    monkeypatch.setattr(win, 'may_continue', lambda: (prompts.append('cancel'), False)[1])
+    _select_rows(win, [alias_root / 'a.png', alias_root / 'b.png'])
+    win.classify_current_image('good')
+    assert prompts == ['cancel'] and real_a.is_file() and win.dirty
+
+    monkeypatch.setattr(win, 'may_continue', lambda: (prompts.append('discard') if win.dirty else None, True)[1])
+    _select_rows(win, [alias_root / 'a.png', alias_root / 'b.png'])
+    win.classify_current_image('good')
+    assert prompts == ['cancel', 'discard']
+    assert not real_a.exists() and win.file_path != str(real_a)
+
+
+def test_committed_rollback_conflict_clears_when_dest_restored_to_original(tmp_path, monkeypatch):
+    root = tmp_path / 'photos'
+    dest = root.with_name('photos_good')
+    dest.mkdir()
+    (a,) = _make_images(root, 'a.png')
+    a_fp = _fp(a)
+    dst_a = dest / 'a.png'
+    settings_file = tmp_path / '.labelImgSettings.pkl'
+    settings_file.write_bytes(pickle.dumps({
+        SETTING_CLASSIFY_HISTORY: [{
+            'state': 'committed',
+            'moves': [[str(dst_a), str(a)]],
+            'target': 'good',
+            'source_dir': str(root),
+            'dest_dir': str(dest),
+            'src_roots': {str(a): str(root)},
+            'image_count': 1,
+            'image_destinations': [str(dst_a)],
+            'fingerprints': {str(dst_a): a_fp},
+            'undo_attempted': [],
+            'unresolved': [{
+                'dest': str(dst_a),
+                'src': str(a),
+                'reason': 'original path occupied while verified destination survives',
+            }],
+            'copied_dictionary': None,
+        }],
+    }))
+    win = _open_with_settings(tmp_path, root, monkeypatch)
+    try:
+        assert win.classify_history == []
+        entry = limg._ClassifyMoves(
+            [(str(dst_a), str(a))], state='committed', target='good',
+            source_dir=str(root), dest_dir=str(dest), src_roots={str(a): str(root)},
+            image_count=1, image_destinations=[str(dst_a)], fingerprints={str(dst_a): a_fp},
+            unresolved=[{
+                'dest': str(dst_a), 'src': str(a),
+                'reason': 'original path occupied while verified destination survives',
+            }],
+        )
+        cap = limg.MAX_PERSISTED_CLASSIFY_HISTORY
+        padding = [limg._ClassifyMoves([(str(dest / ('p_%d.png' % i)), str(root / ('p_%d.png' % i)))], state='in_progress', target='good', source_dir=str(root), dest_dir=str(dest), image_count=0, image_destinations=[]) for i in range(cap)]
+        trimmed, blocked = win._enforce_classify_history_limit([entry, *padding], incoming_protected=True)
+        assert blocked is None and entry not in trimmed
+        entry2 = limg._ClassifyMoves(
+            [(str(dst_a), str(a))], state='committed', target='good',
+            source_dir=str(root), dest_dir=str(dest), src_roots={str(a): str(root)},
+            image_count=1, image_destinations=[str(dst_a)], fingerprints={str(dst_a): a_fp},
+            unresolved=[{
+                'dest': str(dst_a), 'src': str(a),
+                'reason': 'original path occupied while verified destination survives',
+            }],
+        )
+        win.classify_history = [entry2]
+        win.undo_classify()
+        assert win.classify_history == []
+    finally:
+        win._settings_reset_in_progress = True
+        win.close()
