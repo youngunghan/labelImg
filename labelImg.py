@@ -752,6 +752,10 @@ class _ClassifyMoves(list):
             bound_src_root = src_roots.get(src, source_dir)
             if not _lexically_within(dst, dest_dir) or not _lexically_within(src, bound_src_root):
                 return None
+            dst_key = os.path.normcase(os.path.abspath(dst))
+            src_key = os.path.normcase(os.path.abspath(src))
+            if dst_key not in dst_to_src or os.path.normcase(os.path.abspath(dst_to_src[dst_key])) != src_key:
+                return None
             fp = raw_fps.get(dst)
             if fp is not None:
                 if not _is_valid_fp(fp):
@@ -842,7 +846,7 @@ class _ClassifyMoves(list):
             and (copied_dictionary['dict_owned'] is True
                  or copied_dictionary.get('dict_pending', False) is True)
         )
-        if not pairs and not unresolved and not has_owned_dict:
+        if not pairs and not has_owned_dict:
             return None
 
         raw_is_batch = record.get('is_batch', False)
@@ -5432,37 +5436,36 @@ class MainWindow(QMainWindow, WindowMixin):
             for _d, s in reconciled_sidecars:
                 moves._undo_synced_originals.add(os.path.normcase(os.path.abspath(s)))
 
+        pre_snapshot = moves.clone()
+
+        def _restore_moves():
+            moves[:] = list(pre_snapshot)
+            moves.__dict__.update({k: v for k, v in pre_snapshot.__dict__.items()})
+            self.classify_history[-1] = moves
+
+        def _pop_and_persist_resolved(message):
+            candidate = self.classify_history[:-1]
+            try:
+                self._persist_classify_history(candidate)
+            except Exception as err:
+                _restore_moves()
+                self.error_message('Undo failed', escape(
+                    'Could not update classify journal: %s' % err, quote=False))
+                return
+            self.classify_history = candidate
+            _sync_reconciled_images()
+            self._update_triage_stats()
+            self.status(message)
+
         if moves.state == 'in_progress':
-            prev_pairs = list(moves)
-            prev_state = moves.state
-            prev_img_dests = list(moves.image_destinations)
-            prev_img_count = moves.image_count
-            prev_attempted = set(moves.undo_attempted)
-            prev_unresolved = [dict(u) for u in moves.unresolved]
-            prev_dict = dict(moves.copied_dictionary) if moves.copied_dictionary is not None else None
-            prev_partial = moves.partial_recovery
             keep, _notices = _reconcile_classify_entry(moves)
             if not keep:
-                self.classify_history.pop()
-                try:
-                    self._persist_classify_history(self.classify_history)
-                except Exception:
-                    pass
-                _sync_reconciled_images()
-                self._update_triage_stats()
-                self.status('Cleared resolved recovery entry.')
+                _pop_and_persist_resolved('Cleared resolved recovery entry.')
                 return
             try:
                 self._persist_classify_history(self.classify_history)
             except Exception as error:
-                moves[:] = prev_pairs
-                moves.state = prev_state
-                moves.image_destinations = prev_img_dests
-                moves.image_count = prev_img_count
-                moves.undo_attempted = prev_attempted
-                moves.unresolved = prev_unresolved
-                moves.copied_dictionary = prev_dict
-                moves.partial_recovery = prev_partial
+                _restore_moves()
                 self.error_message('Undo failed', escape(
                     'Could not persist undo journal before moving files: %s' % error, quote=False))
                 return
@@ -5484,14 +5487,7 @@ class MainWindow(QMainWindow, WindowMixin):
                     and not (moves.copied_dictionary
                              and moves.copied_dictionary.get('dict_owned', False)
                              and _path_maybe_exists(moves.copied_dictionary.get('path', '')))):
-                self.classify_history.pop()
-                try:
-                    self._persist_classify_history(self.classify_history)
-                except Exception:
-                    pass
-                _sync_reconciled_images()
-                self._update_triage_stats()
-                self.status('Cleared resolved recovery entry.')
+                _pop_and_persist_resolved('Cleared resolved recovery entry.')
                 return
             if cleared:
                 _sync_reconciled_images()
@@ -5499,14 +5495,7 @@ class MainWindow(QMainWindow, WindowMixin):
             if moves.copied_dictionary and moves.copied_dictionary.get('dict_owned', False):
                 dpath = moves.copied_dictionary.get('path', '')
                 if not dpath or not _path_maybe_exists(dpath):
-                    self.classify_history.pop()
-                    try:
-                        self._persist_classify_history(self.classify_history)
-                    except Exception:
-                        pass
-                    _sync_reconciled_images()
-                    self._update_triage_stats()
-                    self.status('Cleared resolved dictionary recovery entry.')
+                    _pop_and_persist_resolved('Cleared resolved dictionary recovery entry.')
                     return
                 moves.state = 'in_progress'
                 try:
@@ -5524,14 +5513,7 @@ class MainWindow(QMainWindow, WindowMixin):
             if (moves.copied_dictionary
                     and moves.copied_dictionary.get('dict_pending', False)
                     and not moves.copied_dictionary.get('dict_owned', False)):
-                self.classify_history.pop()
-                try:
-                    self._persist_classify_history(self.classify_history)
-                except Exception:
-                    pass
-                _sync_reconciled_images()
-                self._update_triage_stats()
-                self.status('Cleared unconfirmed dictionary creation entry (classes.txt left untouched).')
+                _pop_and_persist_resolved('Cleared unconfirmed dictionary creation entry (classes.txt left untouched).')
                 return
             self.error_message('Undo failed', 'No recoverable files recorded in classify history.')
             return

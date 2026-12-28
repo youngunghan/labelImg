@@ -4315,3 +4315,17 @@ def test_undo_retains_owned_dict_when_live_validation_fails(tmp_path, open_sessi
     assert len(win.classify_history) == 1 and list(win.classify_history[0]) == []
     assert win.classify_history[0].state == 'in_progress' and win.classify_history[0].copied_dictionary['dict_owned'] is True
     assert dest_dict.is_file()
+
+
+def test_from_record_rejects_orphan_unresolved_and_undo_keeps_entry_on_persist_failure(tmp_path, open_session, monkeypatch):
+    r, d = str(tmp_path / 'photos'), str(tmp_path / 'photos_good')
+    orphan = {'dest': str(tmp_path / 'photos_good' / 'x.png'), 'src': str(tmp_path / 'photos' / 'x.png'), 'reason': 'x'}
+    base = {'state': 'in_progress', 'target': 'good', 'source_dir': r, 'dest_dir': d, 'src_roots': {}, 'image_count': 0, 'image_destinations': [], 'fingerprints': {}, 'moves': [], 'undo_attempted': [], 'unresolved': [orphan], 'copied_dictionary': None}
+    assert limg._ClassifyMoves.from_record(base) is None
+    (a,) = _make_images(tmp_path / 'photos', 'a.png')
+    win = open_session(tmp_path / 'photos', tmp_path / 'photos').window
+    ent = limg._ClassifyMoves([(str(tmp_path / 'photos_good' / 'a.png'), str(a))], state='in_progress', target='good', source_dir=r, dest_dir=d, src_roots={str(a): r}, image_count=1, image_destinations=[str(tmp_path / 'photos_good' / 'a.png')], fingerprints={str(tmp_path / 'photos_good' / 'a.png'): _fp(a)})
+    win.classify_history = [ent]
+    monkeypatch.setattr(win, '_persist_classify_history', lambda *_a, **_k: (_ for _ in ()).throw(OSError('disk full')))
+    win.undo_classify()
+    assert len(win.classify_history) == 1 and list(win.classify_history[0]) == list(ent)
