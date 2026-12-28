@@ -3152,6 +3152,7 @@ def test_cleanup_classify_dictionary_refuses_delete_when_replaced_during_orphan_
             'size': len(dict_data),
             'dict_owned': True,
             '_identity': (st.st_dev, st.st_ino),
+            'mtime_ns': st.st_mtime_ns,
         },
     )
 
@@ -4344,6 +4345,10 @@ def test_batch_refuses_unreadable_image_size_and_undo_checks_dict_mtime(tmp_path
         win._image_size_for_classify(str(bad))
     win.classify_current_image('good')
     dest_dict = root.with_name('photos_good') / 'classes.txt'
+    e = win.classify_history[0]
+    m = e.copied_dictionary.pop('mtime_ns')
+    assert not limg._cleanup_classify_dictionary_detailed(e, True)[1] and dest_dict.is_file()
+    e.copied_dictionary['mtime_ns'] = m
     st = os.lstat(dest_dict)
     os.utime(dest_dict, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
     win.undo_classify()

@@ -1295,7 +1295,7 @@ def _cleanup_classify_dictionary_detailed(moves, restored):
                 or (info.st_dev, info.st_ino) != tuple(expected_id)):
             return 'Kept copied dictionary at "%s".' % path, False
         expected_mtime = moves.copied_dictionary.get('mtime_ns')
-        if expected_mtime is not None and info.st_mtime_ns != expected_mtime:
+        if type(expected_mtime) is not int or info.st_mtime_ns != expected_mtime:
             return 'Kept copied dictionary at "%s".' % path, False
         actual_fp = _file_fingerprint(path)
         expected_fp = {
