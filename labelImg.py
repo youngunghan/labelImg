@@ -4644,13 +4644,25 @@ class MainWindow(QMainWindow, WindowMixin):
                     return
                 created_dict = True
                 dict_flushed = False
+                dict_ownership_persisted = False
+                dict_persist_err = None
                 with dictionary:
                     st = os.fstat(dictionary.fileno())
                     dict_identity = (st.st_dev, st.st_ino)
-                    dictionary.write(dict_data)
-                    dictionary.flush()
-                    dict_flushed = True
-                    os.fsync(dictionary.fileno())
+                    moves.copied_dictionary['dict_owned'] = True
+                    moves.copied_dictionary['_identity'] = dict_identity
+                    try:
+                        self._persist_classify_history(self.classify_history)
+                    except Exception as wal_err:
+                        dict_persist_err = wal_err
+                    else:
+                        dict_ownership_persisted = True
+                        dictionary.write(dict_data)
+                        dictionary.flush()
+                        dict_flushed = True
+                        os.fsync(dictionary.fileno())
+                if dict_persist_err is not None:
+                    raise OSError('Could not persist dictionary ownership before writing: %s' % dict_persist_err)
             except OSError as error:
                 if created_dict:
                     rm_err = None
@@ -4692,12 +4704,15 @@ class MainWindow(QMainWindow, WindowMixin):
                                             chunks.append(chunk)
                                             remaining -= len(chunk)
                                         live_bytes = b''.join(chunks)
-                                        expected_ok = (
-                                            live_bytes == dict_data
-                                            if dict_flushed
-                                            else (len(live_bytes) <= len(dict_data)
-                                                  and dict_data.startswith(live_bytes))
-                                        )
+                                        if not dict_ownership_persisted:
+                                            expected_ok = (live_bytes == b'')
+                                        elif dict_flushed:
+                                            expected_ok = (live_bytes == dict_data)
+                                        else:
+                                            expected_ok = (
+                                                len(live_bytes) <= len(dict_data)
+                                                and dict_data.startswith(live_bytes)
+                                            )
                                         if not expected_ok:
                                             rm_err = OSError(
                                                 'dictionary file content changed; refusing to delete'
@@ -4730,6 +4745,7 @@ class MainWindow(QMainWindow, WindowMixin):
                         ))
                         self._update_triage_stats()
                         return
+                moves.copied_dictionary['dict_owned'] = False
                 self.classify_history = list(prior_history)
                 try:
                     self._persist_classify_history(self.classify_history)
@@ -4819,20 +4835,6 @@ class MainWindow(QMainWindow, WindowMixin):
                     return
                 self.error_message('Classify halted', escape(
                     dict_verify_err + ' No files were moved; inspect "%s".%s' % (dict_path, wal_note),
-                    quote=False,
-                ))
-                self._update_triage_stats()
-                return
-            moves.copied_dictionary['dict_owned'] = True
-            if dict_identity is not None:
-                moves.copied_dictionary['_identity'] = dict_identity
-            try:
-                self._persist_classify_history(self.classify_history)
-            except Exception as error:
-                # Halt precedence: WAL failed after creating dict; keep entry & halt cleanly.
-                self.error_message('Classify halted', escape(
-                    'Created "%s" but failed to persist journal update: %s. '
-                    'No files were moved; inspect "%s".' % (dict_path, error, dict_path),
                     quote=False,
                 ))
                 self._update_triage_stats()
@@ -5087,7 +5089,13 @@ class MainWindow(QMainWindow, WindowMixin):
                 )
 
         if moves.state == 'in_progress':
+            prev_pairs = list(moves)
             prev_state = moves.state
+            prev_img_dests = list(moves.image_destinations)
+            prev_img_count = moves.image_count
+            prev_attempted = set(moves.undo_attempted)
+            prev_unresolved = [dict(u) for u in moves.unresolved]
+            prev_dict = dict(moves.copied_dictionary) if moves.copied_dictionary is not None else None
             keep, _notices = _reconcile_classify_entry(moves)
             if not keep:
                 self.classify_history.pop()
@@ -5102,7 +5110,13 @@ class MainWindow(QMainWindow, WindowMixin):
             try:
                 self._persist_classify_history(self.classify_history)
             except Exception as error:
+                moves[:] = prev_pairs
                 moves.state = prev_state
+                moves.image_destinations = prev_img_dests
+                moves.image_count = prev_img_count
+                moves.undo_attempted = prev_attempted
+                moves.unresolved = prev_unresolved
+                moves.copied_dictionary = prev_dict
                 self.error_message('Undo failed', escape(
                     'Could not persist undo journal before moving files: %s' % error, quote=False))
                 return

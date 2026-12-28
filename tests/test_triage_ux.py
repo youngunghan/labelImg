@@ -2585,11 +2585,14 @@ def test_classify_halts_when_copied_dictionary_edited_during_creation(tmp_path, 
         nonlocal mutated
         real_fsync(fd)
         if not mutated and dest_dict.is_file():
-            mutated = True
-            with open(dest_dict, 'r+b') as fh:
-                fh.seek(0)
-                fh.write(b'dog\n')
-                fh.truncate()
+            d_st = os.lstat(dest_dict)
+            f_st = os.fstat(fd)
+            if (f_st.st_dev, f_st.st_ino) == (d_st.st_dev, d_st.st_ino):
+                mutated = True
+                with open(dest_dict, 'r+b') as fh:
+                    fh.seek(0)
+                    fh.write(b'dog\n')
+                    fh.truncate()
 
     monkeypatch.setattr(os, 'fsync', mutate_after_fsync)
     win.classify_current_image('good')
@@ -2725,11 +2728,14 @@ def test_dict_fsync_error_refuses_to_delete_in_place_edited_dict(tmp_path, open_
 
     def edit_and_fail_fsync(fd):
         if dest_dict.is_file():
-            with open(dest_dict, 'r+b') as fh:
-                fh.seek(0)
-                fh.write(b'competing\n')
-                fh.truncate()
-            raise OSError('fsync failed')
+            d_st = os.lstat(dest_dict)
+            f_st = os.fstat(fd)
+            if (f_st.st_dev, f_st.st_ino) == (d_st.st_dev, d_st.st_ino):
+                with open(dest_dict, 'r+b') as fh:
+                    fh.seek(0)
+                    fh.write(b'competing\n')
+                    fh.truncate()
+                raise OSError('fsync failed')
         return real_fsync(fd)
 
     monkeypatch.setattr(os, 'fsync', edit_and_fail_fsync)
@@ -2921,3 +2927,150 @@ def test_reopen_dir_resets_prior_history_triage_counted_so_undo_does_not_subtrac
     win.undo_classify()
     assert a.is_file()
     assert win._triage_counts['good'] == 1
+
+
+# ---------------------------------------------------------------------------
+# Regression tests for Codex L3 review round 29
+# ---------------------------------------------------------------------------
+
+def test_undo_in_progress_persist_failure_preserves_pairs_for_retry_list_sync(tmp_path, open_session, monkeypatch):
+    root = tmp_path / 'photos'
+    a, b, c = _make_images(root, 'a.png', 'b.png', 'c.png')
+    a_bytes = a.read_bytes()
+    a_fp = _fp(a)
+    b_fp = _fp(b)
+    dest = root.with_name('photos_good')
+    dest.mkdir()
+    dst_a = dest / 'a.png'
+    dst_b = dest / 'b.png'
+    dst_a.write_bytes(a_bytes)
+    dst_b.write_bytes(b.read_bytes())
+    a.unlink()
+    b.unlink()
+
+    session = open_session(root, root)
+    win = session.window
+    assert win.m_img_list == [str(c)]
+
+    entry = limg._ClassifyMoves(
+        [(str(dst_a), str(a)), (str(dst_b), str(b))],
+        state='in_progress',
+        target='good',
+        source_dir=str(root),
+        dest_dir=str(dest),
+        src_roots={str(a): str(root), str(b): str(root)},
+        image_count=2,
+        image_destinations=[str(dst_a), str(dst_b)],
+        fingerprints={str(dst_a): a_fp, str(dst_b): b_fp},
+        is_batch=True,
+    )
+    win.classify_history.append(entry)
+
+    # Manually restore a.png before retrying undo while dst_b remains in dest.
+    a.write_bytes(a_bytes)
+    dst_a.unlink()
+
+    real_persist = win._persist_classify_history
+
+    def fail_persist(_hist):
+        raise OSError('transient journal failure')
+
+    monkeypatch.setattr(win, '_persist_classify_history', fail_persist)
+    win.undo_classify()
+
+    assert session.errors
+    assert win.classify_history[0].state == 'in_progress'
+    assert len(win.classify_history[0]) == 2
+    assert str(a) not in win.m_img_list
+
+    monkeypatch.setattr(win, '_persist_classify_history', real_persist)
+    win.undo_classify()
+
+    assert a.is_file() and b.is_file()
+    assert str(a) in win.m_img_list
+    assert str(b) in win.m_img_list
+    assert not win.classify_history
+
+
+def test_dict_write_cleanup_and_post_persist_failure_retains_durable_ownership_on_restart(tmp_path, monkeypatch):
+    import builtins
+
+    root = tmp_path / 'photos'
+    (a,) = _make_images(root, 'a.png')
+    (root / 'classes.txt').write_bytes(b'cat\n')
+    (root / 'a.txt').write_bytes(b'0 0.5 0.5 0.4 0.4\n')
+    dest_dict = root.with_name('photos_good') / 'classes.txt'
+
+    win = _open_with_settings(tmp_path, root, monkeypatch)
+    try:
+        real_open = builtins.open
+        real_remove = os.remove
+        real_persist = win._persist_classify_history
+        errors = []
+        monkeypatch.setattr(win, 'error_message', lambda t, m: errors.append((t, m)))
+
+        class _FailingWrite:
+            def __init__(self, real_fh):
+                self._fh = real_fh
+
+            def fileno(self):
+                return self._fh.fileno()
+
+            def write(self, _data):
+                raise OSError('disk full')
+
+            def flush(self):
+                return self._fh.flush()
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return self._fh.__exit__(exc_type, exc, tb)
+
+        dict_key = os.path.normcase(os.path.abspath(str(dest_dict)))
+
+        def patched_open(path, mode='r', *args, **kwargs):
+            if mode == 'xb' and os.path.normcase(os.path.abspath(str(path))) == dict_key:
+                return _FailingWrite(real_open(path, mode, *args, **kwargs))
+            return real_open(path, mode, *args, **kwargs)
+
+        def patched_remove(path, *args, **kwargs):
+            if os.path.normcase(os.path.abspath(str(path))) == dict_key:
+                raise PermissionError('locked')
+            return real_remove(path, *args, **kwargs)
+
+        persist_calls = {'n': 0}
+
+        def fail_third_persist(hist):
+            persist_calls['n'] += 1
+            if persist_calls['n'] >= 3:
+                raise OSError('journal write failed')
+            return real_persist(hist)
+
+        monkeypatch.setattr(builtins, 'open', patched_open)
+        monkeypatch.setattr(os, 'remove', patched_remove)
+        monkeypatch.setattr(win, '_persist_classify_history', fail_third_persist)
+
+        win.classify_current_image('good')
+        assert a.is_file()
+        assert dest_dict.is_file()
+        assert persist_calls['n'] >= 3
+        assert errors
+    finally:
+        win._settings_reset_in_progress = True
+        win.close()
+
+    # Reopen with no patches: durable pre-write ownership must survive restart.
+    monkeypatch.setattr(builtins, 'open', real_open)
+    monkeypatch.setattr(os, 'remove', real_remove)
+    win2 = _open_with_settings(tmp_path, root, monkeypatch)
+    try:
+        assert len(win2.classify_history) == 1
+        assert win2.classify_history[0].state == 'in_progress'
+        assert win2.classify_history[0].copied_dictionary['dict_owned'] is True
+        assert list(win2.classify_history[0]) == []
+        assert dest_dict.is_file()
+    finally:
+        win2._settings_reset_in_progress = True
+        win2.close()
