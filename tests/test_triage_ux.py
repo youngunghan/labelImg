@@ -838,6 +838,8 @@ def test_from_record_rejects_invalid_image_destinations():
         'moves': [[img_dst, os.path.join(base, 'a.jpg')], [xml_dst, os.path.join(base, 'a.xml')]],
         'image_destinations': [img_dst],
     }) is None
+    assert limg._ClassifyMoves.from_record({**rec_base, 'image_destinations': [], 'image_count': 1}) is None
+    assert limg._ClassifyMoves.from_record({**rec_base, 'image_destinations': [img_dst], 'image_count': 2}) is None
     assert limg._ClassifyMoves.from_record({**rec_base, 'image_destinations': [img_dst]}) is not None
 
 
@@ -1279,3 +1281,59 @@ def test_undo_failed_per_pair_checkpoint_discards_undo_attempted(tmp_path, open_
     monkeypatch.setattr(win, '_persist_classify_history', fail_second)
     win.undo_classify()
     assert dst_a not in moves.undo_attempted
+
+
+# ---------------------------------------------------------------------------
+# Regression tests for Codex L3 review round 7 (findings #1-#2)
+# ---------------------------------------------------------------------------
+
+def test_failed_rollback_partial_dest_clears_after_removal(tmp_path, open_session, monkeypatch):
+    root = tmp_path / 'photos'
+    a, b = _make_images(root, 'a.png', 'b.png')
+    a_bytes = a.read_bytes()
+    session = open_session(root, root)
+    win = session.window
+    dest_a = root.with_name('photos_good') / 'a.png'
+    real_move = limg._move_file_exclusive
+
+    def partial_a_then_fail_b(src, dst, expected_fp=None):
+        if Path(src) == b:
+            a.write_bytes(a_bytes)
+            dest_a.write_bytes(b'partial')
+            raise OSError('disk full on b')
+        return real_move(src, dst, expected_fp=expected_fp)
+
+    monkeypatch.setattr(limg, '_move_file_exclusive', partial_a_then_fail_b)
+    _select_rows(win, [a, b])
+    win.classify_current_image('good')
+    monkeypatch.setattr(limg, '_move_file_exclusive', real_move)
+    assert win.classify_history[0].state == 'in_progress'
+    assert any(dst == str(dest_a) for dst, _src in win.classify_history[0])
+
+    # Remove partial destination -> immediate Ctrl+Z clears entry cleanly.
+    dest_a.unlink()
+    win.load_file(str(b))
+    win.undo_classify()
+    assert not win.classify_history
+    assert a.read_bytes() == a_bytes
+
+
+def test_move_file_exclusive_refuses_to_delete_replaced_dest(tmp_path, monkeypatch):
+    src = tmp_path / 'src.bin'
+    dst = tmp_path / 'dst.bin'
+    repl = tmp_path / 'repl.bin'
+    src.write_bytes(b'orig')
+    repl.write_bytes(b'competing')
+    real_unlink = os.unlink
+
+    def replace_then_fail_unlink(path):
+        if os.path.normcase(os.path.abspath(str(path))) == os.path.normcase(os.path.abspath(str(src))):
+            os.replace(repl, dst)
+            raise OSError('unlink failed')
+        return real_unlink(path)
+
+    monkeypatch.setattr(os, 'unlink', replace_then_fail_unlink)
+    with pytest.raises(limg._MoveHaltError):
+        limg._move_file_exclusive(str(src), str(dst))
+    assert dst.read_bytes() == b'competing'
+    assert src.read_bytes() == b'orig'

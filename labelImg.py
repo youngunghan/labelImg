@@ -352,10 +352,13 @@ def _move_file_exclusive(src, dst, expected_fp=None):
 
     src_fp = expected_fp if expected_fp is not None else _file_fingerprint(src)
     created_dst = False
+    created_dst_id = None
     try:
         try:
+            src_stat = os.lstat(src)
             os.link(src, dst)
             created_dst = True
+            created_dst_id = (src_stat.st_dev, src_stat.st_ino)
         except OSError as link_err:
             if link_err.errno == errno.EEXIST or os.path.lexists(dst):
                 raise FileExistsError('Destination already exists: %s' % dst) from link_err
@@ -367,6 +370,8 @@ def _move_file_exclusive(src, dst, expected_fp=None):
                 dst_fd = os.open(dst, dst_flags, 0o666)
                 created_dst = True
                 try:
+                    dst_st = os.fstat(dst_fd)
+                    created_dst_id = (dst_st.st_dev, dst_st.st_ino)
                     while True:
                         chunk = os.read(src_fd, 65536)
                         if not chunk:
@@ -385,6 +390,20 @@ def _move_file_exclusive(src, dst, expected_fp=None):
         os.unlink(src)
     except Exception:
         if created_dst:
+            try:
+                cur_st = os.lstat(dst)
+            except FileNotFoundError:
+                raise
+            except OSError as stat_err:
+                raise _MoveHaltError(
+                    'Move failed and could not inspect "%s" before cleanup: %s' % (dst, stat_err)
+                ) from stat_err
+            if (created_dst_id is None or not created_dst_id[1]
+                    or (os.name == 'nt' and not created_dst_id[0])
+                    or (cur_st.st_dev, cur_st.st_ino) != created_dst_id):
+                raise _MoveHaltError(
+                    'Move failed and "%s" was replaced before cleanup; refusing to delete competing file.' % dst
+                )
             try:
                 os.unlink(dst)
             except OSError as cleanup_err:
@@ -585,6 +604,14 @@ class _ClassifyMoves(list):
             if dst_ext not in valid_img_exts or src_ext not in valid_img_exts or dst_ext != src_ext:
                 return None
             seen_img_dests.add(pkey)
+        expected_img_dests = {
+            os.path.normcase(os.path.abspath(d))
+            for d, s in pairs
+            if os.path.splitext(d)[1].lower() in valid_img_exts
+            and os.path.splitext(s)[1].lower() == os.path.splitext(d)[1].lower()
+        }
+        if seen_img_dests != expected_img_dests or image_count != len(raw_img_dests):
+            return None
         raw_attempted = record.get('undo_attempted', [])
         if not isinstance(raw_attempted, list) or not all(isinstance(p, str) for p in raw_attempted):
             return None
@@ -740,6 +767,7 @@ def _classify_move_restored(destination, original, expected_fp=None):
 _RECHECKABLE_UNRESOLVED_REASONS = (
     'original path occupied while verified destination survives',
     'both source and destination exist (non-destructive retention)',
+    'source present while destination remains unverified/partial',
     'live validation failed before eviction',
 )
 
@@ -783,7 +811,8 @@ def _recheck_occupied_unresolved(entry):
                 cleared = True
                 continue
             if (bindings_ok
-                    and reason == 'both source and destination exist (non-destructive retention)'
+                    and reason in ('both source and destination exist (non-destructive retention)',
+                                   'source present while destination remains unverified/partial')
                     and (entry.state == 'in_progress'
                          or (entry.state == 'undoing' and dst in entry.undo_attempted))
                     and not os.path.lexists(dst)
@@ -4585,6 +4614,8 @@ class MainWindow(QMainWindow, WindowMixin):
                     else:
                         reason = 'destination missing/unverified or partial file remains'
                         if dst_exists and src_exists:
+                            if _matches_fingerprint(p_src, fp):
+                                recoverable.append((p_dst, p_src))
                             reason = 'source present while destination remains unverified/partial'
                         unresolved.append({'dest': p_dst, 'src': p_src, 'reason': reason})
 
@@ -4620,7 +4651,10 @@ class MainWindow(QMainWindow, WindowMixin):
 
                 moves[:] = recoverable
                 moves.unresolved = unresolved
-                moves.state = 'committed'
+                moves.state = 'in_progress' if any(
+                    u.get('reason') == 'source present while destination remains unverified/partial'
+                    for u in unresolved
+                ) else 'committed'
                 moves.image_destinations = [d for d in image_destinations if any(r[0] == d for r in recoverable)]
                 moves.image_count = len(moves.image_destinations)
                 try:
