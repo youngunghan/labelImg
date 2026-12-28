@@ -1,8 +1,8 @@
 # ML 어시스트 아키텍처 (설계 + 구현 현황)
 
-> ⚠️ **Phase 1~2·4 구현 완료 (Phase 1 머지 `a32acd3`) · Phase 3·5~6 미완료.** 이 페이지가 서술하는 `libs/coco_io.py`·`libs/inference/`(types·backend·stub·registry·service·**yolo_onnx**)·`libs/assist/`(controller·suggestion, 능동학습 포함)·`Shape`의 provisional 필드는 **저장소에 실제로 존재한다.** 아직 끝나지 않은 것은 수락/거부 다듬기, 폴리곤/키포인트, SAM이다. 단계별 현황은 [§단계별 순서](#단계별-순서)를 참조.
+> ⚠️ **Phase 1~4 구현 완료 (Phase 1 머지 `a32acd3`, Phase 3 릴리스 `v1.8.6-fork.13`) · Phase 5~6 미완료.** 이 페이지가 서술하는 `libs/coco_io.py`·`libs/inference/`(types·backend·stub·registry·service·**yolo_onnx**)·`libs/assist/`(controller·suggestion·**batch_label**, 개별 수락/거부·안전 폴더 자동 라벨링·능동학습 포함)·`Shape`의 provisional 필드는 **저장소에 실제로 존재한다.** 아직 끝나지 않은 것은 폴리곤/키포인트, SAM이다. 단계별 현황은 [§단계별 순서](#단계별-순서)를 참조.
 >
-> 이 문서는 여전히 **explanation**이다 — "무엇을 왜 그렇게 지었는가"(설계 근거·트레이드오프)가 본체이고, 구현이 끝난 지금도 그 근거는 그대로다. 인용 규약: **구현된 코드만 `file.py:line`으로 인용**하고(모든 줄 번호는 실제 파일에서 확인함), **Phase 3·5~6에서 아직 없는 모듈은 이름으로만 지칭**한다(줄 번호 없음).
+> 이 문서는 여전히 **explanation**이다 — "무엇을 왜 그렇게 지었는가"(설계 근거·트레이드오프)가 본체이고, 구현이 끝난 지금도 그 근거는 그대로다. 인용 규약: **구현된 코드만 `file.py:line`으로 인용**하고(모든 줄 번호는 실제 파일에서 확인함), **Phase 5~6에서 아직 없는 모듈은 이름으로만 지칭**한다(줄 번호 없음).
 
 현재 저장소는 [architecture.md](architecture.md)가 서술한 대로 **MainWindow(God-object) ↔ Canvas ↔ Shape ↔ Reader/Writer** 구조의 수동 박스 도구다. 이 설계의 목표는 그 포크를 **AI 보조 주석 도구**로 진화시키되, **`MainWindow`의 God-object 문제를 더 악화시키지 않는 것**이다.
 
@@ -29,7 +29,7 @@
 | 객체 | 책임 | MainWindow와의 관계 | 현황 |
 |---|---|---|---|
 | `InferenceService` (QObject)<br/>`libs/inference/service.py:194` | 모델 백엔드를 들고 스레드풀에서 추론을 돌리고 결과를 시그널로 낸다 | 생성·소유·시그널 연결만 (`labelImg.py:909`) | Phase 1c 완료 |
-| `AssistController` (QObject)<br/>`libs/assist/controller.py:180` | AI 액션, provisional 도형 수명주기, 임계값, 능동학습 재정렬(Phase 4) | 생성·소유, 액션을 메뉴/`onLoadActive`에 등록만 (`labelImg.py:910-912`, `labelImg.py:936-940`) | Phase 1c + 4 완료 |
+| `AssistController` (QObject)<br/>`libs/assist/controller.py:180` | AI 액션, provisional 도형 수명주기, 임계값, 개별 수락/거부·안전 폴더 자동 라벨링(Phase 3), 능동학습 재정렬(Phase 4) | 생성·소유, 액션을 메뉴/`onLoadActive`에 등록만 (`labelImg.py:910-912`, `labelImg.py:936-940`) | Phase 1c + 3 + 4 완료 |
 
 `MainWindow`는 **Qt 껍데기로 남는다.** 새 기능의 코드는 `MainWindow` 메서드 안이 아니라 컨트롤러 안에 있다.
 
@@ -91,8 +91,9 @@ graph TD
 | `libs/inference/stub.py` | `StubBackend`(`:61`) — 결정론적·의존성 0. **테스트를 구동하는 주체**이며, Phase 1 시점의 유일한 백엔드 | **완료** (1b) |
 | `libs/inference/registry.py` | `build_backend(config)` → 백엔드, 의존성이 없으면 예외가 아니라 **`None`**. `DEFAULT_BACKEND`는 `'stub'`가 아니라 **`None`**이다 — 설정에 `model/backend`가 없으면 아무 백엔드도 자동 선택하지 않는다(기본 설치는 백엔드 미설정 상태이고 Model Settings 외의 AI 액션은 비활성이다). `'stub'`는 레지스트리에 계속 등록돼 있지만 명시적으로 골라야 쓰인다. ⚠️ 이 파일은 Phase 2에서 `yolo_onnx` 팩토리가 추가되며 이미 한 번 바뀌었고 Phase 6의 `mobile_sam` 팩토리 추가로 다시 바뀔 것이라 **줄 번호를 달지 않는다** | **완료** (1b) · Phase 2에서 `yolo_onnx` 팩토리 추가 완료 |
 | `libs/inference/service.py` | `InferenceService`(`:194`): 단일 워커 `QThreadPool`(`:147-162`), 비동기 `predict_async`(`:274`), 결과 시그널(`:203-205`), 이미지별 임베딩 캐시(`:248-255`) | **완료** (1c) |
-| `libs/assist/controller.py` | `AssistController`(`:180`): AI 액션(`:519-592`), provisional 수명주기, 신뢰도 임계값(`:745-778`) | **완료** (1c). 능동학습 재정렬은 **완료** (Phase 4) |
+| `libs/assist/controller.py` | `AssistController`(`:180`): AI 액션(`:519-592`), provisional 수명주기, 신뢰도 임계값(`:745-778`) | **완료** (1c · Phase 3 · Phase 4) |
 | `libs/assist/suggestion.py` | `Detection → Shape` 어댑터(`:42-58`) (UI 경계의 **유일한** 변환 지점) + 수락 시 스타일 전환(`:65-77`) | **완료** (1c) |
+| `libs/assist/batch_label.py` | 안전 폴더 자동 라벨링 순수 헬퍼 — 기존 사이드카·COCO 비덮어쓰기, 임계값/1px 필터링, `COCOSaveRequest` TOCTOU 가드(최상위 Qt·ML import 없음) | **완료** (Phase 3) |
 | `libs/inference/yolo_onnx.py` | ONNX YOLO 백엔드. 파이프라인은 letterbox → 추론 → **decode(`decode_output` `:440`) → 신뢰도 필터 → NMS(`nms` `:235`) → 역-letterbox(`inverse_letterbox` `:182`, 원본 픽셀 복원)** 순서로 `postprocess`(`:535`)가 묶는다 — **NMS가 역변환보다 먼저** 도는 것은 의도적이다: 모델 자체의 IoU 통계가 모델-입력 좌표 공간에 있고, 스케일이 축마다 하나뿐이라 IoU가 어느 좌표계에서 재도 불변이기 때문이다(근거는 `postprocess` docstring `:548-552`). letterbox 자체의 단일 진실원은 `_letterbox_geometry`(`:129`)이고 `letterbox_params`(`:167`)가 그걸 감싼다. 레이아웃(v8/v5) 자동판별은 `detect_layout`(`:362`), 백엔드 클래스는 `YoloOnnxBackend`(`:690`, `predict` `:1031`). `onnxruntime`은 **메서드 안에서 지연 import** | **완료** (Phase 2) |
 | `libs/inference/mobile_sam.py` · `mask_utils.py` | MobileSAM 백엔드와 마스크→폴리곤 유틸 | **Phase 6 — 계획** |
 
@@ -197,6 +198,9 @@ canvas_shapes = [shape for shape in self.canvas.shapes if not shape.provisional]
 | **Auto-label Image** | `Ctrl+I` | 현재 이미지로 추론 요청(`auto_label_image` `libs/assist/controller.py:782-809`). 재실행은 이전 라운드를 **교체**한다 |
 | **수락 (전체)** | `Ctrl+Return` | `provisional=False`로 클리어 + 라벨 색 환원 + `set_dirty()`(`labelImg.py:1364`) — 이제 평범한 도형이므로 다음 저장에 포함된다 (`accept_all` `libs/assist/controller.py:1111-1127`) |
 | **거부 (전체)** | `Ctrl+Backspace` | 도형 제거 (`reject_all` `libs/assist/controller.py:1129-1140` → `delete_selected_shape`) |
+| **개별 수락** | `Ctrl+Shift+Return` | 선택한 제안 1개만 확정(`AI` 메뉴·캔버스/라벨 목록 컨텍스트 메뉴 — 상세는 [§Phase 3 구현 메모](#phase-3-구현-메모-개별-수락거절-및-안전-폴더-자동-라벨링)) |
+| **개별 거부 (은퇴)** | `Ctrl+Shift+Backspace` | 선택한 제안 1개만 폐기하고 임계값 이동 시 복원되지 않게 은퇴(`AI` 메뉴·컨텍스트 메뉴 — 상세는 [§Phase 3 구현 메모](#phase-3-구현-메모-개별-수락거절-및-안전-폴더-자동-라벨링)) |
+| **Auto-label Folder** | (`AI` 메뉴 전용) | 기존 어노테이션을 덮어쓰지 않고 라벨 없는 이미지에만 배치 자동 라벨링 수행(상세는 [§Phase 3 구현 메모](#phase-3-구현-메모-개별-수락거절-및-안전-폴더-자동-라벨링)) |
 | **개별 거부** | `Delete` (기존 "Delete RectBox") | 별도 액션 없음 — 위 `discard_shape` 배선이 그 삭제를 관측한다 |
 | **신뢰도 임계값** | 메뉴 슬라이더 (`QWidgetAction`) | **모델을 다시 돌리지 않고** 화면의 제안만 재필터링한다(`set_threshold` `libs/assist/controller.py:761-778` → `_sync_suggestions` `:1021-1057`) |
 
@@ -254,7 +258,7 @@ canvas_shapes = [shape for shape in self.canvas.shapes if not shape.provisional]
 | **1b** | 추론 코어: `types`/`backend`/`stub`/`registry` — **순수 파이썬, Qt 없음** | S | ✅ **완료** (`a32acd3`) |
 | **1c** | 얇은 수직 슬라이스: `InferenceService` + `AssistController` + `Shape` 필드 + provisional 점선 렌더 + AI 액션 | L | ✅ **완료** (`a32acd3`) |
 | **2** | `YoloOnnxBackend` + `[ai]` extra + `test-ai` CI 잡 | M | ✅ **완료** |
-| **3** | 수락/거부/편집 다듬기 + Auto-label Folder | M | 계획 (신뢰도 슬라이더는 1c에서 앞당겨 들어옴) |
+| **3** | 개별 수락/거부 + 안전 Auto-label Folder (`libs/assist/batch_label.py`) | M | ✅ **완료** (`v1.8.6-fork.13`, 신뢰도 슬라이더는 1c에서 앞당겨 들어옴) |
 | **4** | 능동학습 (uncertainty 정렬) | S/M | ✅ **완료** |
 | **5** | 폴리곤/키포인트 (**사각형 결합 해체**) | L | 계획 |
 | **6** | MobileSAM | L | 계획 |
@@ -271,7 +275,7 @@ canvas_shapes = [shape for shape in self.canvas.shapes if not shape.provisional]
 
 컨트롤러 2개로 완화하지만, **진짜 리스크는 규율이다.** "여기 한 줄만"이라며 AI 분기를 `MainWindow` 메서드 안에 넣기 시작하면 분류 기능(`classify_current_image`부터 `rebuild_classify_actions`까지, `labelImg.py:3047-3441`)이 그랬듯 몇 백 줄이 다시 쌓인다. `MainWindow`가 만져도 되는 것: 컨트롤러 **생성·소유·배선**, 액션을 메뉴와 `onLoadActive`(`labelImg.py:937-940`)에 등록, 저장 초크포인트의 **필터 1줄**. 그 이상은 컨트롤러 안이다.
 
-Phase 1은 이 선을 지켰다(위 §왜 새 클래스인가의 배선 목록). Phase 2·4에서도 지켰고, 남은 Phase 3·5~6에서도 지켜야 한다.
+Phase 1은 이 선을 지켰다(위 §왜 새 클래스인가의 배선 목록). Phase 2~4에서도 지켰고, 남은 Phase 5~6에서도 지켜야 한다.
 
 ### 2. 좌표계 매핑
 
