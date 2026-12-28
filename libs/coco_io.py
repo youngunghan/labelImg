@@ -165,7 +165,7 @@ def _coerce_points(points):
             return None
         fx = _safe_finite_float(pt[0])
         fy = _safe_finite_float(pt[1])
-        if fx is None or fy is None:
+        if fx is None or fy is None or fx != pt[0] or fy != pt[1]:
             return None
         result.append((fx, fy))
     return result
@@ -743,7 +743,13 @@ def _classify(row, names):
                 f_ring = [_safe_finite_float(v) for v in ring]
                 if all(fv is not None and fv == v for fv, v in zip(f_ring, ring)):
                     pts = [(f_ring[i], f_ring[i + 1]) for i in range(0, len(f_ring), 2)]
-                    return False, label, pts, 'polygon', None
+                    xs = [p[0] for p in pts]
+                    ys = [p[1] for p in pts]
+                    r_min_x, r_min_y = min(xs), min(ys)
+                    rbw, rbh = max(xs) - r_min_x, max(ys) - r_min_y
+                    if (math.isfinite(rbw) and math.isfinite(rbh)
+                            and math.isfinite(r_min_x + rbw) and math.isfinite(r_min_y + rbh)):
+                        return False, label, pts, 'polygon', None
 
     # 2. Native single keypoint/point (zero-size bbox at [kx, ky], v in (1, 2)).
     if (not crowd and bw == 0.0 and bh == 0.0
@@ -930,8 +936,8 @@ class COCOWriter:
         if shape_type == 'point':
             fx = _safe_finite_float(box['x'])
             fy = _safe_finite_float(box['y'])
-            if fx is None or fy is None:
-                raise ValueError('Point annotation coordinates must be finite numbers.')
+            if fx is None or fy is None or fx != box['x'] or fy != box['y']:
+                raise ValueError('Point annotation coordinates must be lossless finite numbers.')
             box_vis = box.get('existing_visibility')
             if type(box_vis) is int and box_vis in (1, 2):
                 vis = box_vis

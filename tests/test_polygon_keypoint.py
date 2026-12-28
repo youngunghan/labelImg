@@ -474,6 +474,12 @@ def test_coco_classify_and_validate_edge_cases(tmp_path):
          'segmentation': [[9007199254740993, 0, 10, 0, 10, 10]]}, names)
     assert label == 'person' and pts is not None and stype == 'rectangle' and vis is None
 
+    # (g) Valid bbox with overflowing polygon ring extent falls back to 'rectangle'
+    _, label, pts, stype, vis = _classify(
+        {'id': 17, 'image_id': 1, 'category_id': 1, 'bbox': [0, 0, 10, 10],
+         'segmentation': [[-1e308, 0, 1e308, 0, 0, 10]]}, names)
+    assert label == 'person' and pts is not None and stype == 'rectangle' and vis is None
+
 
 def test_coco_writer_polygon_and_point_validation(tmp_path):
     img_path = tmp_path / 'a.png'
@@ -489,6 +495,19 @@ def test_coco_writer_polygon_and_point_validation(tmp_path):
     # Self-intersecting polygon with nonzero shoelace area rejected
     writer = COCOWriter(str(tmp_path), 'a.png', (100, 100, 3), local_img_path=str(img_path))
     writer.add_polygon([(0, 0), (20, 0), (20, 20), (5, -5), (0, 20)], 'person', 0)
+    with pytest.raises(ValueError):
+        writer.save(target_file=str(target), class_list=['person'])
+    assert not target.exists()
+
+    # Lossy integer coordinates (2^53 + 1) rejected on write path for both point and polygon
+    writer = COCOWriter(str(tmp_path), 'a.png', (100, 100, 3), local_img_path=str(img_path))
+    writer.add_point(9007199254740993, 0, 'person', 0)
+    with pytest.raises(ValueError):
+        writer.save(target_file=str(target), class_list=['person'])
+    assert not target.exists()
+
+    writer = COCOWriter(str(tmp_path), 'a.png', (100, 100, 3), local_img_path=str(img_path))
+    writer.add_polygon([(9007199254740993, 0), (9007199254740993 + 10, 0), (9007199254740993, 10)], 'person', 0)
     with pytest.raises(ValueError):
         writer.save(target_file=str(target), class_list=['person'])
     assert not target.exists()
@@ -796,11 +815,18 @@ def test_sam_prompt_overlay_seam_and_mainwindow_guards(dataset, open_session, mo
     canvas = w.canvas
     _no_prompt(w, monkeypatch)
 
-    # Start a polygon draft mid-way (emits drawingPolygon(True) and hides background shapes)
+    # Verify shortcut bindings
+    assert w.actions.createPolygon.shortcut().toString() == 'Ctrl+P'
+    assert w.actions.createPoint.shortcut().toString() == 'Ctrl+K'
+
+    # Start a polygon draft mid-way via action trigger in beginner mode
     canvas.hide_background_shapes(True)
-    w.create_shape(Shape.POLYGON)
+    w.actions.createPolygon.trigger()
     canvas.mousePressEvent(_mouse_event(QEvent.MouseButtonPress, canvas, 20, 20))
     assert canvas.current is not None and canvas._hide_background
+    assert not w.actions.create.isEnabled()
+    assert not w.actions.createPolygon.isEnabled()
+    assert not w.actions.createPoint.isEnabled()
 
     # Entering SAM mid-polygon cancels draft, restores background visibility, re-enables actions
     canvas.set_prompt_mode(True)
@@ -849,13 +875,22 @@ def test_sam_prompt_overlay_seam_and_mainwindow_guards(dataset, open_session, mo
     assert canvas.prompt_preview_shape is preview
     assert preview not in canvas.shapes
 
-    # Non-bypass guards while prompt_mode is True
+    # Non-bypass guards while prompt_mode is True (each assertion kills its corresponding guard)
+    orig_shape = canvas.shapes[0]
+    monkeypatch.setattr(w.label_dialog, 'pop_up', lambda *a, **kw: 'HACKED')
     w.label_list.setCurrentRow(0)
+    w.diffc_button.setChecked(True)
+    w.button_state()
+    w.label_selection_changed()
+    assert canvas.selected_shape is None
     w.edit_label()
+    assert orig_shape.label == 'person'
+    canvas.selected_shape = orig_shape
     w.copy_selected_shape()
     w.delete_selected_shape()
-    w.label_selection_changed()
-    w.button_state()
+    canvas.selected_shape = None
+    assert orig_shape.difficult is False
+    assert orig_shape.label == 'person'
     assert list(canvas.shapes) == before_shapes
     assert w.label_list.count() == before_count
 
@@ -883,9 +918,9 @@ def test_sam_prompt_overlay_seam_and_mainwindow_guards(dataset, open_session, mo
     assert canvas.prompt_preview_shape is None
     assert ('cancel',) in events
 
-    # Advanced mode: creating a polygon disables createMode/createPolygon/createPoint during draft
+    # Advanced mode: triggering createPolygon action disables createMode/createPolygon/createPoint during draft
     w.toggle_advanced_mode(True)
-    w.create_shape(Shape.POLYGON)
+    w.actions.createPolygon.trigger()
     canvas.mousePressEvent(_mouse_event(QEvent.MouseButtonPress, canvas, 20, 20))
     assert not w.actions.createMode.isEnabled()
     assert not w.actions.createPolygon.isEnabled()
@@ -894,6 +929,11 @@ def test_sam_prompt_overlay_seam_and_mainwindow_guards(dataset, open_session, mo
     assert w.actions.createMode.isEnabled()
     assert w.actions.createPolygon.isEnabled()
     assert w.actions.createPoint.isEnabled()
+    # createPoint action trigger works in advanced mode
+    w.actions.createPoint.trigger()
+    assert not canvas.prompt_mode
+    assert canvas.create_shape_type == Shape.POINT
+    canvas.set_prompt_mode(True)
     events.clear()
     w.set_create_mode()
     assert not canvas.prompt_mode

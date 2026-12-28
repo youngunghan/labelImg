@@ -2006,9 +2006,14 @@ class MainWindow(QMainWindow, WindowMixin):
 
     def _validate_coco_shape(self, shape, data, autosave):
         if shape.shape_type == Shape.POINT:
-            if (len(data['points']) != 1
-                    or _safe_finite_float(data['points'][0][0]) is None
-                    or _safe_finite_float(data['points'][0][1]) is None):
+            if len(data['points']) != 1:
+                self.shapes_to_items[shape].setCheckState(Qt.Checked)
+                self.canvas.select_shape(shape)
+                return self._annotation_save_error(
+                    'Point "%s" must have exactly one finite coordinate.' % shape.label, autosave)
+            raw_x, raw_y = data['points'][0]
+            fx, fy = _safe_finite_float(raw_x), _safe_finite_float(raw_y)
+            if fx is None or fy is None or fx != raw_x or fy != raw_y:
                 self.shapes_to_items[shape].setCheckState(Qt.Checked)
                 self.canvas.select_shape(shape)
                 return self._annotation_save_error(

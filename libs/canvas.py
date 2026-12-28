@@ -9,6 +9,8 @@ except ImportError:
 
 # from PyQt4.QtOpenGL import *
 
+import math
+
 from libs.coco_io import is_simple_polygon
 from libs.shape import Shape
 from libs.utils import distance
@@ -150,11 +152,15 @@ class Canvas(QWidget):
             self.update()
 
     def _update_status_dimensions(self, shape, pos):
+        if not (math.isfinite(pos.x()) and math.isfinite(pos.y())):
+            return
         window = self.parent().window()
         if shape.shape_type == Shape.POINT:
             window.label_coordinates.setText('Point / X: %d; Y: %d' % (pos.x(), pos.y()))
             return
         rect = shape.bounding_rect()
+        if not (math.isfinite(rect.width()) and math.isfinite(rect.height())):
+            return
         window.label_coordinates.setText(
             'Width: %d, Height: %d / X: %d; Y: %d' % (rect.width(), rect.height(), pos.x(), pos.y()))
 
