@@ -1469,6 +1469,7 @@ def test_dict_write_file_exists_error_after_create_keeps_wal_ownership(tmp_path,
 
 
 
+
 # ---------------------------------------------------------------------------
 # Regression tests for Codex L3 review round 9 (findings #1-#3)
 # ---------------------------------------------------------------------------
@@ -1556,6 +1557,7 @@ def test_dict_write_error_refuses_to_delete_replaced_dict(tmp_path, monkeypatch)
     finally:
         win._settings_reset_in_progress = True
         win.close()
+
 
 
 
@@ -2138,6 +2140,7 @@ def test_undo_retains_owned_dict_entry_when_lstat_raises_permission_error(tmp_pa
         win.close()
 
 
+
 # ---------------------------------------------------------------------------
 # Regression tests for Codex L3 review round 19 (findings #1-#2)
 # ---------------------------------------------------------------------------
@@ -2377,6 +2380,63 @@ def test_undo_retains_owned_dict_when_read_raises_permission_error(tmp_path, mon
         assert len(win.classify_history) == 1
         assert win.classify_history[0].state == 'in_progress'
         assert win.classify_history[0].copied_dictionary['dict_owned'] is True
+    finally:
+        win._settings_reset_in_progress = True
+        win.close()
+
+
+# ---------------------------------------------------------------------------
+# Regression test for Codex L3 review round 21
+# ---------------------------------------------------------------------------
+
+def test_reconciled_batch_undo_from_dest_removes_cleared_and_restored_dests(tmp_path, monkeypatch):
+    root = tmp_path / 'photos'
+    dest = root.with_name('photos_good')
+    a, b = _make_images(root, 'a.png', 'b.png')
+    a_bytes = a.read_bytes()
+    b_bytes = b.read_bytes()
+    a_fp = _fp(a)
+    b_fp = _fp(b)
+    dest.mkdir()
+    dst_a = dest / 'a.png'
+    dst_b = dest / 'b.png'
+    dst_a.write_bytes(a_bytes)
+    dst_b.write_bytes(b_bytes)
+    b.unlink()
+
+    settings_file = tmp_path / '.labelImgSettings.pkl'
+    settings_file.write_bytes(pickle.dumps({
+        SETTING_CLASSIFY_HISTORY: [{
+            'state': 'undoing',
+            'is_batch': True,
+            'moves': [[str(dst_a), str(a)], [str(dst_b), str(b)]],
+            'target': 'good',
+            'source_dir': str(root),
+            'dest_dir': str(dest),
+            'src_roots': {str(a): str(root), str(b): str(root)},
+            'image_count': 2,
+            'image_destinations': [str(dst_a), str(dst_b)],
+            'fingerprints': {str(dst_a): a_fp, str(dst_b): b_fp},
+            'undo_attempted': [str(dst_a)],
+            'unresolved': [{
+                'dest': str(dst_a),
+                'src': str(a),
+                'reason': 'both source and destination exist (non-destructive retention)',
+            }],
+            'copied_dictionary': None,
+        }],
+    }))
+
+    win = _open_with_settings(tmp_path, dest, monkeypatch)
+    try:
+        assert sorted(win.m_img_list) == sorted([str(dst_a), str(dst_b)])
+        dst_a.unlink()
+        win.undo_classify()
+        assert str(dst_a) not in win.m_img_list
+        assert str(dst_b) not in win.m_img_list
+        assert win.file_path is None
+        assert b.read_bytes() == b_bytes
+        assert not win.classify_history
     finally:
         win._settings_reset_in_progress = True
         win.close()

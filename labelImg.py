@@ -4965,6 +4965,8 @@ class MainWindow(QMainWindow, WindowMixin):
                 self._update_triage_stats()
                 self.status('Cleared resolved recovery entry.')
                 return
+            if cleared:
+                _sync_reconciled_images()
         if not moves:
             if moves.copied_dictionary and moves.copied_dictionary.get('dict_owned', False):
                 dpath = moves.copied_dictionary.get('path', '')
