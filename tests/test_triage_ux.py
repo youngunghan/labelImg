@@ -1457,3 +1457,111 @@ def test_dict_write_file_exists_error_after_create_keeps_wal_ownership(tmp_path,
     finally:
         win._settings_reset_in_progress = True
         win.close()
+
+
+# ---------------------------------------------------------------------------
+# Regression tests for Codex L3 review round 9 (findings #1-#3)
+# ---------------------------------------------------------------------------
+
+def test_failed_rollback_absent_src_missing_dst_recovers_when_restored(tmp_path, open_session, monkeypatch):
+    root = tmp_path / 'photos'
+    a, b = _make_images(root, 'a.png', 'b.png')
+    a_bytes = a.read_bytes()
+    session = open_session(root, root)
+    win = session.window
+    dest_a = root.with_name('photos_good') / 'a.png'
+    real_move = limg._move_file_exclusive
+
+    def disappear_a_then_fail_b(src, dst, expected_fp=None):
+        if Path(src) == b:
+            dest_a.unlink()
+            raise OSError('disk full on b')
+        return real_move(src, dst, expected_fp=expected_fp)
+
+    monkeypatch.setattr(limg, '_move_file_exclusive', disappear_a_then_fail_b)
+    _select_rows(win, [a, b])
+    win.classify_current_image('good')
+    monkeypatch.setattr(limg, '_move_file_exclusive', real_move)
+    assert len(win.classify_history) == 1
+    assert any(dst == str(dest_a) for dst, _src in win.classify_history[0])
+
+    # Restore missing destination -> Ctrl+Z recovers a.png cleanly.
+    dest_a.write_bytes(a_bytes)
+    win.load_file(str(b))
+    win.undo_classify()
+    assert a.read_bytes() == a_bytes
+    assert not win.classify_history
+
+
+def test_dict_write_error_refuses_to_delete_replaced_dict(tmp_path, monkeypatch):
+    import builtins
+
+    root = tmp_path / 'photos'
+    (a,) = _make_images(root, 'a.png')
+    (root / 'classes.txt').write_bytes(b'cat\n')
+    (root / 'a.txt').write_bytes(b'0 0.5 0.5 0.4 0.4\n')
+
+    win = _open_with_settings(tmp_path, root, monkeypatch)
+    try:
+        dest_dict = root.with_name('photos_good') / 'classes.txt'
+        repl = root.with_name('photos_good') / 'classes.repl'
+        real_open = builtins.open
+        monkeypatch.setattr(win, 'error_message', lambda *_a: None)
+
+        class _ReplaceOnWrite:
+            def __init__(self, real_fh):
+                self._fh = real_fh
+
+            def fileno(self):
+                return self._fh.fileno()
+
+            def write(self, _data):
+                repl.write_bytes(b'competing\n')
+                self._fh.close()
+                os.replace(repl, dest_dict)
+                raise OSError('write failed after replace')
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                try:
+                    return self._fh.__exit__(exc_type, exc, tb)
+                except ValueError:
+                    return False
+
+        def patched_open(path, mode='r', *args, **kwargs):
+            if mode == 'xb' and os.path.normcase(os.path.abspath(str(path))) == os.path.normcase(os.path.abspath(str(dest_dict))):
+                return _ReplaceOnWrite(real_open(path, mode, *args, **kwargs))
+            return real_open(path, mode, *args, **kwargs)
+
+        monkeypatch.setattr(builtins, 'open', patched_open)
+        win.classify_current_image('good')
+
+        assert a.is_file()
+        assert dest_dict.read_bytes() == b'competing\n'
+        assert len(win.classify_history) == 1
+        assert win.classify_history[0].state == 'in_progress'
+        assert win.classify_history[0].copied_dictionary['dict_owned'] is True
+    finally:
+        win._settings_reset_in_progress = True
+        win.close()
+
+
+def test_move_file_exclusive_halts_before_unlink_when_src_replaced(tmp_path, monkeypatch):
+    src = tmp_path / 'src.bin'
+    dst = tmp_path / 'dst.bin'
+    repl = tmp_path / 'repl.bin'
+    src.write_bytes(b'orig')
+    repl.write_bytes(b'new-src')
+    real_link = os.link
+
+    def link_then_replace_src(s, d):
+        real_link(s, d)
+        os.replace(repl, s)
+
+    monkeypatch.setattr(os, 'link', link_then_replace_src)
+    with pytest.raises(limg._MoveHaltError):
+        limg._move_file_exclusive(str(src), str(dst))
+    assert src.read_bytes() == b'new-src'
+    assert dst.read_bytes() == b'orig'

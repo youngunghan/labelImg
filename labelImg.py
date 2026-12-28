@@ -353,12 +353,14 @@ def _move_file_exclusive(src, dst, expected_fp=None):
     src_fp = expected_fp if expected_fp is not None else _file_fingerprint(src)
     created_dst = False
     created_dst_id = None
+    src_id = None
     try:
         try:
             src_stat = os.lstat(src)
+            src_id = (src_stat.st_dev, src_stat.st_ino)
             os.link(src, dst)
             created_dst = True
-            created_dst_id = (src_stat.st_dev, src_stat.st_ino)
+            created_dst_id = src_id
         except OSError as link_err:
             if link_err.errno == errno.EEXIST or os.path.lexists(dst):
                 raise FileExistsError('Destination already exists: %s' % dst) from link_err
@@ -367,6 +369,8 @@ def _move_file_exclusive(src, dst, expected_fp=None):
             dst_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0)
             src_fd = os.open(src, src_flags)
             try:
+                s_st = os.fstat(src_fd)
+                src_id = (s_st.st_dev, s_st.st_ino)
                 dst_fd = os.open(dst, dst_flags, 0o666)
                 created_dst = True
                 try:
@@ -400,6 +404,18 @@ def _move_file_exclusive(src, dst, expected_fp=None):
             raise _MoveHaltError(
                 'Destination "%s" was replaced before removing "%s"; refusing to unlink source or competing file.'
                 % (dst, src)
+            )
+        try:
+            cur_src_st = os.lstat(src)
+        except OSError as verify_err:
+            raise _MoveHaltError(
+                'Source "%s" became inaccessible before removal: %s' % (src, verify_err)
+            ) from verify_err
+        if (src_id is None or not src_id[1]
+                or (os.name == 'nt' and not src_id[0])
+                or (cur_src_st.st_dev, cur_src_st.st_ino) != src_id):
+            raise _MoveHaltError(
+                'Source "%s" was replaced before removal; refusing to unlink competing file.' % src
             )
         os.unlink(src)
     except _MoveHaltError:
@@ -4498,9 +4514,25 @@ class MainWindow(QMainWindow, WindowMixin):
                     os.fsync(dictionary.fileno())
             except OSError as error:
                 if created_dict:
+                    rm_err = None
                     try:
-                        os.remove(dict_path)
-                    except OSError as rm_err:
+                        cur_st = os.lstat(dict_path)
+                    except FileNotFoundError:
+                        cur_st = None
+                    except OSError as stat_err:
+                        cur_st = None
+                        rm_err = stat_err
+                    if cur_st is not None:
+                        if (dict_identity is None or not dict_identity[1]
+                                or (os.name == 'nt' and not dict_identity[0])
+                                or (cur_st.st_dev, cur_st.st_ino) != dict_identity):
+                            rm_err = OSError('dictionary file identity changed or unverified; refusing to delete')
+                        else:
+                            try:
+                                os.remove(dict_path)
+                            except OSError as del_err:
+                                rm_err = del_err
+                    if rm_err is not None:
                         moves.copied_dictionary['dict_owned'] = True
                         if dict_identity is not None:
                             moves.copied_dictionary['_identity'] = dict_identity
@@ -4613,10 +4645,9 @@ class MainWindow(QMainWindow, WindowMixin):
                                 'reason': 'original path occupied while verified destination survives',
                             })
                     else:
+                        recoverable.append((p_dst, p_src))
                         reason = 'destination missing/unverified or partial file remains'
                         if dst_exists and src_exists:
-                            if _matches_fingerprint(p_src, fp):
-                                recoverable.append((p_dst, p_src))
                             reason = 'source present while destination remains unverified/partial'
                         unresolved.append({'dest': p_dst, 'src': p_src, 'reason': reason})
 
