@@ -214,6 +214,14 @@ def test_is_simple_polygon_invariants():
     assert is_simple_polygon(ten_far)
     # Collinear degenerate ring must be rejected even with min_area=0.0
     assert not is_simple_polygon([(0, 0), (1, 1), (2, 2)], min_area=0.0)
+    # Positive-area adjacent collinear retracing spike rejected
+    spike = [(0, 0), (10, 0), (6, 0), (10, 10), (0, 10)]
+    assert polygon_area(spike) > 0.5
+    assert not is_simple_polygon(spike)
+    # Positive-area non-adjacent edge contact at a vertex (T-junction) rejected
+    t_junction = [(0, 0), (10, 0), (10, 10), (5, 0), (0, 10)]
+    assert polygon_area(t_junction) > 0.5
+    assert not is_simple_polygon(t_junction)
     # Mixed int/float orientation must remain exact (no float subtraction rounding)
     assert _orient((9007199254740992.0, 0), (9007199254740993, 1), (9007199254740994, 3)) == 1
     # Exact Fraction area just below 0.5 (rounds up to 0.5 in float) must be rejected
@@ -619,6 +627,16 @@ def test_mainwindow_coco_preservation_and_overflow_guards(dataset, open_session,
     assert by_id3[2]['keypoints'] == [42.5, 43.5, 1]
     assert by_id3[2]['num_keypoints'] == 1
     assert by_id3[2]['bbox'] == [42.5, 43.5, 0, 0]
+
+    # Sub-1e-9 bound POINT edit must update both bbox and keypoints while keeping v=1
+    new_x = 42.5 + 5e-10
+    occ_pt.points[0] = QPointF(new_x, 43.5)
+    w.set_dirty()
+    assert w.save_file()
+    saved3b = _read_json(target)
+    by_id3b = {row['id']: row for row in saved3b['annotations']}
+    assert by_id3b[2]['bbox'] == [new_x, 43.5, 0, 0]
+    assert by_id3b[2]['keypoints'] == [new_x, 43.5, 1]
 
     # Editing degenerate polygon id=3 so it remains degenerate fails cleanly without touching disk
     before_fail = target.read_bytes()
