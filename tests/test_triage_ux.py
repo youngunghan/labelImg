@@ -4002,3 +4002,103 @@ def test_undo_reloads_active_image_for_manually_restored_sidecar(tmp_path, open_
     win.undo_classify()
     assert prompts == ['cancel', 'discard']
     assert not win.classify_history and _canvas_labels(win) == ['truck']
+
+
+def test_reconciled_sidecar_conflict_clear_prompts_and_reloads_active_image(tmp_path, monkeypatch):
+    root = tmp_path / 'photos'
+    (a,) = _make_images(root, 'a.png')
+    a_xml = a.with_suffix('.xml')
+    _voc_file(a_xml, a, 'truck', provenance=str(a))
+    dest = root.with_name('photos_good')
+    dest.mkdir()
+    dst_a, dst_xml = dest / 'a.png', dest / 'a.xml'
+    a_fp, xml_fp = _fp(a), _fp(a_xml)
+    dst_xml.write_bytes(a_xml.read_bytes())
+    settings_file = tmp_path / '.labelImgSettings.pkl'
+    settings_file.write_bytes(pickle.dumps({
+        SETTING_CLASSIFY_HISTORY: [{
+            'state': 'undoing',
+            'moves': [[str(dst_a), str(a)], [str(dst_xml), str(a_xml)]],
+            'target': 'good',
+            'source_dir': str(root),
+            'dest_dir': str(dest),
+            'src_roots': {str(a): str(root), str(a_xml): str(root)},
+            'image_count': 1,
+            'image_destinations': [str(dst_a)],
+            'fingerprints': {str(dst_a): a_fp, str(dst_xml): xml_fp},
+            'undo_attempted': [str(dst_a), str(dst_xml)],
+            'unresolved': [],
+            'copied_dictionary': None,
+        }],
+    }))
+    win = _open_with_settings(tmp_path, root, monkeypatch)
+    try:
+        win.default_save_dir = None
+        assert len(win.classify_history) == 1 and win.classify_history[0].unresolved
+        _select(win, a)
+        win.load_file(str(a))
+        win.canvas.load_shapes([])
+        win.set_dirty()
+        dst_xml.unlink()
+
+        prompts = []
+        monkeypatch.setattr(win, 'may_continue', lambda: (prompts.append('cancel'), False)[1])
+        win.undo_classify()
+        assert prompts == ['cancel'] and win.classify_history and win.dirty
+
+        monkeypatch.setattr(win, 'may_continue', lambda: (prompts.append('discard'), True)[1])
+        win.undo_classify()
+        assert prompts == ['cancel', 'discard']
+        assert not win.classify_history and _canvas_labels(win) == ['truck']
+    finally:
+        win._settings_reset_in_progress = True
+        win.close()
+
+
+def test_partial_undo_restart_retains_undoing_protection_against_eviction(tmp_path, monkeypatch):
+    root = tmp_path / 'photos'
+    (a,) = _make_images(root, 'a.png')
+    a_xml = a.with_suffix('.xml')
+    _voc_file(a_xml, a, 'truck', provenance=str(a))
+    dest = root.with_name('photos_good')
+    dest.mkdir()
+    dst_a, dst_xml = dest / 'a.png', dest / 'a.xml'
+    a_fp, xml_fp = _fp(a), _fp(a_xml)
+    dst_xml.write_bytes(a_xml.read_bytes())
+    a_xml.unlink()
+    settings_file = tmp_path / '.labelImgSettings.pkl'
+    settings_file.write_bytes(pickle.dumps({
+        SETTING_CLASSIFY_HISTORY: [{
+            'state': 'undoing',
+            'moves': [[str(dst_a), str(a)], [str(dst_xml), str(a_xml)]],
+            'target': 'good',
+            'source_dir': str(root),
+            'dest_dir': str(dest),
+            'src_roots': {str(a): str(root), str(a_xml): str(root)},
+            'image_count': 1,
+            'image_destinations': [str(dst_a)],
+            'fingerprints': {str(dst_a): a_fp, str(dst_xml): xml_fp},
+            'undo_attempted': [str(dst_a)],
+            'unresolved': [],
+            'copied_dictionary': None,
+        }],
+    }))
+    win = _open_with_settings(tmp_path, root, monkeypatch)
+    try:
+        entry = win.classify_history[0]
+        assert entry.state == 'undoing' and entry.is_protected is True
+        cap = limg.MAX_PERSISTED_CLASSIFY_HISTORY
+        padding = [
+            limg._ClassifyMoves(
+                [(str(dest / ('c_%d.png' % i)), str(root / ('c_%d.png' % i)))],
+                state='committed', target='good', source_dir=str(root), dest_dir=str(dest),
+                image_count=1, image_destinations=[str(dest / ('c_%d.png' % i))],
+                fingerprints={str(dest / ('c_%d.png' % i)): {'size': 1, 'sha256': '0' * 64}},
+            )
+            for i in range(cap)
+        ]
+        trimmed, _blocked = win._enforce_classify_history_limit([entry, *padding], incoming_protected=True)
+        assert entry in trimmed
+    finally:
+        win._settings_reset_in_progress = True
+        win.close()

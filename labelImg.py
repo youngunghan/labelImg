@@ -1079,6 +1079,7 @@ def _reconcile_classify_entry(entry):
         notices.append('Unresolved classify recovery entry (%s): %s' % (entry.dest_dir, dir_err))
         return True, notices
 
+    original_pair_count = len(entry)
     kept_pairs = []
     reconciled_pair_keys = {
         (os.path.normcase(os.path.abspath(d)), os.path.normcase(os.path.abspath(s)))
@@ -1157,7 +1158,8 @@ def _reconcile_classify_entry(entry):
                            % (u['dest'], u['src'], u['reason']))
         return True, notices
     if kept_pairs:
-        entry.state = 'committed'
+        if entry.state != 'undoing' and len(kept_pairs) == original_pair_count:
+            entry.state = 'committed'
         return True, notices
     dict_path = entry.copied_dictionary.get('path', '') if entry.copied_dictionary else ''
     if dict_path and _path_maybe_exists(dict_path):
@@ -5242,20 +5244,54 @@ class MainWindow(QMainWindow, WindowMixin):
             return
 
         moves = self.classify_history[-1]
+        active_norm = os.path.normcase(os.path.abspath(self.file_path)) if self.file_path else None
+        active_dir = os.path.normcase(os.path.dirname(os.path.abspath(self.file_path))) if self.file_path else None
+        active_stem = (
+            os.path.normcase(os.path.splitext(os.path.basename(self.file_path))[0])
+            if self.file_path else None
+        )
+        save_dir_norm = (
+            os.path.normcase(os.path.abspath(self.default_save_dir))
+            if self.default_save_dir else None
+        )
+        sidecar_exts = set(SIDECAR_EXTENSIONS.values())
+
+        def _path_touches_active(p):
+            if not self.file_path:
+                return False
+            p_abs = os.path.abspath(p)
+            if os.path.normcase(p_abs) == active_norm:
+                return True
+            p_stem, p_ext = os.path.splitext(os.path.basename(p_abs))
+            p_dir = os.path.normcase(os.path.dirname(p_abs))
+            return (
+                p_ext.lower() in sidecar_exts
+                and os.path.normcase(p_stem) == active_stem
+                and p_dir in (active_dir, save_dir_norm)
+            )
+
         img_dest_keys = {os.path.normcase(os.path.abspath(p)) for p in moves.image_destinations}
         prev_img_pairs = [
             (d, s) for d, s in moves
             if os.path.normcase(os.path.abspath(d)) in img_dest_keys
         ]
+        prev_sidecar_pairs = [
+            (d, s) for d, s in moves
+            if os.path.normcase(os.path.abspath(d)) not in img_dest_keys
+        ]
         reconciled_active_confirmed = False
         if self.dirty and self.file_path and (moves.state == 'in_progress' or moves.unresolved):
-            active_key = os.path.normcase(os.path.abspath(self.file_path))
             reconciled_dest_keys = {
                 os.path.normcase(os.path.abspath(d))
                 for d, s in prev_img_pairs
                 if _classify_move_restored(d, s, moves.fingerprints.get(d))
             }
-            if active_key in reconciled_dest_keys:
+            reconciled_sidecar_touches_active = any(
+                (_path_touches_active(d) or _path_touches_active(s))
+                and _classify_move_restored(d, s, moves.fingerprints.get(d))
+                for d, s in prev_sidecar_pairs
+            )
+            if active_norm in reconciled_dest_keys or reconciled_sidecar_touches_active:
                 if not self.may_continue():
                     return
                 reconciled_active_confirmed = True
@@ -5265,20 +5301,30 @@ class MainWindow(QMainWindow, WindowMixin):
                 (d, s) for d, s in prev_img_pairs
                 if _classify_move_restored(d, s, moves.fingerprints.get(d))
             ]
-            if not reconciled_pairs:
+            reconciled_sidecars = [
+                (d, s) for d, s in prev_sidecar_pairs
+                if _classify_move_restored(d, s, moves.fingerprints.get(d))
+            ]
+            sidecar_touches_active = any(
+                _path_touches_active(d) or _path_touches_active(s)
+                for d, s in reconciled_sidecars
+            )
+            if not reconciled_pairs and not sidecar_touches_active:
                 return
             removed_norm = {os.path.normcase(os.path.abspath(d)) for d, _s in reconciled_pairs}
-            active_key = os.path.normcase(os.path.abspath(self.file_path)) if self.file_path else None
-            if active_key in removed_norm and self.dirty and not reconciled_active_confirmed:
+            reload_active = sidecar_touches_active
+            if ((active_norm in removed_norm or reload_active)
+                    and self.dirty and not reconciled_active_confirmed):
                 if not self.may_continue():
-                    removed_norm = removed_norm - {active_key}
+                    removed_norm = removed_norm - {active_norm}
+                    reload_active = False
             listed_removed = [
                 p for p in self.m_img_list
                 if os.path.normcase(os.path.abspath(p)) in removed_norm
             ]
             if self.last_open_dir and listed_removed:
                 self._remove_images_from_list(listed_removed)
-            elif self.file_path and os.path.normcase(os.path.abspath(self.file_path)) in removed_norm:
+            elif self.file_path and active_norm in removed_norm:
                 self.set_clean()
                 self.close_file()
             restored_srcs = [s for _d, s in reconciled_pairs]
@@ -5287,7 +5333,12 @@ class MainWindow(QMainWindow, WindowMixin):
                     restored_srcs,
                     preferred_path=restored_srcs[0],
                     preserve_current=bool(self.file_path is not None),
+                    force_reload=reload_active,
                 )
+            elif reload_active and self.file_path and os.path.isfile(self.file_path):
+                self.load_file(self.file_path)
+            for _d, s in reconciled_sidecars:
+                moves._undo_synced_originals.add(os.path.normcase(os.path.abspath(s)))
 
         if moves.state == 'in_progress':
             prev_pairs = list(moves)
@@ -5416,32 +5467,6 @@ class MainWindow(QMainWindow, WindowMixin):
                     raise OSError('Moved file content no longer matches recorded fingerprint: %s' % dest_path)
                 pending.append((dest_path, original_path))
             return pending
-
-        active_norm = os.path.normcase(os.path.abspath(self.file_path)) if self.file_path else None
-        active_dir = os.path.normcase(os.path.dirname(os.path.abspath(self.file_path))) if self.file_path else None
-        active_stem = (
-            os.path.normcase(os.path.splitext(os.path.basename(self.file_path))[0])
-            if self.file_path else None
-        )
-        save_dir_norm = (
-            os.path.normcase(os.path.abspath(self.default_save_dir))
-            if self.default_save_dir else None
-        )
-        sidecar_exts = set(SIDECAR_EXTENSIONS.values())
-
-        def _path_touches_active(p):
-            if not self.file_path:
-                return False
-            p_abs = os.path.abspath(p)
-            if os.path.normcase(p_abs) == active_norm:
-                return True
-            p_stem, p_ext = os.path.splitext(os.path.basename(p_abs))
-            p_dir = os.path.normcase(os.path.dirname(p_abs))
-            return (
-                p_ext.lower() in sidecar_exts
-                and os.path.normcase(p_stem) == active_stem
-                and p_dir in (active_dir, save_dir_norm)
-            )
 
         try:
             pending = preflight()
