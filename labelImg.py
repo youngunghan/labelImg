@@ -844,8 +844,21 @@ def _classify_yolo_dictionary(label_path, dest_dir, image):
     return (dest_path, source_bytes), ''
 
 
+def _path_maybe_exists(path):
+    """Return False ONLY on confirmed FileNotFoundError; True on exists or other OSError."""
+    if not path:
+        return False
+    try:
+        os.lstat(path)
+        return True
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+
+
 def _classify_move_restored(destination, original, expected_fp=None):
-    if os.path.lexists(destination):
+    if _path_maybe_exists(destination):
         return False
     if expected_fp is not None:
         return _matches_fingerprint(original, expected_fp)
@@ -883,7 +896,7 @@ def _recheck_occupied_unresolved(entry):
                 and _is_valid_fp(fp)
             )
             if (bindings_ok
-                    and not os.path.lexists(src)
+                    and not _path_maybe_exists(src)
                     and os.path.lexists(dst)
                     and _is_regular_non_symlink(dst)
                     and _matches_fingerprint(dst, fp)):
@@ -892,7 +905,7 @@ def _recheck_occupied_unresolved(entry):
             if (bindings_ok
                     and (entry.state == 'in_progress'
                          or (entry.state == 'undoing' and dst in entry.undo_attempted))
-                    and not os.path.lexists(dst)
+                    and not _path_maybe_exists(dst)
                     and os.path.lexists(src)
                     and _is_regular_non_symlink(src)
                     and _matches_fingerprint(src, fp)):
@@ -935,7 +948,7 @@ def _reconcile_classify_entry(entry):
     if dir_err is None and entry.copied_dictionary is not None:
         dict_err = _validate_copied_dict_live(
             entry.copied_dictionary, entry.dest_dir, entry.all_move_paths())
-        if dict_err is not None and os.path.lexists(entry.copied_dictionary['path']):
+        if dict_err is not None and _path_maybe_exists(entry.copied_dictionary['path']):
             dir_err = dict_err
     if dir_err is not None:
         notices.append('Unresolved classify recovery entry (%s): %s' % (entry.dest_dir, dir_err))
@@ -965,8 +978,8 @@ def _reconcile_classify_entry(entry):
             })
             continue
         fp = entry.fingerprints.get(dst)
-        dst_exists = os.path.lexists(dst)
-        src_exists = os.path.lexists(src)
+        dst_exists = _path_maybe_exists(dst)
+        src_exists = _path_maybe_exists(src)
         if dst_exists and not src_exists and _matches_fingerprint(dst, fp):
             kept_pairs.append((dst, src))
         elif src_exists and not dst_exists and _matches_fingerprint(src, fp):
@@ -1022,7 +1035,7 @@ def _reconcile_classify_entry(entry):
         entry.state = 'committed'
         return True, notices
     dict_path = entry.copied_dictionary.get('path', '') if entry.copied_dictionary else ''
-    if dict_path and os.path.lexists(dict_path):
+    if dict_path and _path_maybe_exists(dict_path):
         notices.append(
             'Kept copied dictionary at "%s" after startup recovery (remove manually if unused).'
             % dict_path
@@ -4745,7 +4758,7 @@ class MainWindow(QMainWindow, WindowMixin):
                     dict_survives = dict_rm_failed or bool(
                         moves.copied_dictionary
                         and moves.copied_dictionary.get('dict_owned', False)
-                        and os.path.lexists(moves.copied_dictionary.get('path', ''))
+                        and _path_maybe_exists(moves.copied_dictionary.get('path', ''))
                     )
                     if dict_survives:
                         moves[:] = []
@@ -4869,11 +4882,24 @@ class MainWindow(QMainWindow, WindowMixin):
             if os.path.normcase(os.path.abspath(d)) in img_dest_keys
         ]
 
-        def _reinsert_reconciled_images():
-            restored_srcs = [
-                s for d, s in prev_img_pairs
+        def _sync_reconciled_images():
+            reconciled_pairs = [
+                (d, s) for d, s in prev_img_pairs
                 if _classify_move_restored(d, s, moves.fingerprints.get(d))
             ]
+            if not reconciled_pairs:
+                return
+            removed_norm = {os.path.normcase(os.path.abspath(d)) for d, _s in reconciled_pairs}
+            listed_removed = [
+                p for p in self.m_img_list
+                if os.path.normcase(os.path.abspath(p)) in removed_norm
+            ]
+            if self.last_open_dir and listed_removed:
+                self._remove_images_from_list(listed_removed)
+            elif self.file_path and os.path.normcase(os.path.abspath(self.file_path)) in removed_norm:
+                self.set_clean()
+                self.close_file()
+            restored_srcs = [s for _d, s in reconciled_pairs]
             if self.last_open_dir and restored_srcs:
                 self._insert_images_into_list(
                     restored_srcs,
@@ -4890,7 +4916,7 @@ class MainWindow(QMainWindow, WindowMixin):
                     self._persist_classify_history(self.classify_history)
                 except Exception:
                     pass
-                _reinsert_reconciled_images()
+                _sync_reconciled_images()
                 self._update_triage_stats()
                 self.status('Cleared resolved recovery entry.')
                 return
@@ -4901,7 +4927,7 @@ class MainWindow(QMainWindow, WindowMixin):
                 self.error_message('Undo failed', escape(
                     'Could not persist undo journal before moving files: %s' % error, quote=False))
                 return
-            _reinsert_reconciled_images()
+            _sync_reconciled_images()
         if moves.unresolved:
             cleared = _recheck_occupied_unresolved(moves)
             if moves.unresolved:
@@ -4910,6 +4936,7 @@ class MainWindow(QMainWindow, WindowMixin):
                         self._persist_classify_history(self.classify_history)
                     except Exception:
                         pass
+                    _sync_reconciled_images()
                 details = '\n'.join('- %s / %s (%s)' % (u['dest'], u['src'], u['reason']) for u in moves.unresolved)
                 self.error_message('Undo blocked', escape(
                     'Resolve the following items manually before undoing:\n' + details, quote=False))
@@ -4917,26 +4944,26 @@ class MainWindow(QMainWindow, WindowMixin):
             if (cleared and not moves
                     and not (moves.copied_dictionary
                              and moves.copied_dictionary.get('dict_owned', False)
-                             and os.path.lexists(moves.copied_dictionary.get('path', '')))):
+                             and _path_maybe_exists(moves.copied_dictionary.get('path', '')))):
                 self.classify_history.pop()
                 try:
                     self._persist_classify_history(self.classify_history)
                 except Exception:
                     pass
-                _reinsert_reconciled_images()
+                _sync_reconciled_images()
                 self._update_triage_stats()
                 self.status('Cleared resolved recovery entry.')
                 return
         if not moves:
             if moves.copied_dictionary and moves.copied_dictionary.get('dict_owned', False):
                 dpath = moves.copied_dictionary.get('path', '')
-                if not dpath or not os.path.lexists(dpath):
+                if not dpath or not _path_maybe_exists(dpath):
                     self.classify_history.pop()
                     try:
                         self._persist_classify_history(self.classify_history)
                     except Exception:
                         pass
-                    _reinsert_reconciled_images()
+                    _sync_reconciled_images()
                     self._update_triage_stats()
                     self.status('Cleared resolved dictionary recovery entry.')
                     return
@@ -4945,7 +4972,7 @@ class MainWindow(QMainWindow, WindowMixin):
                     self._persist_classify_history(self.classify_history)
                 except Exception:
                     pass
-                _reinsert_reconciled_images()
+                _sync_reconciled_images()
                 self._update_triage_stats()
                 self.error_message('Undo blocked', escape(
                     'Owned dictionary "%s" remains on disk from an interrupted classification. '
