@@ -60,7 +60,7 @@ from libs.yolo_io import TXT_EXT
 from libs.create_ml_io import CreateMLReader, load_create_ml_annotations
 from libs.create_ml_io import JSON_EXT
 from libs.coco_io import (COCOBindingError, COCOBoxEdit, COCOReader, COCOSaveRequest, COCOWriter, COCO_DEFAULT_DATASET_NAME,
-                          is_coco_json, load_coco_dataset, resolve_coco_output)
+                          _safe_finite_float, is_coco_json, is_simple_polygon, load_coco_dataset, resolve_coco_output)
 from libs.inference.service import InferenceService
 from libs.assist.controller import AssistController
 from libs.ustr import ustr
@@ -79,11 +79,12 @@ _AnnotationScan = namedtuple('_AnnotationScan',
 _AnnotationRead = namedtuple('_AnnotationRead', 'shapes verified skipped_lines found_image coco', defaults=(None,))
 _AnnotationObservation = namedtuple('_AnnotationObservation', 'key version')
 _AnnotationProvenance = namedtuple('_AnnotationProvenance', 'image_key key format kind version entry')
-_COCORead = namedtuple('_COCORead', 'source observed entry shape_metadata hidden_rows crowd_rows binding_error',
-                       defaults=(None,))
+_COCORead = namedtuple('_COCORead',
+                       'source observed entry shape_metadata hidden_rows crowd_rows binding_error shape_types point_visibilities',
+                       defaults=(None, (), ()))
 _COCOApproval = namedtuple('_COCOApproval', 'observed entry')
 _COCOContext = namedtuple('_COCOContext', 'observed image_key entry records')
-_COCOShapeRecord = namedtuple('_COCOShapeRecord', 'ordinal label bounds')
+_COCOShapeRecord = namedtuple('_COCOShapeRecord', 'ordinal label geometry_key')
 _COCO_ERRORS = (OSError, TypeError, ValueError, OverflowError)
 _READ_ERRORS = _COCO_ERRORS + (YoloParseError,)
 _COCO_STALE = ('The COCO entry changed after it was loaded. Use Export COCO… to save to a new file, '
@@ -796,8 +797,12 @@ class MainWindow(QMainWindow, WindowMixin):
         edit_mode = action(get_str('editBox'), self.set_edit_mode,
                            'Ctrl+J', 'edit', get_str('editBoxDetail'), enabled=False)
 
-        create = action(get_str('crtBox'), self.create_shape,
+        create = action(get_str('crtBox'), partial(self.create_shape, Shape.RECT),
                         'w', 'new', get_str('crtBoxDetail'), enabled=False)
+        create_polygon = action(get_str('crtPolygon'), partial(self.create_shape, Shape.POLYGON),
+                                'Ctrl+P', 'new', get_str('crtPolygonDetail'), enabled=False)
+        create_point = action(get_str('crtPoint'), partial(self.create_shape, Shape.POINT),
+                              'Ctrl+K', 'new', get_str('crtPointDetail'), enabled=False)
         delete = action(get_str('delBox'), self.delete_selected_shape,
                         'Delete', 'delete', get_str('delBoxDetail'), enabled=False)
         copy = action(get_str('dupBox'), self.copy_selected_shape,
@@ -915,7 +920,8 @@ class MainWindow(QMainWindow, WindowMixin):
         # Store actions for further handling.
         self.actions = Struct(save=save, save_format=save_format, saveAs=save_as, open=open, close=close, resetAll=reset_all, deleteImg=delete_image,
                               classifyActions=self.classify_actions, undoSort=undo_sort, editCategories=edit_categories,
-                              lineColor=color1, create=create, delete=delete, edit=edit, copy=copy,
+                              lineColor=color1, create=create, createPolygon=create_polygon, createPoint=create_point,
+                              delete=delete, edit=edit, copy=copy,
                               createMode=create_mode, editMode=edit_mode, advancedMode=advanced_mode,
                               shapeLineColor=shape_line_color, shapeFillColor=shape_fill_color,
                               zoom=zoom, zoomIn=zoom_in, zoomOut=zoom_out, zoomOrg=zoom_org,
@@ -928,14 +934,14 @@ class MainWindow(QMainWindow, WindowMixin):
                               beginner=(), advanced=(),
                               editMenu=(edit, copy, delete, verify,
                                         None, color1, self.draw_squares_option),
-                              beginnerContext=(create, edit, copy, delete, None)
+                              beginnerContext=(create, create_polygon, create_point, edit, copy, delete, None)
                               + self.assist.context_menu_actions(),
-                              advancedContext=(create_mode, edit_mode, edit, copy,
+                              advancedContext=(create_mode, create_polygon, create_point, edit_mode, edit, copy,
                                                delete, shape_line_color, shape_fill_color, None)
                               + self.assist.context_menu_actions(),
                               assistActions=self.assist_actions,
                               onLoadActive=(
-                                  close, create, create_mode, edit_mode)
+                                  close, create, create_polygon, create_point, create_mode, edit_mode)
                               + tuple(self.classify_actions)
                               + tuple(self.assist.load_active_actions()),
                               onShapesPresent=(save_as, hide_all, show_all))
@@ -1349,8 +1355,8 @@ class MainWindow(QMainWindow, WindowMixin):
         self.canvas.menus[0].clear()
         add_actions(self.canvas.menus[0], menu)
         self.menus.edit.clear()
-        actions = (self.actions.create,) if self.beginner()\
-            else (self.actions.createMode, self.actions.editMode)
+        actions = (self.actions.create, self.actions.createPolygon, self.actions.createPoint) if self.beginner()\
+            else (self.actions.createMode, self.actions.createPolygon, self.actions.createPoint, self.actions.editMode)
         add_actions(self.menus.edit, actions + self.actions.editMenu)
 
     def set_beginner(self):
@@ -1370,6 +1376,8 @@ class MainWindow(QMainWindow, WindowMixin):
         self._new_labels_since_clean.clear()
         self.actions.save.setEnabled(False)
         self.actions.create.setEnabled(True)
+        self.actions.createPolygon.setEnabled(True)
+        self.actions.createPoint.setEnabled(True)
 
     def toggle_actions(self, value=True):
         """Enable/Disable widgets which depend on an opened image."""
@@ -1455,20 +1463,31 @@ class MainWindow(QMainWindow, WindowMixin):
     def show_shortcuts_dialog(self):
         self.show_tutorial_dialog(browser='default', link='https://github.com/youngunghan/labelImg#hotkeys')
 
-    def create_shape(self):
-        assert self.beginner()
+    def create_shape(self, shape_type=Shape.RECT):
+        self.canvas.set_create_shape_type(shape_type)
         self.canvas.set_editing(False)
-        self.actions.create.setEnabled(False)
+        if self.beginner():
+            self.actions.create.setEnabled(False)
+            self.actions.createPolygon.setEnabled(False)
+            self.actions.createPoint.setEnabled(False)
+        else:
+            self.actions.createMode.setEnabled(False)
+            self.actions.editMode.setEnabled(True)
 
     def toggle_drawing_sensitive(self, drawing=True):
         """In the middle of drawing, toggling between modes should be disabled."""
         self.actions.editMode.setEnabled(not drawing)
-        if not drawing and self.beginner():
-            # Cancel creation.
-            print('Cancel creation.')
-            self.canvas.set_editing(True)
-            self.canvas.restore_cursor()
-            self.actions.create.setEnabled(True)
+        if not drawing:
+            if self.beginner():
+                # Cancel creation.
+                print('Cancel creation.')
+                self.canvas.set_editing(True)
+                self.canvas.restore_cursor()
+                self.actions.create.setEnabled(True)
+            else:
+                self.actions.createMode.setEnabled(True)
+            self.actions.createPolygon.setEnabled(True)
+            self.actions.createPoint.setEnabled(True)
 
     def toggle_draw_mode(self, edit=True):
         self.canvas.set_editing(edit)
@@ -1477,6 +1496,7 @@ class MainWindow(QMainWindow, WindowMixin):
 
     def set_create_mode(self):
         assert self.advanced()
+        self.canvas.set_create_shape_type(Shape.RECT)
         self.toggle_draw_mode(False)
 
     def set_edit_mode(self):
@@ -1504,7 +1524,7 @@ class MainWindow(QMainWindow, WindowMixin):
         self.menus.labelList.exec_(self.label_list.mapToGlobal(point))
 
     def edit_label(self):
-        if not self.canvas.editing():
+        if self.canvas.prompt_mode or not self.canvas.editing():
             return
         item = self.current_item()
         if not item or self.items_to_shapes[item].coco_crowd:
@@ -1561,7 +1581,7 @@ class MainWindow(QMainWindow, WindowMixin):
 
     def button_state(self):
         """Apply the difficult checkbox to the selected label."""
-        if not self.canvas.editing():
+        if self.canvas.prompt_mode or not self.canvas.editing():
             return
 
         shape = self.items_to_shapes.get(self.current_item())
@@ -1645,7 +1665,11 @@ class MainWindow(QMainWindow, WindowMixin):
         s = []
         records = {}
         for index, (label, points, line_color, fill_color, difficult) in enumerate(shapes):
-            shape = Shape(label=label)
+            shape_type = (coco.shape_types[index]
+                          if coco is not None and index < len(coco.shape_types) else Shape.RECT)
+            point_visibility = (coco.point_visibilities[index]
+                                if coco is not None and index < len(coco.point_visibilities) else None)
+            shape = Shape(label=label, shape_type=shape_type, point_visibility=point_visibility)
             if coco is not None:
                 ordinal, shape.coco_crowd = coco.shape_metadata[index]
             for x, y in points:
@@ -1660,7 +1684,7 @@ class MainWindow(QMainWindow, WindowMixin):
             shape.close()
             s.append(shape)
             if coco is not None and coco.entry is not None:
-                records[shape] = _COCOShapeRecord(ordinal, label, self._shape_bounds(shape))
+                records[shape] = _COCOShapeRecord(ordinal, label, self._shape_geometry_key(shape))
 
             if line_color:
                 shape.line_color = QColor(*line_color)
@@ -1675,7 +1699,7 @@ class MainWindow(QMainWindow, WindowMixin):
             self.add_label(shape)
         self.update_combo_box()
         self.canvas.load_shapes(s)
-        self._loaded_box_bounds = {} if previous else {shape: self._shape_bounds(shape) for shape in s}
+        self._loaded_box_bounds = {} if previous else {shape: self._shape_geometry_key(shape) for shape in s}
         if coco is not None and coco.entry is not None:
             self._coco_context = _COCOContext(coco.observed, _annotation_key(self.file_path), coco.entry, records)
 
@@ -1684,6 +1708,33 @@ class MainWindow(QMainWindow, WindowMixin):
         xs = [point.x() for point in shape.points]
         ys = [point.y() for point in shape.points]
         return min(xs), min(ys), max(xs), max(ys)
+
+    @staticmethod
+    def _shape_geometry_key(shape):
+        if shape.shape_type == Shape.RECT:
+            return MainWindow._shape_bounds(shape)
+        return (shape.shape_type, tuple((p.x(), p.y()) for p in shape.points))
+
+    @staticmethod
+    def _geometry_changed(current_key, baseline_key):
+        if current_key == baseline_key:
+            return False
+        if (isinstance(current_key, tuple) and len(current_key) == 4
+                and isinstance(baseline_key, tuple) and len(baseline_key) == 4
+                and not isinstance(current_key[0], str) and not isinstance(baseline_key[0], str)):
+            return any(not math.isclose(current, baseline, rel_tol=0, abs_tol=1e-9)
+                       for current, baseline in zip(current_key, baseline_key))
+        if (isinstance(current_key, tuple) and len(current_key) == 2
+                and isinstance(baseline_key, tuple) and len(baseline_key) == 2
+                and isinstance(current_key[0], str) and isinstance(baseline_key[0], str)):
+            if current_key[0] != baseline_key[0] or len(current_key[1]) != len(baseline_key[1]):
+                return True
+            return any(
+                not math.isclose(cx, bx, rel_tol=0, abs_tol=1e-9)
+                or not math.isclose(cy, by, rel_tol=0, abs_tol=1e-9)
+                for (cx, cy), (bx, by) in zip(current_key[1], baseline_key[1])
+            )
+        return True
 
     def update_combo_box(self):
         # Get the unique labels and add them to the Combobox.
@@ -1912,8 +1963,7 @@ class MainWindow(QMainWindow, WindowMixin):
             if record is None:
                 edits.append(None)
                 continue
-            moved = any(not math.isclose(current, baseline, rel_tol=0, abs_tol=1e-9)
-                        for current, baseline in zip(self._shape_bounds(shape), record.bounds))
+            moved = self._geometry_changed(self._shape_geometry_key(shape), record.geometry_key)
             edits.append(COCOBoxEdit(entry.id, record.ordinal, moved, shape.label != record.label))
         crowd_ordinals = tuple(records[shape].ordinal for shape in crowd if shape in records)
         check = partial(self._require_annotation_target_current, path, approval.observed)
@@ -1925,9 +1975,9 @@ class MainWindow(QMainWindow, WindowMixin):
         old_records = self._coco_context.records if bound else {}
         records = {}
         for shape, edit, ordinal in zip(shapes, edits, result.box_ordinals):
-            bounds = (self._shape_bounds(shape) if edit is None or edit.geometry_changed
-                      else old_records[shape].bounds)
-            records[shape] = _COCOShapeRecord(ordinal, shape.label, bounds)
+            key = (self._shape_geometry_key(shape) if edit is None or edit.geometry_changed
+                   else old_records[shape].geometry_key)
+            records[shape] = _COCOShapeRecord(ordinal, shape.label, key)
         notices = []
         if bound:
             for shape in crowd:
@@ -1955,6 +2005,38 @@ class MainWindow(QMainWindow, WindowMixin):
         self._coco_display_path = path
         self._coco_save_notice = ' '.join(notices)
 
+    def _validate_coco_shape(self, shape, data, autosave):
+        if shape.shape_type == Shape.POINT:
+            if (len(data['points']) != 1
+                    or _safe_finite_float(data['points'][0][0]) is None
+                    or _safe_finite_float(data['points'][0][1]) is None):
+                self.shapes_to_items[shape].setCheckState(Qt.Checked)
+                self.canvas.select_shape(shape)
+                return self._annotation_save_error(
+                    'Point "%s" must have exactly one finite coordinate.' % shape.label, autosave)
+            return True
+        if shape.shape_type == Shape.POLYGON:
+            if not is_simple_polygon(data['points'], min_area=0.5):
+                self.shapes_to_items[shape].setCheckState(Qt.Checked)
+                self.canvas.select_shape(shape)
+                return self._annotation_save_error(
+                    'Polygon "%s" must be a simple ring with finite positive bounding box '
+                    'and area >= 0.5.' % shape.label, autosave)
+            return True
+        bounds = self._shape_bounds(shape)
+        x_min, y_min, x_max, y_max = LabelFile.convert_points_to_bnd_box(data['points'])
+        width, height = x_max - x_min, y_max - y_min
+        if width < 1 or height < 1:
+            reason = 'in this format'
+            if width < 1 <= x_max - int(bounds[0]) or height < 1 <= y_max - int(bounds[1]):
+                reason = 'after this format clamps it at the image edge'
+            self.shapes_to_items[shape].setCheckState(Qt.Checked)
+            self.canvas.select_shape(shape)
+            return self._annotation_save_error(
+                'Box "%s" at (%g, %g)–(%g, %g) would be smaller than one pixel %s. '
+                'Resize it before saving.' % (shape.label, *bounds, reason), autosave)
+        return True
+
     def save_labels(self, annotation_file_path, *, autosave=False, first_save=False, save_as=False):
         self._coco_save_notice = ''
         annotation_file_path = self.annotation_save_target(annotation_file_path)
@@ -1969,7 +2051,9 @@ class MainWindow(QMainWindow, WindowMixin):
                         fill_color=s.fill_color.getRgb(),
                         points=[(p.x(), p.y()) for p in s.points],
                         # add chris
-                        difficult=s.difficult)
+                        difficult=s.difficult,
+                        shape_type=s.shape_type,
+                        point_visibility=s.point_visibility)
 
         # THE provisional filter. save_labels is the single choke point every
         # writer goes through — Ctrl+S, Save As, Export COCO..., verify_image,
@@ -1982,26 +2066,44 @@ class MainWindow(QMainWindow, WindowMixin):
         if coco:
             crowd = [shape for shape in canvas_shapes if shape.coco_crowd]
             canvas_shapes = [shape for shape in canvas_shapes if not shape.coco_crowd]
+        else:
+            for shape in canvas_shapes:
+                if shape.shape_type != Shape.RECT:
+                    format_name = _FORMAT_NAMES.get(self.label_file_format, str(self.label_file_format))
+                    return self._annotation_save_error(
+                        'Cannot save %s annotations in %s format; switch to COCO to preserve polygons and points.'
+                        % (shape.shape_type, format_name), autosave)
         shapes = [format_shape(shape) for shape in canvas_shapes]
-        for shape, data in zip(canvas_shapes, shapes):
-            bounds = self._shape_bounds(shape)
-            if self._loaded_box_bounds.get(shape) == bounds:
-                continue
-            if self.label_file_format == LabelFileFormat.CREATE_ML:
-                x_min, y_min, x_max, y_max = bounds
-            else:
-                x_min, y_min, x_max, y_max = LabelFile.convert_points_to_bnd_box(data['points'], preserve_positive_edge=self.label_file_format == LabelFileFormat.YOLO)
-            width, height = x_max - x_min, y_max - y_min
-            if width < 1 or height < 1:
-                reason = 'in this format'
-                if self.label_file_format != LabelFileFormat.CREATE_ML and (
-                        width < 1 <= x_max - int(bounds[0]) or height < 1 <= y_max - int(bounds[1])):
-                    reason = 'after this format clamps it at the image edge'
-                self.shapes_to_items[shape].setCheckState(Qt.Checked)
-                self.canvas.select_shape(shape)
-                return self._annotation_save_error(
-                    'Box "%s" at (%g, %g)–(%g, %g) would be smaller than one pixel %s. '
-                    'Resize it before saving.' % (shape.label, *bounds, reason), autosave)
+        if coco:
+            records = self._coco_context.records if self._coco_context is not None else {}
+            for shape, data in zip(canvas_shapes, shapes):
+                record = records.get(shape)
+                if record is not None and not self._geometry_changed(
+                        self._shape_geometry_key(shape), record.geometry_key):
+                    continue
+                if not self._validate_coco_shape(shape, data, autosave):
+                    return False
+        else:
+            for shape, data in zip(canvas_shapes, shapes):
+                bounds = self._shape_bounds(shape)
+                if self._loaded_box_bounds.get(shape) == bounds:
+                    continue
+                if self.label_file_format == LabelFileFormat.CREATE_ML:
+                    x_min, y_min, x_max, y_max = bounds
+                else:
+                    x_min, y_min, x_max, y_max = LabelFile.convert_points_to_bnd_box(
+                        data['points'], preserve_positive_edge=self.label_file_format == LabelFileFormat.YOLO)
+                width, height = x_max - x_min, y_max - y_min
+                if width < 1 or height < 1:
+                    reason = 'in this format'
+                    if self.label_file_format != LabelFileFormat.CREATE_ML and (
+                            width < 1 <= x_max - int(bounds[0]) or height < 1 <= y_max - int(bounds[1])):
+                        reason = 'after this format clamps it at the image edge'
+                    self.shapes_to_items[shape].setCheckState(Qt.Checked)
+                    self.canvas.select_shape(shape)
+                    return self._annotation_save_error(
+                        'Box "%s" at (%g, %g)–(%g, %g) would be smaller than one pixel %s. '
+                        'Resize it before saving.' % (shape.label, *bounds, reason), autosave)
 
         if save_as:
             approval = self._guard_annotation_save(annotation_file_path, autosave, save_as=True)
@@ -2017,6 +2119,13 @@ class MainWindow(QMainWindow, WindowMixin):
             label_file.verified = self.canvas.verified
         if coco:
             request, edits = self._coco_save_request(annotation_file_path, approval, canvas_shapes, crowd)
+            for shape, data, edit in zip(canvas_shapes, shapes, edits):
+                # Unchanged bound COCO rows preserve external geometry verbatim
+                # (parsed JSON semantic equality), including degenerate/self-intersecting rings.
+                if request.bound and edit is not None and not edit.geometry_changed:
+                    continue
+                if not self._validate_coco_shape(shape, data, autosave):
+                    return False
         try:
             colors = self.line_color.getRgb(), self.fill_color.getRgb()
             if self.label_file_format == LabelFileFormat.YOLO:
@@ -2053,6 +2162,7 @@ class MainWindow(QMainWindow, WindowMixin):
             self._install_coco_write(annotation_file_path, observed, result, canvas_shapes, edits, crowd, request.bound)
         else:
             self._record_annotation_write(annotation_file_path, first_save)
+            self._loaded_box_bounds = {shape: self._shape_geometry_key(shape) for shape in canvas_shapes}
         self.label_file = label_file
         message = 'Saved to  %s' % annotation_file_path
         self.statusBar().showMessage(' '.join(filter(None, (message, self._coco_save_notice))))
@@ -2065,6 +2175,8 @@ class MainWindow(QMainWindow, WindowMixin):
         return True
 
     def copy_selected_shape(self):
+        if self.canvas.prompt_mode:
+            return
         shape = self.canvas.copy_selected_shape()
         if shape is None:
             return
@@ -2086,6 +2198,8 @@ class MainWindow(QMainWindow, WindowMixin):
         self.default_label=self.label_hist[index]
 
     def label_selection_changed(self):
+        if self.canvas.prompt_mode:
+            return
         item = self.current_item()
         if item and self.canvas.editing():
             self._no_selection_slot = True
@@ -2141,6 +2255,8 @@ class MainWindow(QMainWindow, WindowMixin):
             if self.beginner():  # Switch to edit mode.
                 self.canvas.set_editing(True)
                 self.actions.create.setEnabled(True)
+                self.actions.createPolygon.setEnabled(True)
+                self.actions.createPoint.setEnabled(True)
             else:
                 self.actions.editMode.setEnabled(True)
             self.set_dirty()
@@ -3496,6 +3612,8 @@ class MainWindow(QMainWindow, WindowMixin):
             self.set_dirty()
 
     def delete_selected_shape(self):
+        if self.canvas.prompt_mode:
+            return
         shape = self.canvas.delete_selected()
         if shape is None:
             return
@@ -3712,7 +3830,8 @@ class MainWindow(QMainWindow, WindowMixin):
             if _observe_annotation_target(path) != observed:
                 raise _UninspectableAnnotation('"%s" changed while reading.' % path)
             coco = _COCORead(path, observed, reader.owned_entry, reader.shape_metadata,
-                             reader.hidden_rows, reader.crowd_rows, reader.binding_error)
+                             reader.hidden_rows, reader.crowd_rows, reader.binding_error,
+                             tuple(reader.shape_types), tuple(reader.point_visibilities))
             return _AnnotationRead(reader.get_shapes(), reader.verified, 0, reader.found_image, coco)
         else:
             reader = CreateMLReader(path, file_path)

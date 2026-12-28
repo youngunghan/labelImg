@@ -47,7 +47,7 @@ class Shape(object):
     label_font_size = 8
 
     def __init__(self, label=None, line_color=None, difficult=False, paint_label=False,
-                 shape_type=None):
+                 shape_type=None, point_visibility=None):
         self.label = label
         self.points = []
         self.fill = False
@@ -63,6 +63,7 @@ class Shape(object):
         self.coco_crowd = False
         self.confidence = None
         self.shape_type = shape_type or Shape.RECT
+        self.point_visibility = point_visibility
 
         self._highlight_index = None
         self._highlight_mode = self.NEAR_VERTEX
@@ -83,6 +84,12 @@ class Shape(object):
         self._closed = True
 
     def reach_max_points(self):
+        if self.shape_type == Shape.POLYGON:
+            return False
+        if self.shape_type == Shape.POINT:
+            return len(self.points) >= 1
+        if self.shape_type == Shape.LINE:
+            return len(self.points) >= 2
         if len(self.points) >= 4:
             return True
         return False
@@ -121,14 +128,23 @@ class Shape(object):
             # may be desirable.
             # self.drawVertex(vertex_path, 0)
 
-            for i, p in enumerate(self.points):
-                line_path.lineTo(p)
+            if self.shape_type == Shape.POINT:
                 if not self.coco_crowd:
-                    self.draw_vertex(vertex_path, i)
-            if self.is_closed():
-                line_path.lineTo(self.points[0])
-
-            painter.drawPath(line_path)
+                    self.draw_vertex(vertex_path, 0)
+            elif self.shape_type == Shape.LINE:
+                for i, p in enumerate(self.points):
+                    line_path.lineTo(p)
+                    if not self.coco_crowd:
+                        self.draw_vertex(vertex_path, i)
+                painter.drawPath(line_path)
+            else:
+                for i, p in enumerate(self.points):
+                    line_path.lineTo(p)
+                    if not self.coco_crowd:
+                        self.draw_vertex(vertex_path, i)
+                if self.is_closed():
+                    line_path.lineTo(self.points[0])
+                painter.drawPath(line_path)
             if self.provisional:
                 # Vertices stay solid — only the outline carries the dash.
                 solid_pen = QPen(color)
@@ -159,7 +175,9 @@ class Shape(object):
             # A provisional shape is always filled (translucently, see
             # libs/assist/suggestion.py), not only while hovered/selected: the
             # dashed outline alone is easy to miss on a busy image.
-            if self.fill or self.provisional:
+            can_fill = (self.shape_type == Shape.RECT
+                        or (self.shape_type == Shape.POLYGON and self.is_closed()))
+            if can_fill and (self.fill or self.provisional):
                 color = self.select_fill_color if self.selected else self.fill_color
                 painter.fillPath(line_path, color)
 
@@ -190,13 +208,42 @@ class Shape(object):
                 epsilon = dist
         return index
 
+    @staticmethod
+    def _point_to_segment_distance(point, a, b):
+        dx = b.x() - a.x()
+        dy = b.y() - a.y()
+        length_sq = dx * dx + dy * dy
+        if length_sq == 0.0:
+            return distance(point - a)
+        t = ((point.x() - a.x()) * dx + (point.y() - a.y()) * dy) / length_sq
+        t = max(0.0, min(1.0, t))
+        proj = QPointF(a.x() + t * dx, a.y() + t * dy)
+        return distance(point - proj)
+
     def contains_point(self, point):
+        if not self.points:
+            return False
+        hit_radius = max(self.point_size / max(self.scale, 1e-6), 8.0)
+        if self.shape_type == Shape.POINT:
+            return distance(self.points[0] - point) <= hit_radius
+        if self.shape_type == Shape.LINE:
+            if len(self.points) < 2:
+                return False
+            return any(
+                self._point_to_segment_distance(point, self.points[i], self.points[i + 1]) <= hit_radius
+                for i in range(len(self.points) - 1)
+            )
         return self.make_path().contains(point)
 
     def make_path(self):
+        if not self.points:
+            return QPainterPath()
         path = QPainterPath(self.points[0])
         for p in self.points[1:]:
             path.lineTo(p)
+        if (self.is_closed() and self.shape_type in (Shape.RECT, Shape.POLYGON)
+                and len(self.points) >= 3):
+            path.closeSubpath()
         return path
 
     def bounding_rect(self):
@@ -235,6 +282,7 @@ class Shape(object):
         shape.coco_crowd = self.coco_crowd
         shape.confidence = self.confidence
         shape.shape_type = self.shape_type
+        shape.point_visibility = self.point_visibility
         return shape
 
     def __len__(self):

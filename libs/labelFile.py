@@ -39,6 +39,7 @@ class LabelFile(object):
         self.verified = False
 
     def save_create_ml_format(self, filename, shapes, image_path, image_data, class_list, line_color=None, fill_color=None, database_src=None):
+        LabelFile._require_rectangles(shapes, 'CreateML')
         img_folder_name = os.path.basename(os.path.dirname(image_path))
         img_file_name = os.path.basename(image_path)
 
@@ -80,11 +81,22 @@ class LabelFile(object):
         try:
             for shape in shapes:
                 edit = shape.get('coco_edit')
-                if edit is None or edit.geometry_changed:
-                    box = self.convert_points_to_bnd_box(shape['points'])
-                    writer.add_bnd_box(*box, shape['label'], int(shape['difficult']))
+                if edit is not None and not edit.geometry_changed:
+                    writer.box_list.append({'name': shape['label'], 'edit': edit})
+                    continue
+                shape_type = shape.get('shape_type', 'rectangle')
+                difficult = int(shape['difficult'])
+                if shape_type == 'polygon':
+                    writer.add_polygon(shape['points'], shape['label'], difficult)
+                elif shape_type == 'point':
+                    pts = shape['points']
+                    if len(pts) != 1:
+                        raise LabelFileError('Point annotation must have exactly one vertex.')
+                    writer.add_point(pts[0][0], pts[0][1], shape['label'], difficult,
+                                     existing_visibility=shape.get('point_visibility'))
                 else:
-                    writer.box_list.append({'name': shape['label']})
+                    box = self.convert_points_to_bnd_box(shape['points'])
+                    writer.add_bnd_box(*box, shape['label'], difficult)
                 if edit is not None:
                     writer.box_list[-1]['edit'] = edit
             return writer.save(target_file=filename, class_list=class_list, request=request)
@@ -93,6 +105,7 @@ class LabelFile(object):
 
     def save_pascal_voc_format(self, filename, shapes, image_path, image_data,
                                line_color=None, fill_color=None, database_src=None):
+        LabelFile._require_rectangles(shapes, 'PascalVOC')
         img_folder_path = os.path.dirname(image_path)
         img_folder_name = os.path.split(img_folder_path)[-1]
         img_file_name = os.path.basename(image_path)
@@ -127,6 +140,7 @@ class LabelFile(object):
                          line_color=None, fill_color=None, database_src=None, *,
                          dataset_classes_paths=(), root_classes_path=None, orphan_annotation_paths=(),
                          before_publish=None, no_overwrite_target=False):
+        LabelFile._require_rectangles(shapes, 'YOLO')
         img_folder_path = os.path.dirname(image_path)
         img_folder_name = os.path.split(img_folder_path)[-1]
         img_file_name = os.path.basename(image_path)
@@ -191,6 +205,15 @@ class LabelFile(object):
                     imageData=b64encode(imageData)),
                     f, ensure_ascii=True, indent=2)
     '''
+
+    @staticmethod
+    def _require_rectangles(shapes, format_name):
+        for shape in shapes:
+            shape_type = shape.get('shape_type', 'rectangle')
+            if shape_type != 'rectangle':
+                raise LabelFileError(
+                    'Cannot save %s annotations in %s format; switch to COCO to preserve polygons and points.'
+                    % (shape_type, format_name))
 
     @staticmethod
     def is_label_file(filename):

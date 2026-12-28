@@ -9,6 +9,7 @@ except ImportError:
 
 # from PyQt4.QtOpenGL import *
 
+from libs.coco_io import is_simple_polygon
 from libs.shape import Shape
 from libs.utils import distance
 
@@ -31,6 +32,10 @@ class Canvas(QWidget):
     drawingPolygon = pyqtSignal(bool)
     drawingFinished = pyqtSignal()
     focusLost = pyqtSignal()
+    samPromptClicked = pyqtSignal(float, float, int)
+    samPromptUndo = pyqtSignal()
+    samPromptCancelled = pyqtSignal()
+    samPromptAccepted = pyqtSignal()
 
     CREATE, EDIT = list(range(2))
 
@@ -72,6 +77,12 @@ class Canvas(QWidget):
         # initialisation for panning
         self.pan_initial_pos = QPoint()
 
+        # Shape creation mode (Phase 5) and reserved SAM prompt overlay seam (Phase 6).
+        self.create_shape_type = Shape.RECT
+        self.prompt_mode = False
+        self.prompt_points = []
+        self.prompt_preview_shape = None
+
     def set_drawing_color(self, qcolor):
         self.drawing_line_color = qcolor
         self.drawing_rect_color = qcolor
@@ -95,7 +106,62 @@ class Canvas(QWidget):
     def editing(self):
         return self.mode == self.EDIT
 
+    def set_create_shape_type(self, shape_type):
+        if shape_type not in (Shape.RECT, Shape.POLYGON, Shape.POINT):
+            raise ValueError('Unsupported shape type for creation: %r' % (shape_type,))
+        self.create_shape_type = shape_type
+
+    def set_prompt_mode(self, enabled):
+        enabled = bool(enabled)
+        if enabled:
+            self.cancel_drawing()
+            self.de_select_shape()
+            self.un_highlight()
+            self.selected_shape_copy = None
+            self.prompt_mode = True
+            self.prompt_points = []
+            self.prompt_preview_shape = None
+            self.override_cursor(CURSOR_DRAW)
+        else:
+            self.prompt_mode = False
+            self.prompt_points = []
+            self.prompt_preview_shape = None
+            self.restore_cursor()
+        self.update()
+
+    def set_prompt_points(self, points):
+        self.prompt_points = list(points) if points else []
+        self.update()
+
+    def set_prompt_preview(self, shape):
+        self.prompt_preview_shape = shape
+        self.update()
+
+    def cancel_drawing(self):
+        if self.current is not None or self.drawing():
+            self.current = None
+            self.line.points = []
+            self.set_hiding(False)
+            self.set_editing(True)
+            self.drawingPolygon.emit(False)
+            self.drawingFinished.emit()
+            self.update()
+
+    def _update_status_dimensions(self, shape, pos):
+        window = self.parent().window()
+        if shape.shape_type == Shape.POINT:
+            window.label_coordinates.setText('Point / X: %d; Y: %d' % (pos.x(), pos.y()))
+            return
+        rect = shape.bounding_rect()
+        window.label_coordinates.setText(
+            'Width: %d, Height: %d / X: %d; Y: %d' % (rect.width(), rect.height(), pos.x(), pos.y()))
+
     def set_editing(self, value=True):
+        if not value and self.prompt_mode:
+            self.prompt_mode = False
+            self.prompt_points = []
+            self.prompt_preview_shape = None
+            self.samPromptCancelled.emit()
         self.mode = self.EDIT if value else self.CREATE
         if not value:  # Create
             self.un_highlight()
@@ -125,7 +191,11 @@ class Canvas(QWidget):
             self.parent().window().label_coordinates.setText(
                 'X: %d; Y: %d' % (pos.x(), pos.y()))
 
-        # Polygon drawing.
+        if self.prompt_mode:
+            self.override_cursor(CURSOR_DRAW)
+            return
+
+        # Polygon/Rectangle/Point drawing.
         if self.drawing():
             self.override_cursor(CURSOR_DRAW)
             if self.current:
@@ -136,6 +206,7 @@ class Canvas(QWidget):
                         'Width: %d, Height: %d / X: %d; Y: %d' % (current_width, current_height, pos.x(), pos.y()))
 
                 color = self.drawing_line_color
+                snapped = False
                 if self.out_of_pixmap(pos):
                     # Don't allow the user to draw outside the pixmap.
                     # Clip the coordinates to 0 or max,
@@ -144,6 +215,13 @@ class Canvas(QWidget):
                     clipped_x = min(max(0, pos.x()), size.width())
                     clipped_y = min(max(0, pos.y()), size.height())
                     pos = QPointF(clipped_x, clipped_y)
+                elif self.current.shape_type == Shape.POLYGON:
+                    if len(self.current) >= 3 and self.close_enough(pos, self.current[0]):
+                        pos = self.current[0]
+                        color = self.current.line_color
+                        self.override_cursor(CURSOR_POINT)
+                        self.current.highlight_vertex(0, Shape.NEAR_VERTEX)
+                        snapped = True
                 elif len(self.current) > 1 and self.close_enough(pos, self.current[0]):
                     # Attract line to starting point and colorise to alert the
                     # user:
@@ -151,8 +229,11 @@ class Canvas(QWidget):
                     color = self.current.line_color
                     self.override_cursor(CURSOR_POINT)
                     self.current.highlight_vertex(0, Shape.NEAR_VERTEX)
+                    snapped = True
 
-                if self.draw_square:
+                if self.current.shape_type == Shape.POLYGON:
+                    self.line.points = [self.current[-1], pos]
+                elif self.draw_square:
                     init_pos = self.current[0]
                     min_x = init_pos.x()
                     min_y = init_pos.y()
@@ -165,7 +246,8 @@ class Canvas(QWidget):
 
                 self.line.line_color = color
                 self.prev_point = QPointF()
-                self.current.highlight_clear()
+                if not snapped:
+                    self.current.highlight_clear()
             else:
                 self.prev_point = pos
             self.repaint()
@@ -196,12 +278,7 @@ class Canvas(QWidget):
                 self.repaint()
 
                 # Display annotation width and height while moving vertex
-                point1 = self.h_shape[1]
-                point3 = self.h_shape[3]
-                current_width = abs(point1.x() - point3.x())
-                current_height = abs(point1.y() - point3.y())
-                self.parent().window().label_coordinates.setText(
-                        'Width: %d, Height: %d / X: %d; Y: %d' % (current_width, current_height, pos.x(), pos.y()))
+                self._update_status_dimensions(self.h_shape, pos)
             elif self.editable_selection() and self.prev_point:
                 self.override_cursor(CURSOR_MOVE)
                 shape = self.selected_shape
@@ -211,12 +288,7 @@ class Canvas(QWidget):
                 self.repaint()
 
                 # Display annotation width and height while moving shape
-                point1 = self.selected_shape[1]
-                point3 = self.selected_shape[3]
-                current_width = abs(point1.x() - point3.x())
-                current_height = abs(point1.y() - point3.y())
-                self.parent().window().label_coordinates.setText(
-                        'Width: %d, Height: %d / X: %d; Y: %d' % (current_width, current_height, pos.x(), pos.y()))
+                self._update_status_dimensions(self.selected_shape, pos)
             else:
                 # pan
                 delta = ev.pos() - self.pan_initial_pos
@@ -256,12 +328,7 @@ class Canvas(QWidget):
                 self.update()
 
                 # Display annotation width and height while hovering inside
-                point1 = self.h_shape[1]
-                point3 = self.h_shape[3]
-                current_width = abs(point1.x() - point3.x())
-                current_height = abs(point1.y() - point3.y())
-                self.parent().window().label_coordinates.setText(
-                        'Width: %d, Height: %d / X: %d; Y: %d' % (current_width, current_height, pos.x(), pos.y()))
+                self._update_status_dimensions(self.h_shape, pos)
                 break
         else:  # Nothing found, clear highlights, reset state.
             if self.h_shape:
@@ -270,8 +337,23 @@ class Canvas(QWidget):
             self.h_vertex, self.h_shape = None, None
             self.override_cursor(CURSOR_DEFAULT)
 
+    def contextMenuEvent(self, ev):
+        if self.prompt_mode:
+            ev.accept()
+            return
+        super(Canvas, self).contextMenuEvent(ev)
+
     def mousePressEvent(self, ev):
         pos = self.transform_pos(ev.pos())
+
+        if self.prompt_mode:
+            if not self.out_of_pixmap(pos):
+                if ev.button() == Qt.LeftButton:
+                    label = 0 if (ev.modifiers() & Qt.ShiftModifier) else 1
+                    self.samPromptClicked.emit(float(pos.x()), float(pos.y()), label)
+                elif ev.button() == Qt.RightButton:
+                    self.samPromptClicked.emit(float(pos.x()), float(pos.y()), 0)
+            return
 
         if ev.button() == Qt.LeftButton:
             if self.drawing():
@@ -291,6 +373,8 @@ class Canvas(QWidget):
         self.update()
 
     def mouseReleaseEvent(self, ev):
+        if self.prompt_mode:
+            return
         if ev.button() == Qt.RightButton:
             menu = self.menus[bool(self.selected_shape_copy)]
             self.restore_cursor()
@@ -307,7 +391,8 @@ class Canvas(QWidget):
         elif ev.button() == Qt.LeftButton:
             pos = self.transform_pos(ev.pos())
             if self.drawing():
-                self.handle_drawing(pos)
+                if self.create_shape_type == Shape.RECT:
+                    self.handle_drawing(pos)
             else:
                 # pan
                 QApplication.restoreOverrideCursor()
@@ -337,6 +422,32 @@ class Canvas(QWidget):
             self.repaint()
 
     def handle_drawing(self, pos):
+        if self.create_shape_type == Shape.POINT:
+            if not self.out_of_pixmap(pos):
+                self.current = Shape(shape_type=Shape.POINT)
+                self.current.add_point(pos)
+                self.finalise()
+            return
+        if self.create_shape_type == Shape.POLYGON:
+            if self.out_of_pixmap(pos):
+                return
+            if self.current is not None and self.current.shape_type == Shape.POLYGON:
+                if len(self.current) >= 3 and self.close_enough(pos, self.current[0]):
+                    self.finalise()
+                elif distance(pos - self.current[-1]) <= 1e-6:
+                    return
+                else:
+                    self.current.add_point(pos)
+                    self.line.points = [pos, pos]
+                    self.update()
+            else:
+                self.current = Shape(shape_type=Shape.POLYGON)
+                self.current.add_point(pos)
+                self.line.points = [pos, pos]
+                self.set_hiding()
+                self.drawingPolygon.emit(True)
+                self.update()
+            return
         if self.current and self.current.reach_max_points() is False:
             init_pos = self.current[0]
             min_x = init_pos.x()
@@ -363,6 +474,15 @@ class Canvas(QWidget):
         return self.drawing() and self.current and len(self.current) > 2
 
     def mouseDoubleClickEvent(self, ev):
+        if self.prompt_mode:
+            return
+        if (self.create_shape_type == Shape.POLYGON
+                and self.drawing()
+                and self.current is not None
+                and self.current.shape_type == Shape.POLYGON
+                and len(self.current) >= 3):
+            self.finalise()
+            return
         # We need at least 4 points here, since the mousePress handler
         # adds an extra one before this handler is called.
         if self.can_close_shape() and len(self.current) > 3:
@@ -427,6 +547,10 @@ class Canvas(QWidget):
             clipped_x = min(max(0, pos.x()), size.width())
             clipped_y = min(max(0, pos.y()), size.height())
             pos = QPointF(clipped_x, clipped_y)
+
+        if shape.shape_type != Shape.RECT or len(shape) != 4:
+            shape.move_vertex_by(index, pos - point)
+            return
 
         opposite_point = shape[(index + 2) % 4]
         if self.draw_square:
@@ -549,8 +673,8 @@ class Canvas(QWidget):
         if self.selected_shape_copy:
             self.selected_shape_copy.paint(p)
 
-        # Paint rect
-        if self.current is not None and len(self.line) == 2:
+        # Paint rect preview only for rectangle drawing.
+        if self.current is not None and self.current.shape_type == Shape.RECT and len(self.line) == 2:
             left_top = self.line[0]
             right_bottom = self.line[1]
             rect_width = right_bottom.x() - left_top.x()
@@ -559,6 +683,22 @@ class Canvas(QWidget):
             brush = QBrush(Qt.BDiagPattern)
             p.setBrush(brush)
             p.drawRect(int(left_top.x()), int(left_top.y()), int(rect_width), int(rect_height))
+
+        # SAM overlay preview and prompt markers (never stored in self.shapes).
+        if self.prompt_preview_shape is not None:
+            self.prompt_preview_shape.paint(p)
+        if self.prompt_points:
+            r = max(4.0, 6.0 / max(self.scale, 1e-6))
+            pen_w = max(1.0, 1.8 / max(self.scale, 1e-6))
+            for px, py, plabel in self.prompt_points:
+                is_fg = int(plabel) == 1
+                p.setBrush(QBrush(QColor(0, 200, 0, 220) if is_fg else QColor(220, 40, 40, 220)))
+                p.setPen(QPen(QColor(255, 255, 255), pen_w))
+                p.drawEllipse(QPointF(px, py), r, r)
+                arm = r * 0.55
+                p.drawLine(QPointF(px - arm, py), QPointF(px + arm, py))
+                if is_fg:
+                    p.drawLine(QPointF(px, py - arm), QPointF(px, py + arm))
 
         if self.drawing() and not self.prev_point.isNull() and not self.out_of_pixmap(self.prev_point):
             p.setPen(QColor(0, 0, 0))
@@ -596,19 +736,31 @@ class Canvas(QWidget):
 
     def finalise(self):
         assert self.current
-        bounds = self.current.bounding_rect()
-        if bounds.width() < 1 or bounds.height() < 1:
+        shape = self.current
+        if shape.shape_type == Shape.POINT:
+            valid = len(shape) == 1 and not self.out_of_pixmap(shape[0])
+        elif shape.shape_type == Shape.POLYGON:
+            bounds = shape.bounding_rect()
+            pts = [(p.x(), p.y()) for p in shape.points]
+            valid = (len(shape) >= 3
+                     and (bounds.width() >= 1 or bounds.height() >= 1)
+                     and is_simple_polygon(pts, min_area=0.5))
+        else:
+            bounds = shape.bounding_rect()
+            valid = bounds.width() >= 1 and bounds.height() >= 1
+        if not valid:
             self.current = None
+            self.line.points = []
             self.set_hiding(False)
             self.drawingPolygon.emit(False)
             self.drawingFinished.emit()
             self.update()
             return
 
-        shape = self.current
         shape.close()
         self.shapes.append(shape)
         self.current = None
+        self.line.points = []
         self.set_hiding(False)
         self.newShape.emit(shape)
         self.update()
@@ -666,12 +818,26 @@ class Canvas(QWidget):
 
     def keyPressEvent(self, ev):
         key = ev.key()
-        if key == Qt.Key_Escape and self.current:
+        if self.prompt_mode:
+            if key == Qt.Key_Backspace:
+                self.samPromptUndo.emit()
+            elif key == Qt.Key_Escape:
+                self.samPromptCancelled.emit()
+            elif key == Qt.Key_Return:
+                self.samPromptAccepted.emit()
+            else:
+                ev.ignore()
+            return
+        if key == Qt.Key_Backspace and self.current is not None and self.current.shape_type == Shape.POLYGON:
+            if len(self.current) <= 1:
+                self.cancel_drawing()
+            else:
+                self.current.pop_point()
+                self.line.points = [self.current[-1], self.current[-1]]
+                self.update()
+        elif key == Qt.Key_Escape and self.current:
             print('ESC press')
-            self.current = None
-            self.drawingPolygon.emit(False)
-            self.drawingFinished.emit()
-            self.update()
+            self.cancel_drawing()
         elif key == Qt.Key_Return and self.can_close_shape():
             self.finalise()
         elif key == Qt.Key_Left and self.selected_shape:
@@ -701,8 +867,7 @@ class Canvas(QWidget):
         self.repaint()
 
     def move_out_of_bound(self, step):
-        points = [p1 + p2 for p1, p2 in zip(self.selected_shape.points, [step] * 4)]
-        return True in map(self.out_of_pixmap, points)
+        return any(self.out_of_pixmap(p + step) for p in self.selected_shape.points)
 
     def set_last_label(self, text, line_color=None, fill_color=None):
         if not self.shapes:
@@ -768,6 +933,9 @@ class Canvas(QWidget):
 
     def reset_state(self):
         self.current = None
+        self.prompt_mode = False
+        self.prompt_points = []
+        self.prompt_preview_shape = None
         self.de_select_shape()
         self.un_highlight()
         self.selected_shape_copy = None

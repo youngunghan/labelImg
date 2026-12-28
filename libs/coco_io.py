@@ -145,6 +145,145 @@ def load_coco_dataset(json_path):
     return _validate_dataset(data, json_path)
 
 
+def _safe_finite_float(value):
+    if type(value) not in (int, float):
+        return None
+    try:
+        number = float(value)
+    except OverflowError:
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _coerce_points(points):
+    if not isinstance(points, (list, tuple)):
+        return None
+    result = []
+    for pt in points:
+        if not isinstance(pt, (list, tuple)) or len(pt) != 2:
+            return None
+        fx = _safe_finite_float(pt[0])
+        fy = _safe_finite_float(pt[1])
+        if fx is None or fy is None:
+            return None
+        result.append((fx, fy))
+    return result
+
+
+def _polygon_area_floats(pts):
+    n = len(pts)
+    if n < 3:
+        return 0.0
+    total = 0.0
+    for i in range(n):
+        x1, y1 = pts[i]
+        x2, y2 = pts[(i + 1) % n]
+        total += x1 * y2 - x2 * y1
+    return abs(total) * 0.5
+
+
+def polygon_area(points):
+    """Return unsigned shoelace area for a sequence of (x, y) points, or 0.0 if invalid."""
+    pts = _coerce_points(points)
+    if pts is None or len(pts) < 3:
+        return 0.0
+    area = _polygon_area_floats(pts)
+    return area if math.isfinite(area) else 0.0
+
+
+_shoelace_area = polygon_area
+
+
+def _orient(a, b, c):
+    ux, uy = b[0] - a[0], b[1] - a[1]
+    vx, vy = c[0] - a[0], c[1] - a[1]
+    scale = max(abs(ux), abs(uy), abs(vx), abs(vy))
+    if scale == 0.0:
+        return 0
+    if not math.isfinite(scale):
+        return 0
+    ux /= scale
+    uy /= scale
+    vx /= scale
+    vy /= scale
+    cross = ux * vy - uy * vx
+    if cross > 0.0:
+        return 1
+    if cross < 0.0:
+        return -1
+    return 0
+
+
+def _on_segment(a, b, p):
+    return (min(a[0], b[0]) <= p[0] <= max(a[0], b[0])
+            and min(a[1], b[1]) <= p[1] <= max(a[1], b[1]))
+
+
+def _segments_intersect(a, b, c, d):
+    o1 = _orient(a, b, c)
+    o2 = _orient(a, b, d)
+    o3 = _orient(c, d, a)
+    o4 = _orient(c, d, b)
+    if o1 != o2 and o3 != o4:
+        return True
+    if o1 == 0 and _on_segment(a, b, c):
+        return True
+    if o2 == 0 and _on_segment(a, b, d):
+        return True
+    if o3 == 0 and _on_segment(c, d, a):
+        return True
+    if o4 == 0 and _on_segment(c, d, b):
+        return True
+    return False
+
+
+def is_simple_polygon(points, *, min_area=0.5):
+    """Validate a polygon ring against all six simplicity and finite-bbox invariants."""
+    pts = _coerce_points(points)
+    if pts is None or len(pts) < 3:
+        return False
+    xs = [p[0] for p in pts]
+    ys = [p[1] for p in pts]
+    x_min, x_max = min(xs), max(xs)
+    y_min, y_max = min(ys), max(ys)
+    bw = x_max - x_min
+    bh = y_max - y_min
+    if not (math.isfinite(bw) and math.isfinite(bh)
+            and math.isfinite(x_min + bw) and math.isfinite(y_min + bh)
+            and bw > 0.0 and bh > 0.0):
+        return False
+    area = _polygon_area_floats(pts)
+    if not math.isfinite(area) or area < min_area:
+        return False
+    n = len(pts)
+    if len(set(pts)) != n:
+        return False
+    # Sorted x-interval sweep pruning for non-adjacent edge intersections.
+    edges = []
+    for i in range(n):
+        p1 = pts[i]
+        p2 = pts[(i + 1) % n]
+        lo_x = p1[0] if p1[0] <= p2[0] else p2[0]
+        hi_x = p2[0] if p1[0] <= p2[0] else p1[0]
+        edges.append((lo_x, hi_x, i, p1, p2))
+    edges.sort(key=lambda e: e[0])
+    active = []
+    for lo_x, hi_x, i, p1, p2 in edges:
+        next_active = []
+        for a_lo, a_hi, j, q1, q2 in active:
+            if a_hi < lo_x:
+                continue
+            next_active.append((a_lo, a_hi, j, q1, q2))
+            diff = abs(i - j)
+            if diff <= 1 or diff == n - 1:
+                continue
+            if _segments_intersect(p1, p2, q1, q2):
+                return False
+        next_active.append((lo_x, hi_x, i, p1, p2))
+        active = next_active
+    return True
+
+
 def _validate_dataset(data, json_path):
     if not is_coco_dict(data):
         raise COCOParseError('"%s" is not a COCO dataset json (expected a dict '
@@ -158,11 +297,8 @@ def _validate_dataset(data, json_path):
         if 'bbox' not in annotation:
             continue
         bbox = annotation['bbox']
-        try:
-            valid = isinstance(bbox, list) and len(bbox) == 4 and all(
-                type(value) in (int, float) and math.isfinite(value) for value in bbox)
-        except OverflowError:
-            valid = False
+        valid = isinstance(bbox, list) and len(bbox) == 4 and all(
+            _safe_finite_float(value) is not None for value in bbox)
         if not valid:
             raise COCOParseError('Invalid COCO dataset "%s": bbox must be a list of four numbers' % json_path)
     return data
@@ -577,15 +713,55 @@ def _classify(row, names):
     category_id = row.get('category_id')
     label = names.get(category_id) if _usable_id(category_id) else None
     if label is None or 'bbox' not in row or not _usable_id(row.get('image_id')):
-        return crowd, None, None
-    x_min, y_min, width, height = row['bbox']
-    x_max, y_max = x_min + width, y_min + height
+        return crowd, None, None, 'rectangle', None
+    bbox = row['bbox']
+    if not isinstance(bbox, list) or len(bbox) != 4:
+        return crowd, None, None, 'rectangle', None
+    bx = _safe_finite_float(bbox[0])
+    by = _safe_finite_float(bbox[1])
+    bw = _safe_finite_float(bbox[2])
+    bh = _safe_finite_float(bbox[3])
+    if bx is None or by is None or bw is None or bh is None:
+        return crowd, None, None, 'rectangle', None
+    x_max, y_max = bx + bw, by + bh
+    if not (math.isfinite(x_max) and math.isfinite(y_max)):
+        return crowd, None, None, 'rectangle', None
+
+    # 1. Native single-ring polygon (positive finite bbox, no keypoints).
+    if (not crowd and bw > 0.0 and bh > 0.0
+            and 'keypoints' not in row and 'num_keypoints' not in row):
+        seg = row.get('segmentation')
+        if isinstance(seg, list) and len(seg) == 1:
+            ring = seg[0]
+            if isinstance(ring, list) and len(ring) >= 6 and len(ring) % 2 == 0:
+                f_ring = [_safe_finite_float(v) for v in ring]
+                if all(v is not None for v in f_ring):
+                    pts = [(f_ring[i], f_ring[i + 1]) for i in range(0, len(f_ring), 2)]
+                    return False, label, pts, 'polygon', None
+
+    # 2. Native single keypoint/point (zero-size bbox at [kx, ky], v in (1, 2)).
+    if (not crowd and bw == 0.0 and bh == 0.0
+            and 'segmentation' not in row
+            and type(row.get('num_keypoints')) is int and row.get('num_keypoints') == 1):
+        kps = row.get('keypoints')
+        if isinstance(kps, list) and len(kps) == 3:
+            fkx = _safe_finite_float(kps[0])
+            fky = _safe_finite_float(kps[1])
+            vis = kps[2]
+            if (fkx is not None and fky is not None
+                    and type(vis) is int and vis in (1, 2)
+                    and fkx == bx and fky == by):
+                return False, label, [(fkx, fky)], 'point', vis
+
+    # 3. Fallback: preserve existing rectangle representation untouched.
+    x_min, y_min, width, height = bbox
     try:
-        if math.isfinite(x_max) and math.isfinite(y_max):
-            return crowd, label, [(x_min, y_min), (x_max, y_min), (x_max, y_max), (x_min, y_max)]
+        rx_max, ry_max = x_min + width, y_min + height
+        if math.isfinite(rx_max) and math.isfinite(ry_max):
+            return crowd, label, [(x_min, y_min), (rx_max, y_min), (rx_max, ry_max), (x_min, ry_max)], 'rectangle', None
     except OverflowError:
         pass
-    return crowd, None, None
+    return crowd, None, None, 'rectangle', None
 
 
 @dataclass(frozen=True)
@@ -628,13 +804,31 @@ class COCOWriter:
         self.verified = False
 
     def add_bnd_box(self, x_min, y_min, x_max, y_max, name, difficult):
-        bnd_box = {'xmin': x_min, 'ymin': y_min, 'xmax': x_max, 'ymax': y_max}
+        bnd_box = {'xmin': x_min, 'ymin': y_min, 'xmax': x_max, 'ymax': y_max, 'shape_type': 'rectangle'}
         bnd_box['name'] = name
         # Caveat: COCO has no per-annotation difficult flag, so this is
         # discarded when saved as coco format (same as yolo format) and reads
         # back as False.
         bnd_box['difficult'] = difficult
         self.box_list.append(bnd_box)
+
+    def add_polygon(self, points, name, difficult):
+        self.box_list.append({
+            'shape_type': 'polygon',
+            'points': list(points),
+            'name': name,
+            'difficult': difficult,
+        })
+
+    def add_point(self, x, y, name, difficult, *, existing_visibility=None):
+        self.box_list.append({
+            'shape_type': 'point',
+            'x': x,
+            'y': y,
+            'name': name,
+            'difficult': difficult,
+            'existing_visibility': existing_visibility,
+        })
 
     def sync_categories(self, dataset, class_list):
         """Map class names to existing IDs and append only requested new names."""
@@ -712,7 +906,34 @@ class COCOWriter:
         return scratch['images'], image_id, resolve_coco_output(dataset, image_id)
 
     @staticmethod
-    def _set_geometry(row, box):
+    def _set_geometry(row, box, *, existing_visibility=None):
+        shape_type = box.get('shape_type', 'rectangle')
+        if shape_type == 'polygon':
+            pts = _coerce_points(box['points'])
+            if pts is None or not is_simple_polygon(pts, min_area=0.5):
+                raise ValueError('Polygon annotation must be a simple ring with finite positive bbox and area >= 0.5.')
+            xs = [p[0] for p in pts]
+            ys = [p[1] for p in pts]
+            x_min, y_min = min(xs), min(ys)
+            width, height = max(xs) - x_min, max(ys) - y_min
+            flat_ring = [coord for x, y in pts for coord in (x, y)]
+            area = _polygon_area_floats(pts)
+            row.update(bbox=[x_min, y_min, width, height], segmentation=[flat_ring], area=area, iscrowd=0)
+            return
+        if shape_type == 'point':
+            fx = _safe_finite_float(box['x'])
+            fy = _safe_finite_float(box['y'])
+            if fx is None or fy is None:
+                raise ValueError('Point annotation coordinates must be finite numbers.')
+            box_vis = box.get('existing_visibility')
+            if type(box_vis) is int and box_vis in (1, 2):
+                vis = box_vis
+            elif type(existing_visibility) is int and existing_visibility in (1, 2):
+                vis = existing_visibility
+            else:
+                vis = 2
+            row.update(bbox=[fx, fy, 0, 0], area=0, keypoints=[fx, fy, vis], num_keypoints=1, iscrowd=0)
+            return
         x_min, y_min = box['xmin'], box['ymin']
         width, height = box['xmax'] - x_min, box['ymax'] - y_min
         row.update(bbox=[x_min, y_min, width, height], area=width * height, iscrowd=0)
@@ -721,7 +942,7 @@ class COCOWriter:
         target_rows = entry.snapshot[1] if entry is not None else []
         names = _category_names(dataset)
         classified = [_classify(row, names) for row in target_rows]
-        editable = {i for i, (crowd, label, _) in enumerate(classified) if not crowd and label is not None}
+        editable = {i for i, (crowd, label, _, _, _) in enumerate(classified) if not crowd and label is not None}
         patches = {}
         fresh = []
         requested_names = [] if bound else list(class_list or [])
@@ -757,10 +978,25 @@ class COCOWriter:
                 index, box, edit = patches[ordinal]
                 box_ordinals[index] = output_ordinal
                 if edit.geometry_changed:
-                    lost_spatial_data += any(key in row for key in ('segmentation', 'keypoints', 'num_keypoints'))
-                    for key in ('segmentation', 'keypoints', 'num_keypoints', 'score'):
-                        row.pop(key, None)
-                    self._set_geometry(row, box)
+                    shape_type = box.get('shape_type', 'rectangle')
+                    if shape_type == 'polygon':
+                        lost_spatial_data += any(key in row for key in ('keypoints', 'num_keypoints'))
+                        for key in ('keypoints', 'num_keypoints', 'score'):
+                            row.pop(key, None)
+                        self._set_geometry(row, box)
+                    elif shape_type == 'point':
+                        orig_kps = row.get('keypoints')
+                        orig_v = (orig_kps[2] if isinstance(orig_kps, list) and len(orig_kps) == 3
+                                  and type(orig_kps[2]) is int and orig_kps[2] in (1, 2) else None)
+                        lost_spatial_data += ('segmentation' in row)
+                        for key in ('segmentation', 'score'):
+                            row.pop(key, None)
+                        self._set_geometry(row, box, existing_visibility=orig_v)
+                    else:
+                        lost_spatial_data += any(key in row for key in ('segmentation', 'keypoints', 'num_keypoints'))
+                        for key in ('segmentation', 'keypoints', 'num_keypoints', 'score'):
+                            row.pop(key, None)
+                        self._set_geometry(row, box)
                 if edit.label_changed:
                     row['category_id'] = name_to_id[box['name']]
             elif ordinal in mapped_crowd:
@@ -824,6 +1060,8 @@ class COCOReader:
     def __init__(self, json_path, file_path, *, dataset=None, scan_images=()):
         self.shapes = []
         self.shape_metadata = []
+        self.shape_types = []
+        self.point_visibilities = []
         self.hidden_rows = 0
         self.crowd_rows = 0
         self.json_path = json_path
@@ -855,7 +1093,7 @@ class COCOReader:
             self.owned_entry = self.entry
         names = _category_names(dataset)
         for ordinal, row in enumerate(self.entry.snapshot[1]):
-            crowd, label, points = _classify(row, names)
+            crowd, label, points, shape_type, point_visibility = _classify(row, names)
             self.crowd_rows += crowd
             if points is None:
                 self.hidden_rows += 1
@@ -863,6 +1101,8 @@ class COCOReader:
                 # Preserve the five-tuple API. COCO has no difficult flag.
                 self.shapes.append((label, points, None, None, False))
                 self.shape_metadata.append((ordinal, crowd))
+                self.shape_types.append(shape_type)
+                self.point_visibilities.append(point_visibility)
 
     def get_shapes(self):
         return self.shapes
