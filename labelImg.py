@@ -5332,7 +5332,7 @@ class MainWindow(QMainWindow, WindowMixin):
                 self._insert_images_into_list(
                     restored_srcs,
                     preferred_path=restored_srcs[0],
-                    preserve_current=bool(self.file_path is not None),
+                    preserve_current=bool(self.file_path is not None and not reload_active),
                     force_reload=reload_active,
                 )
             elif reload_active and self.file_path and os.path.isfile(self.file_path):

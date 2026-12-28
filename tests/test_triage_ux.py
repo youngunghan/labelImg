@@ -4006,27 +4006,27 @@ def test_undo_reloads_active_image_for_manually_restored_sidecar(tmp_path, open_
 
 def test_reconciled_sidecar_conflict_clear_prompts_and_reloads_active_image(tmp_path, monkeypatch):
     root = tmp_path / 'photos'
-    (a,) = _make_images(root, 'a.png')
+    a, b = _make_images(root, 'a.png', 'b.png')
     a_xml = a.with_suffix('.xml')
     _voc_file(a_xml, a, 'truck', provenance=str(a))
     dest = root.with_name('photos_good')
     dest.mkdir()
-    dst_a, dst_xml = dest / 'a.png', dest / 'a.xml'
-    a_fp, xml_fp = _fp(a), _fp(a_xml)
+    dst_a, dst_b, dst_xml = dest / 'a.png', dest / 'b.png', dest / 'a.xml'
+    a_fp, b_fp, xml_fp = _fp(a), _fp(b), _fp(a_xml)
     dst_xml.write_bytes(a_xml.read_bytes())
     settings_file = tmp_path / '.labelImgSettings.pkl'
     settings_file.write_bytes(pickle.dumps({
         SETTING_CLASSIFY_HISTORY: [{
             'state': 'undoing',
-            'moves': [[str(dst_a), str(a)], [str(dst_xml), str(a_xml)]],
+            'moves': [[str(dst_a), str(a)], [str(dst_b), str(b)], [str(dst_xml), str(a_xml)]],
             'target': 'good',
             'source_dir': str(root),
             'dest_dir': str(dest),
-            'src_roots': {str(a): str(root), str(a_xml): str(root)},
-            'image_count': 1,
-            'image_destinations': [str(dst_a)],
-            'fingerprints': {str(dst_a): a_fp, str(dst_xml): xml_fp},
-            'undo_attempted': [str(dst_a), str(dst_xml)],
+            'src_roots': {str(a): str(root), str(b): str(root), str(a_xml): str(root)},
+            'image_count': 2,
+            'image_destinations': [str(dst_a), str(dst_b)],
+            'fingerprints': {str(dst_a): a_fp, str(dst_b): b_fp, str(dst_xml): xml_fp},
+            'undo_attempted': [str(dst_a), str(dst_b), str(dst_xml)],
             'unresolved': [],
             'copied_dictionary': None,
         }],
@@ -4035,6 +4035,13 @@ def test_reconciled_sidecar_conflict_clear_prompts_and_reloads_active_image(tmp_
     try:
         win.default_save_dir = None
         assert len(win.classify_history) == 1 and win.classify_history[0].unresolved
+        # Simulate restored b.png missing from list alongside active a.png's cleared XML conflict.
+        win.classify_history[0].insert(0, (str(dst_b), str(b)))
+        win.classify_history[0].image_destinations.append(str(dst_b))
+        win.classify_history[0].fingerprints[str(dst_b)] = b_fp
+        win.classify_history[0].undo_attempted.add(str(dst_b))
+        win._remove_images_from_list([str(b)])
+        assert str(b) not in win.m_img_list
         _select(win, a)
         win.load_file(str(a))
         win.canvas.load_shapes([])
@@ -4049,6 +4056,7 @@ def test_reconciled_sidecar_conflict_clear_prompts_and_reloads_active_image(tmp_
         monkeypatch.setattr(win, 'may_continue', lambda: (prompts.append('discard'), True)[1])
         win.undo_classify()
         assert prompts == ['cancel', 'discard']
+        assert str(b) in win.m_img_list and win.file_path == str(a)
         assert not win.classify_history and _canvas_labels(win) == ['truck']
     finally:
         win._settings_reset_in_progress = True
