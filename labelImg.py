@@ -5398,7 +5398,7 @@ class MainWindow(QMainWindow, WindowMixin):
             ]
             if self.last_open_dir and listed_removed:
                 self._remove_images_from_list(listed_removed)
-            elif self.file_path and (active_keys & removed_norm):
+            if self.file_path and (set(_path_match_keys(self.file_path)) & removed_norm):
                 self.set_clean()
                 self.close_file()
             restored_srcs = [s for _d, s in reconciled_pairs]
@@ -5674,7 +5674,7 @@ class MainWindow(QMainWindow, WindowMixin):
             ]
             if self.last_open_dir and listed_removed:
                 self._remove_images_from_list(listed_removed)
-            elif self.file_path and (active_keys & removed_set_norm):
+            if self.file_path and (set(_path_match_keys(self.file_path)) & removed_set_norm):
                 self.set_clean()
                 self.close_file()
             if self.last_open_dir and restored_images:

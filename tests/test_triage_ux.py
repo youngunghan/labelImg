@@ -4335,6 +4335,15 @@ def test_partial_rollback_dict_eviction_and_undo_alias_dest_sync(tmp_path, open_
     win.open_dir_dialog(dir_path=str(link / 'photos'), silent=True)
     win._insert_images_into_list([str(a)])
     assert len(win.m_img_list) == 1
+    (b,) = _make_images(root, 'b.png')
+    win.open_dir_dialog(dir_path=str(root), silent=True)
+    _select_rows(win, [a, b])
+    win.classify_current_image('good')
+    win.open_dir_dialog(dir_path=str(dest), silent=True)
+    win._remove_images_from_list([str(dest / 'b.png')])
+    win.file_path = str(dest / 'b.png')
+    win.undo_classify()
+    assert str(dest / 'a.png') not in win.m_img_list and win.file_path != str(dest / 'b.png')
 
 
 def test_from_record_rejects_embedded_nul_paths(tmp_path):
