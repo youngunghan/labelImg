@@ -1752,3 +1752,122 @@ def test_batch_undo_same_stem_different_subdir_keeps_dirty_active_image(tmp_path
     assert win.file_path == str(s1_frame) and win.dirty and _canvas_labels(win) == ['unsaved_s1']
     assert s2_frame.is_file() and s2_other.is_file()
     assert not win.classify_history
+
+
+# ---------------------------------------------------------------------------
+# Regression tests for Codex L3 review round 13 (findings #1-#3)
+# ---------------------------------------------------------------------------
+
+def test_move_file_exclusive_hardlink_detects_replacement_before_lstat(tmp_path, monkeypatch):
+    src = tmp_path / 'src.bin'
+    dst = tmp_path / 'dst.bin'
+    repl = tmp_path / 'repl.bin'
+    orig_bytes = b'orig'
+    src.write_bytes(orig_bytes)
+    orig_fp = {'size': len(orig_bytes), 'sha256': hashlib.sha256(orig_bytes).hexdigest()}
+    repl.write_bytes(b'replaced-before-link')
+    real_link = os.link
+
+    def swap_before_link(s, d):
+        os.replace(repl, s)
+        return real_link(s, d)
+
+    monkeypatch.setattr(os, 'link', swap_before_link)
+    with pytest.raises(limg._MoveHaltError):
+        limg._move_file_exclusive(str(src), str(dst), expected_fp=orig_fp)
+    assert src.read_bytes() == b'replaced-before-link'
+
+
+def test_undo_failed_rollback_does_not_decrement_earlier_triage_count(tmp_path, open_session, monkeypatch):
+    root = tmp_path / 'photos'
+    first, a, b = _make_images(root, 'first.png', 'a.png', 'b.png')
+    a_bytes = a.read_bytes()
+    session = open_session(root, root)
+    win = session.window
+    _select(win, first)
+    win.classify_current_image('good')
+    assert 'good: 1' in win.triage_stats_label.text()
+
+    real_move = limg._move_file_exclusive
+
+    def occupy_a_then_fail_b(src, dst, expected_fp=None):
+        if Path(src) == b:
+            a.write_bytes(b'occupant')
+            raise OSError('disk full on b')
+        return real_move(src, dst, expected_fp=expected_fp)
+
+    monkeypatch.setattr(limg, '_move_file_exclusive', occupy_a_then_fail_b)
+    _select(win, a)
+    _select_rows(win, [a, b])
+    win.classify_current_image('good')
+    monkeypatch.setattr(limg, '_move_file_exclusive', real_move)
+
+    a.unlink()
+    win.load_file(str(b))
+    win.undo_classify()
+    assert a.read_bytes() == a_bytes
+    assert 'good: 1' in win.triage_stats_label.text()
+
+
+def test_reconciled_batch_preserves_excluded_dirty_active_image_on_undo(tmp_path, monkeypatch):
+    root = tmp_path / 'photos'
+    dest = root.with_name('photos_good')
+    a, b, c = _make_images(root, 'a.png', 'b.png', 'c.png')
+    _voc_file(a.with_suffix('.xml'), a, 'keep')
+    b_bytes = b.read_bytes()
+    b_fp = _fp(b)
+    c_fp = _fp(c)
+    dest.mkdir()
+    dst_b = dest / 'b.png'
+    dst_c = dest / 'c.png'
+    dst_b.write_bytes(b_bytes)
+    b.unlink()
+    # c.png was already restored before restart; b.png still remains.
+
+    settings_file = tmp_path / '.labelImgSettings.pkl'
+    settings_file.write_bytes(pickle.dumps({
+        SETTING_CLASSIFY_HISTORY: [{
+            'state': 'in_progress',
+            'is_batch': True,
+            'moves': [[str(dst_b), str(b)], [str(dst_c), str(c)]],
+            'target': 'good',
+            'source_dir': str(root),
+            'dest_dir': str(dest),
+            'src_roots': {str(b): str(root), str(c): str(root)},
+            'image_count': 2,
+            'image_destinations': [str(dst_b), str(dst_c)],
+            'fingerprints': {str(dst_b): b_fp, str(dst_c): c_fp},
+            'undo_attempted': [],
+            'unresolved': [],
+            'copied_dictionary': None,
+        }],
+    }))
+
+    win = _open_with_settings(tmp_path, root, monkeypatch)
+    try:
+        assert len(win.classify_history) == 1
+        assert win.classify_history[0].is_batch is True
+        assert win.classify_history[0].image_count == 1
+
+        win.load_file(str(a))
+        from libs.shape import Shape
+        from PyQt5.QtCore import QPointF
+        s = Shape(label='dirty_a')
+        for x, y in ((4, 4), (12, 4), (12, 12), (4, 12)):
+            s.add_point(QPointF(x, y))
+        s.close()
+        win.add_label(s)
+        win.canvas.load_shapes([s])
+        win.set_dirty()
+
+        prompts = []
+        _answer_prompt(monkeypatch, prompts, QMessageBox.Cancel)
+        win.undo_classify()
+        assert prompts == []
+        assert win.file_path == str(a) and win.dirty
+        assert _canvas_labels(win) == ['dirty_a']
+        assert b.read_bytes() == b_bytes
+        assert not win.classify_history
+    finally:
+        win._settings_reset_in_progress = True
+        win.close()

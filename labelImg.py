@@ -354,7 +354,6 @@ def _move_file_exclusive(src, dst, expected_fp=None):
     created_dst = False
     created_dst_id = None
     src_id = None
-    used_copy = False
     try:
         try:
             src_stat = os.lstat(src)
@@ -366,7 +365,6 @@ def _move_file_exclusive(src, dst, expected_fp=None):
             if link_err.errno == errno.EEXIST or os.path.lexists(dst):
                 raise FileExistsError('Destination already exists: %s' % dst) from link_err
             # Cross-filesystem or filesystem without hardlinks: exclusive-create chunked copy.
-            used_copy = True
             src_flags = os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0)
             dst_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0)
             src_fd = os.open(src, src_flags)
@@ -419,9 +417,10 @@ def _move_file_exclusive(src, dst, expected_fp=None):
             raise _MoveHaltError(
                 'Source "%s" was replaced before removal; refusing to unlink competing file.' % src
             )
-        if used_copy and not _matches_fingerprint(src, src_fp):
+        if not _matches_fingerprint(dst, src_fp) or not _matches_fingerprint(src, src_fp):
             raise _MoveHaltError(
-                'Source "%s" was modified in place during copy; refusing to unlink newer source.' % src
+                'File content for "%s" changed before removing "%s"; refusing to unlink source.'
+                % (dst, src)
             )
         os.unlink(src)
     except _MoveHaltError:
@@ -481,7 +480,7 @@ class _ClassifyMoves(list):
     def __init__(self, pairs=(), *, state='committed', target='', source_dir='',
                  dest_dir='', src_roots=None, image_count=1, image_destinations=None,
                  fingerprints=None, undo_attempted=None, unresolved=None,
-                 copied_dictionary=None):
+                 copied_dictionary=None, is_batch=False):
         super().__init__(pairs)
         self.state = state if state in _CLASSIFY_WAL_STATES else 'committed'
         self.target = target
@@ -495,6 +494,8 @@ class _ClassifyMoves(list):
         self.undo_attempted = set(undo_attempted) if undo_attempted is not None else set()
         self.unresolved = list(unresolved) if unresolved is not None else []
         self.copied_dictionary = dict(copied_dictionary) if copied_dictionary is not None else None
+        self.is_batch = bool(is_batch)
+        self._triage_counted = 0
 
     def source_root_for(self, src):
         return self.src_roots.get(src, self.source_dir)
@@ -544,6 +545,7 @@ class _ClassifyMoves(list):
                 for u in self.unresolved
             ],
             'copied_dictionary': dict_rec,
+            'is_batch': bool(self.is_batch),
         }
 
     @classmethod
@@ -700,6 +702,9 @@ class _ClassifyMoves(list):
         if not pairs and not unresolved and not has_owned_dict:
             return None
 
+        raw_is_batch = record.get('is_batch', False)
+        if type(raw_is_batch) is not bool:
+            return None
         return cls(
             pairs,
             state=state,
@@ -713,6 +718,7 @@ class _ClassifyMoves(list):
             undo_attempted=set(raw_attempted),
             unresolved=unresolved,
             copied_dictionary=copied_dictionary,
+            is_batch=raw_is_batch,
         )
 
 
@@ -4482,6 +4488,7 @@ class MainWindow(QMainWindow, WindowMixin):
             image_destinations=image_destinations,
             fingerprints=fingerprints,
             copied_dictionary=planned_dict_meta,
+            is_batch=is_batch,
         )
         prior_history = list(self.classify_history)
         candidate_history, limit_err = self._enforce_classify_history_limit(
@@ -4726,6 +4733,7 @@ class MainWindow(QMainWindow, WindowMixin):
             wal_warning = ' — Warning: could not commit classify journal: %s' % error
 
         self._triage_counts[target] = self._triage_counts.get(target, 0) + len(image_paths)
+        moves._triage_counted = len(image_paths)
 
         any_coco = any(plan['coco_target'] for plan in image_plans)
         all_retained = [rp for plan in image_plans for rp in plan['retained']]
@@ -4899,7 +4907,7 @@ class MainWindow(QMainWindow, WindowMixin):
         )
         preserve_active = bool(
             self.file_path is not None
-            and (len(moves.image_destinations) > 1 or moves.image_count > 1)
+            and (moves.is_batch or len(moves.image_destinations) > 1 or moves.image_count > 1)
             and not undo_touches_active
         )
 
@@ -4997,8 +5005,8 @@ class MainWindow(QMainWindow, WindowMixin):
             return
 
         self.classify_history.pop()
-        if moves.target and self.last_open_dir and os.path.normcase(os.path.abspath(moves.source_dir)) == os.path.normcase(os.path.abspath(self.last_open_dir)):
-            self._triage_counts[moves.target] = max(0, self._triage_counts.get(moves.target, 0) - moves.image_count)
+        if moves._triage_counted > 0 and moves.target and self.last_open_dir and os.path.normcase(os.path.abspath(moves.source_dir)) == os.path.normcase(os.path.abspath(self.last_open_dir)):
+            self._triage_counts[moves.target] = max(0, self._triage_counts.get(moves.target, 0) - moves._triage_counted)
 
         wal_warning = ''
         try:
