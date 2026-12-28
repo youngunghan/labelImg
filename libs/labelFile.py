@@ -94,9 +94,11 @@ class LabelFile(object):
                         raise LabelFileError('Point annotation must have exactly one vertex.')
                     writer.add_point(pts[0][0], pts[0][1], shape['label'], difficult,
                                      existing_visibility=shape.get('point_visibility'))
-                else:
+                elif shape_type == 'rectangle':
                     box = self.convert_points_to_bnd_box(shape['points'])
                     writer.add_bnd_box(*box, shape['label'], difficult)
+                else:
+                    raise LabelFileError('Unsupported shape type %r for COCO format.' % (shape_type,))
                 if edit is not None:
                     writer.box_list[-1]['edit'] = edit
             return writer.save(target_file=filename, class_list=class_list, request=request)

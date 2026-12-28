@@ -730,6 +730,18 @@ def test_mainwindow_interior_vertex_edit_baseline_and_retry(dataset, open_sessio
     w.canvas.shapes.remove(bad_pt)
     w.remove_label(bad_pt)
 
+    # Unsupported shape type (e.g. diagonal LINE) must be rejected before overwrite guard
+    line_shape = Shape(label='line', shape_type=Shape.LINE)
+    line_shape.add_point(QPointF(10, 10))
+    line_shape.add_point(QPointF(40, 40))
+    w.canvas.shapes.append(line_shape)
+    w.add_label(line_shape)
+    assert not w.save_file()
+    assert guard_calls == []
+    assert target.read_bytes() == before_bytes
+    w.canvas.shapes.remove(line_shape)
+    w.remove_label(line_shape)
+
     # Failed-save retry with valid edit publishes cleanly and invokes _guard_annotation_save
     w.set_dirty()
     assert w.save_file()
@@ -834,6 +846,10 @@ def test_cross_format_and_non_coco_fail_closed(dataset, open_session, monkeypatc
         lf.save_yolo_format(str(tmp_path / 'a.txt'), non_rect, str(img), None, ['p'])
     with pytest.raises(LabelFileError):
         lf.save_create_ml_format(str(tmp_path / 'a.json'), non_rect, str(img), None, ['p'])
+    with pytest.raises(LabelFileError):
+        lf.save_coco_format(str(tmp_path / 'line.json'),
+                            [{'label': 'l', 'points': [(10, 10), (40, 40)], 'difficult': False, 'shape_type': 'line'}],
+                            str(img), None, ['l'])
 
     # One-shot generators of valid rectangles must NOT be exhausted by _require_rectangles
     valid_rect = {'label': 'person', 'points': [(10, 10), (40, 10), (40, 40), (10, 40)], 'difficult': False}

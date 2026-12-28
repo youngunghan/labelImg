@@ -960,6 +960,8 @@ class COCOWriter:
                 vis = 2
             row.update(bbox=[fx, fy, 0, 0], area=0, keypoints=[fx, fy, vis], num_keypoints=1, iscrowd=0)
             return
+        if shape_type != 'rectangle':
+            raise ValueError('Unsupported shape type %r for COCO annotation.' % (shape_type,))
         x_min, y_min = box['xmin'], box['ymin']
         width, height = box['xmax'] - x_min, box['ymax'] - y_min
         row.update(bbox=[x_min, y_min, width, height], area=width * height, iscrowd=0)

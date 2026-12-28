@@ -2030,6 +2030,11 @@ class MainWindow(QMainWindow, WindowMixin):
                     'Polygon "%s" must be a simple ring with finite positive bounding box '
                     'and area >= 0.5.' % shape.label, autosave)
             return True
+        if shape.shape_type != Shape.RECT:
+            self.shapes_to_items[shape].setCheckState(Qt.Checked)
+            self.canvas.select_shape(shape)
+            return self._annotation_save_error(
+                'Unsupported shape type "%s" for COCO format.' % shape.shape_type, autosave)
         bounds = self._shape_bounds(shape)
         x_min, y_min, x_max, y_max = LabelFile.convert_points_to_bnd_box(data['points'])
         width, height = x_max - x_min, y_max - y_min
