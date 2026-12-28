@@ -768,7 +768,8 @@ def _classify(row, names):
             vis = kps[2]
             if (fkx is not None and fky is not None
                     and type(vis) is int and vis in (1, 2)
-                    and fkx == bx and fky == by):
+                    and kps[0] == bbox[0] and kps[1] == bbox[1]
+                    and fkx == kps[0] and fky == kps[1]):
                 return False, label, [(fkx, fky)], 'point', vis
 
     # 3. Fallback: preserve existing rectangle representation untouched.

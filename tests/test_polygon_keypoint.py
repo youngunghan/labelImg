@@ -453,6 +453,17 @@ def test_coco_classify_and_validate_edge_cases(tmp_path):
          'keypoints': [10**400, 0, 2], 'num_keypoints': 1}, names)
     assert label == 'person' and pts is not None and stype == 'rectangle' and vis is None
 
+    # (e) Distinct large ints rounding to same float (2^53 vs 2^53 + 1) stay 'rectangle'
+    _, label, pts, stype, vis = _classify(
+        {'id': 14, 'image_id': 1, 'category_id': 1, 'bbox': [9007199254740992, 0, 0, 0],
+         'keypoints': [9007199254740993, 0, 1], 'num_keypoints': 1}, names)
+    assert label == 'person' and pts is not None and stype == 'rectangle' and vis is None
+    # Unrepresentable matching large int (2^53 + 1 == 2^53 + 1) also stays 'rectangle'
+    _, label, pts, stype, vis = _classify(
+        {'id': 15, 'image_id': 1, 'category_id': 1, 'bbox': [9007199254740993, 0, 0, 0],
+         'keypoints': [9007199254740993, 0, 1], 'num_keypoints': 1}, names)
+    assert label == 'person' and pts is not None and stype == 'rectangle' and vis is None
+
 
 def test_coco_writer_polygon_and_point_validation(tmp_path):
     img_path = tmp_path / 'a.png'
@@ -711,6 +722,19 @@ def test_cross_format_and_non_coco_fail_closed(dataset, open_session, monkeypatc
         lf.save_yolo_format(str(tmp_path / 'a.txt'), non_rect, str(img), None, ['p'])
     with pytest.raises(LabelFileError):
         lf.save_create_ml_format(str(tmp_path / 'a.json'), non_rect, str(img), None, ['p'])
+
+    # One-shot generators of valid rectangles must NOT be exhausted by _require_rectangles
+    valid_rect = {'label': 'person', 'points': [(10, 10), (40, 10), (40, 40), (10, 40)], 'difficult': False}
+    gen_voc = tmp_path / 'gen.xml'
+    gen_yolo = tmp_path / 'gen.txt'
+    gen_cml = tmp_path / 'gen.json'
+    lf.save_pascal_voc_format(str(gen_voc), (s for s in [valid_rect]), str(img), None)
+    assert '<name>person</name>' in gen_voc.read_text(encoding='utf-8')
+    lf.save_yolo_format(str(gen_yolo), (s for s in [valid_rect]), str(img), None, ['person'])
+    assert gen_yolo.read_text(encoding='utf-8').strip().startswith('0 ')
+    lf.save_create_ml_format(str(gen_cml), (s for s in [valid_rect]), str(img), None, ['person'])
+    cml_data = _read_json(gen_cml)
+    assert len(cml_data[0]['annotations']) == 1
 
     # Cross-format save: VOC -> COCO writes cleanly with edit=None
     voc_path = output / 'a.xml'

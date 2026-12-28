@@ -39,7 +39,7 @@ class LabelFile(object):
         self.verified = False
 
     def save_create_ml_format(self, filename, shapes, image_path, image_data, class_list, line_color=None, fill_color=None, database_src=None):
-        LabelFile._require_rectangles(shapes, 'CreateML')
+        shapes = LabelFile._require_rectangles(shapes, 'CreateML')
         img_folder_name = os.path.basename(os.path.dirname(image_path))
         img_file_name = os.path.basename(image_path)
 
@@ -105,7 +105,7 @@ class LabelFile(object):
 
     def save_pascal_voc_format(self, filename, shapes, image_path, image_data,
                                line_color=None, fill_color=None, database_src=None):
-        LabelFile._require_rectangles(shapes, 'PascalVOC')
+        shapes = LabelFile._require_rectangles(shapes, 'PascalVOC')
         img_folder_path = os.path.dirname(image_path)
         img_folder_name = os.path.split(img_folder_path)[-1]
         img_file_name = os.path.basename(image_path)
@@ -140,7 +140,7 @@ class LabelFile(object):
                          line_color=None, fill_color=None, database_src=None, *,
                          dataset_classes_paths=(), root_classes_path=None, orphan_annotation_paths=(),
                          before_publish=None, no_overwrite_target=False):
-        LabelFile._require_rectangles(shapes, 'YOLO')
+        shapes = LabelFile._require_rectangles(shapes, 'YOLO')
         img_folder_path = os.path.dirname(image_path)
         img_folder_name = os.path.split(img_folder_path)[-1]
         img_file_name = os.path.basename(image_path)
@@ -208,12 +208,14 @@ class LabelFile(object):
 
     @staticmethod
     def _require_rectangles(shapes, format_name):
+        shapes = list(shapes)
         for shape in shapes:
             shape_type = shape.get('shape_type', 'rectangle')
             if shape_type != 'rectangle':
                 raise LabelFileError(
                     'Cannot save %s annotations in %s format; switch to COCO to preserve polygons and points.'
                     % (shape_type, format_name))
+        return shapes
 
     @staticmethod
     def is_label_file(filename):
