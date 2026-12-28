@@ -4233,9 +4233,7 @@ class MainWindow(QMainWindow, WindowMixin):
             existing_keys[pkey] = path
         if not inserted:
             active_key = os.path.normcase(os.path.abspath(self.file_path)) if self.file_path else None
-            if (force_reload and not preserve_current
-                    and active_key in valid_keys
-                    and active_key in existing_keys):
+            if force_reload and not preserve_current and active_key in existing_keys:
                 listed_active = existing_keys[active_key]
                 self.cur_img_idx = self.m_img_list.index(listed_active)
                 self.load_file(listed_active)
@@ -4268,6 +4266,16 @@ class MainWindow(QMainWindow, WindowMixin):
                 self._select_file_list_path(listed_active)
             self._update_triage_stats()
             return
+
+        if force_reload and self.file_path is not None:
+            active_key = os.path.normcase(os.path.abspath(self.file_path))
+            if active_key in listed_keys:
+                listed_active = listed_keys[active_key]
+                self.cur_img_idx = self.m_img_list.index(listed_active)
+                self.load_file(listed_active)
+                self._select_file_list_path(listed_active)
+                self._update_triage_stats()
+                return
 
         pref_key = os.path.normcase(os.path.abspath(preferred_path)) if preferred_path else None
         chosen = listed_keys[pref_key] if pref_key in listed_keys else inserted[0]
@@ -4629,11 +4637,13 @@ class MainWindow(QMainWindow, WindowMixin):
                                           % dict_path, quote=False))
                     return
                 created_dict = True
+                dict_flushed = False
                 with dictionary:
                     st = os.fstat(dictionary.fileno())
                     dict_identity = (st.st_dev, st.st_ino)
                     dictionary.write(dict_data)
                     dictionary.flush()
+                    dict_flushed = True
                     os.fsync(dictionary.fileno())
             except OSError as error:
                 if created_dict:
@@ -4653,9 +4663,48 @@ class MainWindow(QMainWindow, WindowMixin):
                             rm_err = OSError('dictionary file identity changed or unverified; refusing to delete')
                         else:
                             try:
-                                os.remove(dict_path)
-                            except OSError as del_err:
-                                rm_err = del_err
+                                read_flags = (
+                                    os.O_RDONLY
+                                    | getattr(os, 'O_BINARY', 0)
+                                    | getattr(os, 'O_NOFOLLOW', 0)
+                                )
+                                rfd = os.open(dict_path, read_flags)
+                                try:
+                                    r_st = os.fstat(rfd)
+                                    if (not stat.S_ISREG(r_st.st_mode)
+                                            or (r_st.st_dev, r_st.st_ino) != dict_identity):
+                                        rm_err = OSError(
+                                            'dictionary file identity changed during inspection; refusing to delete'
+                                        )
+                                    else:
+                                        chunks = []
+                                        remaining = len(dict_data) + 1
+                                        while remaining > 0:
+                                            chunk = os.read(rfd, min(65536, remaining))
+                                            if not chunk:
+                                                break
+                                            chunks.append(chunk)
+                                            remaining -= len(chunk)
+                                        live_bytes = b''.join(chunks)
+                                        expected_ok = (
+                                            live_bytes == dict_data
+                                            if dict_flushed
+                                            else (len(live_bytes) <= len(dict_data)
+                                                  and dict_data.startswith(live_bytes))
+                                        )
+                                        if not expected_ok:
+                                            rm_err = OSError(
+                                                'dictionary file content changed; refusing to delete'
+                                            )
+                                finally:
+                                    os.close(rfd)
+                            except OSError as read_err:
+                                rm_err = read_err
+                            if rm_err is None:
+                                try:
+                                    os.remove(dict_path)
+                                except OSError as del_err:
+                                    rm_err = del_err
                     if rm_err is not None:
                         moves.copied_dictionary['dict_owned'] = True
                         if dict_identity is not None:
@@ -5138,11 +5187,15 @@ class MainWindow(QMainWindow, WindowMixin):
                     for dst, orig in pending
                 )
             )
+            pending_img_restore = any(
+                os.path.normcase(os.path.abspath(dst)) in current_img_dest_keys
+                for dst, _orig in pending
+            )
             preserve_active = bool(
                 self.file_path is not None
                 and not undo_touches_active
                 and (
-                    not pending
+                    not pending_img_restore
                     or moves.is_batch
                     or len(moves.image_destinations) > 1
                     or moves.image_count > 1

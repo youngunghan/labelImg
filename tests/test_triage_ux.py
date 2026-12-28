@@ -2656,3 +2656,168 @@ def test_move_file_exclusive_halts_when_both_src_and_dst_vanish_during_failure_c
     monkeypatch.setattr(os, 'unlink', vanish_both_and_fail)
     with pytest.raises(limg._MoveHaltError):
         limg._move_file_exclusive(str(src), str(dst))
+
+
+# ---------------------------------------------------------------------------
+# Regression tests for Codex L3 review round 27
+# ---------------------------------------------------------------------------
+
+def test_partial_single_undo_retry_preserves_dirty_other_active_image(tmp_path, open_session, monkeypatch):
+    root = tmp_path / 'photos'
+    a, b = _make_images(root, 'a.png', 'b.png')
+    xml = a.with_suffix('.xml')
+    _voc_file(xml, a, 'car', provenance=str(a))
+    session = open_session(root, root)
+    win = session.window
+    _select(win, a, FORMAT_PASCALVOC)
+    win.classify_current_image('good')
+
+    dest_xml = root.with_name('photos_good') / 'a.xml'
+    real_move = limg._move_file_exclusive
+    fail_once = {'active': True}
+
+    def fail_xml_once(src, dst, expected_fp=None):
+        if fail_once['active'] and Path(src) == dest_xml:
+            fail_once['active'] = False
+            raise OSError('temporary lock on xml')
+        return real_move(src, dst, expected_fp=expected_fp)
+
+    monkeypatch.setattr(limg, '_move_file_exclusive', fail_xml_once)
+    win.undo_classify()
+    assert a.is_file() and not xml.exists()
+
+    _select(win, b)
+    from libs.shape import Shape
+    from PyQt5.QtCore import QPointF
+    s = Shape(label='dirty_b')
+    for x, y in ((2, 2), (10, 2), (10, 10), (2, 10)):
+        s.add_point(QPointF(x, y))
+    s.close()
+    win.add_label(s)
+    win.canvas.load_shapes([s])
+    win.set_dirty()
+
+    monkeypatch.setattr(limg, '_move_file_exclusive', real_move)
+    prompts = []
+    _answer_prompt(monkeypatch, prompts, QMessageBox.Cancel)
+    win.undo_classify()
+
+    assert prompts == []
+    assert xml.is_file()
+    assert win.file_path == str(b)
+    assert win.dirty is True
+    assert 'dirty_b' in _canvas_labels(win)
+    assert not win.classify_history
+
+
+def test_dict_fsync_error_refuses_to_delete_in_place_edited_dict(tmp_path, open_session, monkeypatch):
+    root = tmp_path / 'photos'
+    (a,) = _make_images(root, 'a.png')
+    (root / 'a.txt').write_bytes(b'0 0.5 0.5 0.4 0.4\n')
+    (root / 'classes.txt').write_bytes(b'cat\n')
+    dest = root.with_name('photos_good')
+    dest_dict = dest / 'classes.txt'
+
+    session = open_session(root, root)
+    win = session.window
+
+    real_fsync = os.fsync
+
+    def edit_and_fail_fsync(fd):
+        if dest_dict.is_file():
+            with open(dest_dict, 'r+b') as fh:
+                fh.seek(0)
+                fh.write(b'competing\n')
+                fh.truncate()
+            raise OSError('fsync failed')
+        return real_fsync(fd)
+
+    monkeypatch.setattr(os, 'fsync', edit_and_fail_fsync)
+    win.classify_current_image('good')
+
+    assert a.is_file()
+    assert dest_dict.read_bytes() == b'competing\n'
+    assert len(win.classify_history) == 1
+    assert win.classify_history[0].state == 'in_progress'
+    assert win.classify_history[0].copied_dictionary['dict_owned'] is True
+    assert session.errors and 'content changed' in session.errors[-1][1].lower()
+
+
+def test_batch_undo_retry_reloads_second_active_image_when_sidecar_and_first_image_restored(tmp_path, monkeypatch):
+    root = tmp_path / 'photos'
+    a, b = _make_images(root, 'a.png', 'b.png')
+    a_xml = a.with_suffix('.xml')
+    b_xml = b.with_suffix('.xml')
+    _voc_file(a_xml, a, 'car', provenance=str(a))
+    _voc_file(b_xml, b, 'bus', provenance=str(b))
+
+    dest = root.with_name('photos_good')
+    dest.mkdir()
+    dst_a = dest / 'a.png'
+    dst_a_xml = dest / 'a.xml'
+    dst_b = dest / 'b.png'
+    dst_b_xml = dest / 'b.xml'
+
+    a_fp = _fp(a)
+    a_xml_fp = _fp(a_xml)
+    b_fp = _fp(b)
+    b_xml_fp = _fp(b_xml)
+
+    # Simulate partial batch undo where b.png was already restored in root,
+    # while a.png, a.xml, and b.xml remain in dest.
+    dst_a.write_bytes(a.read_bytes())
+    a.unlink()
+    dst_a_xml.write_bytes(a_xml.read_bytes())
+    a_xml.unlink()
+    dst_b_xml.write_bytes(b_xml.read_bytes())
+    b_xml.unlink()
+
+    settings_file = tmp_path / '.labelImgSettings.pkl'
+    settings_file.write_bytes(pickle.dumps({
+        SETTING_CLASSIFY_HISTORY: [{
+            'state': 'undoing',
+            'is_batch': True,
+            'moves': [
+                [str(dst_a), str(a)],
+                [str(dst_a_xml), str(a_xml)],
+                [str(dst_b), str(b)],
+                [str(dst_b_xml), str(b_xml)],
+            ],
+            'target': 'good',
+            'source_dir': str(root),
+            'dest_dir': str(dest),
+            'src_roots': {
+                str(a): str(root),
+                str(a_xml): str(root),
+                str(b): str(root),
+                str(b_xml): str(root),
+            },
+            'image_count': 2,
+            'image_destinations': [str(dst_a), str(dst_b)],
+            'fingerprints': {
+                str(dst_a): a_fp,
+                str(dst_a_xml): a_xml_fp,
+                str(dst_b): b_fp,
+                str(dst_b_xml): b_xml_fp,
+            },
+            'undo_attempted': [str(dst_b)],
+            'unresolved': [],
+            'copied_dictionary': None,
+        }],
+    }))
+
+    win = _open_with_settings(tmp_path, root, monkeypatch)
+    try:
+        assert win.file_path == str(b)
+        assert _canvas_labels(win) == []
+        win.undo_classify()
+        assert a.is_file()
+        assert a_xml.is_file()
+        assert b_xml.is_file()
+        assert str(a) in win.m_img_list
+        assert win.file_path == str(b)
+        assert _canvas_labels(win) == ['bus']
+        assert not win.classify_history
+    finally:
+        win._settings_reset_in_progress = True
+        win.close()
