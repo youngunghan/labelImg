@@ -1565,3 +1565,68 @@ def test_move_file_exclusive_halts_before_unlink_when_src_replaced(tmp_path, mon
         limg._move_file_exclusive(str(src), str(dst))
     assert src.read_bytes() == b'new-src'
     assert dst.read_bytes() == b'orig'
+
+
+# ---------------------------------------------------------------------------
+# Regression tests for Codex L3 review round 10 (findings #1-#2)
+# ---------------------------------------------------------------------------
+
+def test_failed_rollback_both_missing_clears_when_src_restored(tmp_path, open_session, monkeypatch):
+    root = tmp_path / 'photos'
+    a, b = _make_images(root, 'a.png', 'b.png')
+    a_bytes = a.read_bytes()
+    session = open_session(root, root)
+    win = session.window
+    dest_a = root.with_name('photos_good') / 'a.png'
+    real_move = limg._move_file_exclusive
+
+    def drop_a_then_fail_b(src, dst, expected_fp=None):
+        if Path(src) == b:
+            dest_a.unlink()
+            raise OSError('disk full on b')
+        return real_move(src, dst, expected_fp=expected_fp)
+
+    monkeypatch.setattr(limg, '_move_file_exclusive', drop_a_then_fail_b)
+    _select_rows(win, [a, b])
+    win.classify_current_image('good')
+    monkeypatch.setattr(limg, '_move_file_exclusive', real_move)
+    assert win.classify_history[0].state == 'in_progress'
+
+    # Restore verified file at original path (src) -> Ctrl+Z clears entry cleanly.
+    a.write_bytes(a_bytes)
+    win.load_file(str(b))
+    win.undo_classify()
+    assert not win.classify_history
+    assert a.read_bytes() == a_bytes
+
+
+def test_partial_undo_retry_keeps_other_active_image_open(tmp_path, open_session, monkeypatch):
+    root = tmp_path / 'photos'
+    a, b = _make_images(root, 'a.png', 'b.png')
+    xml = a.with_suffix('.xml')
+    _voc_file(xml, a, 'car')
+    session = open_session(root, root)
+    win = session.window
+    _select(win, a, FORMAT_PASCALVOC)
+    win.classify_current_image('good')
+
+    dest_xml = root.with_name('photos_good') / 'a.xml'
+    real_move = limg._move_file_exclusive
+    fail_once = {'active': True}
+
+    def fail_xml_once(src, dst, expected_fp=None):
+        if fail_once['active'] and Path(src) == dest_xml:
+            fail_once['active'] = False
+            raise OSError('temporary lock on xml')
+        return real_move(src, dst, expected_fp=expected_fp)
+
+    monkeypatch.setattr(limg, '_move_file_exclusive', fail_xml_once)
+    win.undo_classify()
+    assert a.is_file() and not xml.exists()
+
+    # Navigate to b.png before retrying undo for a.xml -> must stay on b.png.
+    _select(win, b)
+    win.undo_classify()
+    assert xml.is_file()
+    assert win.file_path == str(b)
+    assert not win.classify_history

@@ -4123,15 +4123,12 @@ class MainWindow(QMainWindow, WindowMixin):
             inserted.append(path)
             existing.add(path)
         if not inserted:
-            if force_reload and not preserve_current:
-                chosen = (
-                    preferred_path if preferred_path in self.m_img_list
-                    else next((p for p in valid_paths if p in self.m_img_list), None)
-                )
-                if chosen is not None:
-                    self.cur_img_idx = self.m_img_list.index(chosen)
-                    self.load_file(chosen)
-                    self._select_file_list_path(chosen)
+            if (force_reload and not preserve_current
+                    and self.file_path in valid_paths
+                    and self.file_path in self.m_img_list):
+                self.cur_img_idx = self.m_img_list.index(self.file_path)
+                self.load_file(self.file_path)
+                self._select_file_list_path(self.file_path)
             self._update_triage_stats()
             return
 
@@ -4684,7 +4681,10 @@ class MainWindow(QMainWindow, WindowMixin):
                 moves[:] = recoverable
                 moves.unresolved = unresolved
                 moves.state = 'in_progress' if any(
-                    u.get('reason') == 'source present while destination remains unverified/partial'
+                    u.get('reason') in (
+                        'source present while destination remains unverified/partial',
+                        'destination missing/unverified or partial file remains',
+                    )
                     for u in unresolved
                 ) else 'committed'
                 moves.image_destinations = [d for d in image_destinations if any(r[0] == d for r in recoverable)]
@@ -4903,14 +4903,19 @@ class MainWindow(QMainWindow, WindowMixin):
             if dst in img_dest_set and _classify_move_restored(dst, src, moves.fingerprints.get(dst))
         ]
 
-        def _maybe_reload_active_for_restored():
-            if not restored_originals or not self.file_path or not os.path.isfile(self.file_path):
-                return
+        active_affected = False
+        if restored_originals and self.file_path:
             active_stem = os.path.normcase(os.path.splitext(os.path.basename(self.file_path))[0])
-            if self.file_path in restored_images or any(
-                os.path.normcase(os.path.splitext(os.path.basename(p))[0]) == active_stem
-                for p in restored_originals
-            ):
+            active_affected = (
+                self.file_path in restored_originals
+                or any(
+                    os.path.normcase(os.path.splitext(os.path.basename(p))[0]) == active_stem
+                    for p in restored_originals
+                )
+            )
+
+        def _maybe_reload_active_for_restored():
+            if active_affected and self.file_path and os.path.isfile(self.file_path):
                 self.load_file(self.file_path)
 
         if failure is not None:
@@ -4919,7 +4924,7 @@ class MainWindow(QMainWindow, WindowMixin):
                     restored_images,
                     preferred_path=restored_images[0],
                     preserve_current=False,
-                    force_reload=bool(restored_originals),
+                    force_reload=active_affected,
                 )
             elif restored_originals:
                 _maybe_reload_active_for_restored()
@@ -4951,7 +4956,7 @@ class MainWindow(QMainWindow, WindowMixin):
                 restored_images,
                 preferred_path=restored_images[0],
                 preserve_current=False,
-                force_reload=bool(restored_originals),
+                force_reload=active_affected,
             )
         elif restored_originals:
             _maybe_reload_active_for_restored()
