@@ -978,14 +978,14 @@ def test_refused_classify_blocks_undo_until_another_image_loads(
 
         monkeypatch.setattr(window, '_confirm_shared_sidecar_move', confirm_and_transfer)
     elif refusal == 'move-failed':
-        move = labelimg.shutil.move
+        move = labelimg._move_file_exclusive
 
-        def fail_image_move(source, destination):
+        def fail_image_move(source, destination, expected_fp=None):
             if source == str(image):
                 raise OSError('simulated move failure')
-            return move(source, destination)
+            return move(source, destination, expected_fp=expected_fp)
 
-        monkeypatch.setattr(labelimg.shutil, 'move', fail_image_move)
+        monkeypatch.setattr(labelimg, '_move_file_exclusive', fail_image_move)
     _classify(window, 'b')
     if refusal == 'move-failed':
         assert not answers.edits and not answers.moves and 'Move failed' in window.statusBar().currentMessage()

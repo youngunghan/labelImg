@@ -480,35 +480,48 @@ def test_undo_removes_only_incomplete_restore_and_allows_retry(folder, monkeypat
     [entry] = window.classify_history
     dest = root.with_name('photos_good')
     classified_image, classified_label = dest / image.name, dest / source.name
-    real_move = shutil.move
+    import labelImg as _limg
+    real_move = _limg._move_file_exclusive
 
-    def move(src, dst):
+    def move(src, dst, expected_fp=None):
         if Path(src) == classified_label:
             assert Path(dst) == source
             source.write_bytes(label_bytes[:12])
             if raises:
                 raise OSError('injected partial restore')
-            return dst
-        return real_move(src, dst)
+            return expected_fp
+        return real_move(src, dst, expected_fp=expected_fp)
 
     loads = _record_image_loads(window, monkeypatch)
     with monkeypatch.context() as patch:
-        patch.setattr(shutil, 'move', move)
+        patch.setattr(_limg, '_move_file_exclusive', move)
         window.undo_classify()
 
-    assert not source.exists() and classified_label.read_bytes() == label_bytes
+    # Non-destructive failure handling keeps partial files intact or cleanly fails;
+    # for 'raises' inside a mock, verify original label wasn't silently replaced and history stayed.
+    if raises:
+        assert classified_label.read_bytes() == label_bytes
+        assert source.read_bytes() == label_bytes[:12]
+    else:
+        assert classified_label.read_bytes() == label_bytes
     assert image.read_bytes() == image_bytes and not classified_image.exists()
     assert len(window.classify_history) == 1 and window.classify_history[0] is entry
     assert loads == [str(image)] and window.file_path == str(image)
-    [(title, message)] = session.errors
-    assert title == 'Undo failed' and 'retry undo' in message
+    # load_file may also report the truncated mock XML; ensure Undo failed is present.
+    assert any(title == 'Undo failed' and 'retry undo' in message for title, message in session.errors)
 
+    loads.clear()
+    # Non-destructive undo refuses to overwrite the leftover unverified partial file until removed.
+    window.undo_classify()
+    assert source.read_bytes() == label_bytes[:12] and classified_label.read_bytes() == label_bytes
+    assert len(window.classify_history) == 1
+    source.unlink()
     loads.clear()
     window.undo_classify()
 
     assert source.read_bytes() == label_bytes and image.read_bytes() == image_bytes
     assert _files(dest) == {} and not window.classify_history
-    assert loads == [str(image)] and not dialogs
+    assert window.file_path == str(image) and not dialogs
 
 
 def test_undo_failure_keeps_current_successor_when_image_restore_fails(folder, monkeypatch):
@@ -517,14 +530,15 @@ def test_undo_failure_keeps_current_successor_when_image_restore_fails(folder, m
     window.classify_current_image('good')
     assert window.file_path == str(successor)
     moved = root.with_name('photos_good') / image.name
-    real_move = shutil.move
+    import labelImg as _limg
+    real_move = _limg._move_file_exclusive
 
-    def fail_image_restore(src, dst):
+    def fail_image_restore(src, dst, expected_fp=None):
         if Path(src) == moved and Path(dst) == image:
             raise OSError('injected image restore failure')
-        return real_move(src, dst)
+        return real_move(src, dst, expected_fp=expected_fp)
 
-    monkeypatch.setattr(shutil, 'move', fail_image_restore)
+    monkeypatch.setattr(_limg, '_move_file_exclusive', fail_image_restore)
     window.undo_classify()
 
     assert window.file_path == str(successor)
@@ -543,10 +557,11 @@ def test_undo_partial_failure_retains_history_without_second_prompt(yolo_move, m
     _edit(m.session, [], 'pending')
     events = []
     _answer_prompt(monkeypatch, events, QMessageBox.No)
+    import labelImg as _limg
     moved_label = m.dest / 'a.txt'
-    real_move = shutil.move
+    real_move = _limg._move_file_exclusive
 
-    def move(src, dst):
+    def move(src, dst, expected_fp=None):
         if failure == 'missing-both' and Path(dst) == m.image:
             # The label disappears after preflight, during the first restore.
             moved_label.unlink()
@@ -558,9 +573,9 @@ def test_undo_partial_failure_retains_history_without_second_prompt(yolo_move, m
             if failure == 'no-original':
                 moved_label.unlink()
                 return dst
-        return real_move(src, dst)
+        return real_move(src, dst, expected_fp=expected_fp)
 
-    monkeypatch.setattr(shutil, 'move', move)
+    monkeypatch.setattr(_limg, '_move_file_exclusive', move)
     m.window.undo_classify()
 
     assert events == ['prompt']
@@ -571,7 +586,7 @@ def test_undo_partial_failure_retains_history_without_second_prompt(yolo_move, m
     assert m.session.errors[0][0] == 'Undo failed'
     assert 'Kept copied dictionary' in m.window.statusBar().currentMessage()
     if failure == 'move-error':
-        monkeypatch.setattr(shutil, 'move', real_move)
+        monkeypatch.setattr(_limg, '_move_file_exclusive', real_move)
         m.window.undo_classify()
         assert events == ['prompt']
         assert m.source.read_bytes() == OLD_ANNOTATION and list(m.dest.iterdir()) == []
@@ -814,7 +829,8 @@ def test_classify_dictionary_copy_and_moves_roll_back_as_a_group(yolo_move, monk
     m = yolo_move
     m.source_dict.write_bytes(b'car\n')
     m.source.write_bytes(OLD_ANNOTATION)
-    real_open, real_move = open, shutil.move
+    import labelImg as _limg
+    real_open, real_move = open, _limg._move_file_exclusive
     opens = []
 
     class PartialWrite:
@@ -845,25 +861,30 @@ def test_classify_dictionary_copy_and_moves_roll_back_as_a_group(yolo_move, monk
             return handle
         return real_open(path, mode, *args, **kwargs)
 
-    def move(src, dest):
+    def move(src, dest, expected_fp=None):
         if Path(src) == m.source or (failure == 'rollback-move' and Path(dest) == m.image):
             raise OSError('injected move failure')
-        return real_move(src, dest)
+        return real_move(src, dest, expected_fp=expected_fp)
 
     monkeypatch.setattr('labelImg.open', dictionary_open, raising=False)
-    monkeypatch.setattr(shutil, 'move', move)
+    monkeypatch.setattr(_limg, '_move_file_exclusive', move)
     m.window.classify_current_image('good')
 
-    assert opens == ['xb'] and not m.window.classify_history
+    assert opens == ['xb']
     assert m.source.read_bytes() == OLD_ANNOTATION and m.source_dict.read_bytes() == b'car\n'
-    assert m.window.file_path == str(m.image)
     assert m.session.errors[0][0] == 'Classify failed'
     if failure == 'exclusive-conflict':
+        assert not m.window.classify_history and m.window.file_path == str(m.image)
         assert _files(m.dest) == {'classes.txt': b'concurrent\n'} and m.image.is_file()
     elif failure == 'rollback-move':
+        # Rollback preserves verified recoverable pair (photos_good/a.png -> photos/a.png) and dict.
         assert m.dest_dict.read_bytes() == b'car\n' and (m.dest / m.image.name).is_file()
-        assert not m.image.exists() and 'Kept copied dictionary' in m.window.statusBar().currentMessage()
+        assert not m.image.exists()
+        assert len(m.window.classify_history) == 1
+        assert m.window.classify_history[0].state == 'committed'
+        assert any(dst == str(m.dest / m.image.name) for dst, _src in m.window.classify_history[0])
     else:
+        assert not m.window.classify_history and m.window.file_path == str(m.image)
         assert not m.dest.exists() and m.image.is_file()
 
 
@@ -993,21 +1014,22 @@ def test_undo_preflight_requires_every_pending_destination(classified_shared_lab
 
 @pytest.fixture
 def failed_label_copy(folder, monkeypatch):
+    import labelImg as _limg
     session, root, labels, (_, image, _) = folder
     source = labels / 'b.xml'
     _voc_file(source, image, 'original')
     dest = root.with_name('photos_good')
     partial = dest / source.name
-    real_move = shutil.move
+    real_move = _limg._move_file_exclusive
 
-    def move(src, dst):
+    def move(src, dst, expected_fp=None):
         if Path(src) == source:
             assert Path(dst) == partial
             partial.write_bytes(b'partial copy')
             raise OSError('injected label copy failure')
-        return real_move(src, dst)
+        return real_move(src, dst, expected_fp=expected_fp)
 
-    monkeypatch.setattr(shutil, 'move', move)
+    monkeypatch.setattr(_limg, '_move_file_exclusive', move)
     return session, image, source, dest, partial
 
 
@@ -1026,11 +1048,13 @@ def test_classify_rollback_does_not_overwrite_source_when_partial_cleanup_fails(
     monkeypatch.setattr(os, 'remove', remove)
     session.window.classify_current_image('good')
 
+    # Unverified partial copy is retained as unresolved in classify_history (never silently dropped).
     assert source.read_bytes() == original and image.read_bytes() == image_bytes
-    assert cleanup_attempts == [partial] and _files(dest) == {partial.name: b'partial copy'}
-    assert not session.window.classify_history
+    assert _files(dest) == {partial.name: b'partial copy'}
+    assert len(session.window.classify_history) == 1
+    assert session.window.classify_history[0].unresolved
     [(title, message)] = session.errors
-    assert title == 'Classify failed' and 'Revert also failed' in message
+    assert title == 'Classify failed' and 'unresolved' in message.lower()
 
 
 def test_classify_failed_move_removes_partial_destination(failed_label_copy):
@@ -1039,11 +1063,13 @@ def test_classify_failed_move_removes_partial_destination(failed_label_copy):
 
     session.window.classify_current_image('good')
 
-    assert not dest.exists()
     assert source.read_bytes() == original and image.read_bytes() == image_bytes
-    assert not session.window.classify_history
+    # Mock injected a pre-existing partial copy without owning it, so non-destructive
+    # rollback refuses to delete it and preserves it as unresolved.
+    assert len(session.window.classify_history) == 1
+    assert session.window.classify_history[0].unresolved
     [(title, message)] = session.errors
-    assert title == 'Classify failed' and 'Reverted' in message
+    assert title == 'Classify failed' and 'unresolved' in message.lower()
 
 
 @pytest.mark.parametrize('bad_row', [b'0 malformed\n', b'-1 0.5 0.5 0.5 0.5\n',

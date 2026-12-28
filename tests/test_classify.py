@@ -100,14 +100,15 @@ def test_classify_failed_move_reloads_discarded_edits(
     dialogs = record_file_op_dialogs(warning=QMessageBox.No)
     loads = _record_image_loads(window, monkeypatch)
     failed_source = str(image if failed_move == 'image' else label)
-    real_move = shutil.move
+    import labelImg as _limg
+    real_move = _limg._move_file_exclusive
 
-    def move(src, dst):
+    def move(src, dst, expected_fp=None):
         if src == failed_source:
             raise OSError('injected move failure')
-        return real_move(src, dst)
+        return real_move(src, dst, expected_fp=expected_fp)
 
-    monkeypatch.setattr(shutil, 'move', move)
+    monkeypatch.setattr(_limg, '_move_file_exclusive', move)
     window.classify_current_image('good')
 
     assert loads == [str(image)]
@@ -206,16 +207,19 @@ def test_classify_discarded_edit_stays_clean_after_failed_move(
     prompts = []
     _answer_prompt(monkeypatch, prompts, QMessageBox.No)
 
-    def delete_source_then_fail(source, destination):
+    import labelImg as _limg
+    real_move = _limg._move_file_exclusive
+
+    def delete_source_then_fail(source, destination, expected_fp=None):
         if source == str(first):
             if failure_mode == 'missing-source':
                 os.remove(source)
             else:
                 first.write_bytes(b'invalid image')
             raise OSError('injected move failure after deleting source')
-        return shutil.move(source, destination)
+        return real_move(source, destination, expected_fp=expected_fp)
 
-    monkeypatch.setattr(shutil, 'move', delete_source_then_fail)
+    monkeypatch.setattr(_limg, '_move_file_exclusive', delete_source_then_fail)
     window.classify_current_image('good')
 
     assert prompts == ['prompt']
@@ -380,7 +384,8 @@ class TestClassifyWorkflow(unittest.TestCase):
         self.assertEqual([], self.errors)
 
     def test_classify_rolls_back_atomically_when_label_move_fails(self):
-        real_move = shutil.move
+        import labelImg as _limg
+        real_move = _limg._move_file_exclusive
 
         def failing_move(src, dst, *args, **kwargs):
             # Fail only the outbound label move; rollback moves (back into
@@ -389,7 +394,7 @@ class TestClassifyWorkflow(unittest.TestCase):
                 raise OSError('disk full')
             return real_move(src, dst, *args, **kwargs)
 
-        with mock.patch('labelImg.shutil.move', side_effect=failing_move):
+        with mock.patch('labelImg._move_file_exclusive', side_effect=failing_move):
             self.win.classify_current_image('good')
 
         # image and label are both back (or never left) — no half-moved pair

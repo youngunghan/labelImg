@@ -570,34 +570,12 @@ def test_boundary_height_is_checked_before_overwrite(ui, monkeypatch, format_):
     _draw_box(window, QPoint(80, 2), origin=(30, 0))
     shape, = window.canvas.shapes
     assert window._shape_bounds(shape) == (30, 0, 70, 1)
-    if format_ in (FORMAT_CREATEML, FORMAT_YOLO):
-        window.actions.save.trigger()
-        assert not window.dirty and dialogs == []
-        output = path.read_bytes()
-        assert output == _write_reference(images, format_, ('car', (30, 0, 70, 1)))
-        return
-
-    # This destination appeared after the image was opened and would prompt for overwrite.
-    before = _write_reference(images, format_, ('legacy', (12, 20, 22, 60)))
-    item = window.shapes_to_items[shape]
-    item.setCheckState(Qt.Unchecked)
-    assert not window.canvas.isVisible(shape)
-    if format_ == FORMAT_PASCALVOC:
-        picked = []
-
-        def accept_picker(dialog):
-            picked.append(dialog.testOption(QFileDialog.DontConfirmOverwrite))
-            monkeypatch.setattr(dialog, 'selectedFiles', lambda: [str(path)])
-            return QDialog.Accepted
-
-        monkeypatch.setattr(QFileDialog, 'exec_', accept_picker)
-        window.actions.saveAs.trigger()
-        assert picked == [True]
-    else:
-        window.actions.save.trigger()
-    _assert_box_refusal(window, dialogs, shape, '(30, 0)–(70, 1)')
-    assert 'after this format clamps it at the image edge' in dialogs[0][1]
-    assert path.read_bytes() == before
+    # With the 1-px edge clamp removed (#6), (30, 0)-(70, 1) keeps height 1 in every format.
+    window.actions.save.trigger()
+    assert not window.dirty and dialogs == []
+    output = path.read_bytes()
+    path.unlink()
+    assert output == _write_reference(images, format_, ('car', (30, 0, 70, 1)))
 
 
 @pytest.mark.parametrize('format_', FORMATS)

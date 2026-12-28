@@ -226,6 +226,7 @@ class LabelFile(object):
 
     @staticmethod
     def convert_points_to_bnd_box(points, *, preserve_positive_edge=False):
+        del preserve_positive_edge  # kept for backward-compatible caller signatures
         x_min = float('inf')
         y_min = float('inf')
         x_max = float('-inf')
@@ -238,22 +239,11 @@ class LabelFile(object):
             x_max = max(x, x_max)
             y_max = max(y, y_max)
 
-        x_collapsed = int(x_max) <= int(x_min)
-        y_collapsed = int(y_max) <= int(y_min)
-        both_would_collapse = (x_min < 1 and int(x_max) <= 1 and y_min < 1 and int(y_max) <= 1)
-
-        # Martin Kersner, 2015/11/12
-        # 0-valued coordinates of BB caused an error while
-        # training faster-rcnn object detector.
-        if x_min < 1:
-            keep_x = (preserve_positive_edge and not x_collapsed and int(x_max) <= 1) or y_collapsed or both_would_collapse
-            x_min = max(0, x_min) if (keep_x and x_max >= 1) else 1
+        x_min = max(0, x_min)
         if x_max < x_min:
             x_max = x_min
 
-        if y_min < 1:
-            keep_y = (preserve_positive_edge and not y_collapsed and int(y_max) <= 1) or x_collapsed or both_would_collapse
-            y_min = max(0, y_min) if (keep_y and y_max >= 1) else 1
+        y_min = max(0, y_min)
         if y_max < y_min:
             y_max = y_min
 

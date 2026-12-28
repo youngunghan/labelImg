@@ -611,6 +611,8 @@ class AssistController(QObject):
         self.app.settings.data = prev_data
         try:
             self.app.settings.save(data=prev_data)
+            if hasattr(self.app, '_committed_settings_data'):
+                self.app._committed_settings_data = prev_data.copy()
         except Exception as rollback_error:
             raise ModelSettingsError(
                 'Failed to activate backend (%s), and disk rollback also failed '
@@ -630,6 +632,8 @@ class AssistController(QObject):
             raise ModelSettingsError('Could not save model settings: %s' % error) from error
         if saved:
             settings.data = data
+            if hasattr(self.app, '_committed_settings_data'):
+                self.app._committed_settings_data = data.copy()
         return saved
 
     def open_model_settings_dialog(self, _value=False):
@@ -2090,6 +2094,29 @@ class AssistController(QObject):
             update_position(index)
         self.refresh_file_list()
         self.refresh_actions()
+
+    def on_images_removed(self, removed_paths):
+        """Drop removed paths from ``_original_order`` without rescanning."""
+        if not removed_paths:
+            return
+        removed = set(removed_paths)
+        if self._original_order is not None:
+            self._original_order = [p for p in self._original_order if p not in removed]
+        self._invalidate_ranks()
+
+    def on_images_restored(self, restored_paths):
+        """Re-insert restored paths into ``_original_order`` and keep sort active."""
+        if not restored_paths:
+            return
+        if self._original_order is not None:
+            from libs.utils import natural_sort
+            existing = set(self._original_order)
+            added = [p for p in restored_paths if p not in existing]
+            if added:
+                self._original_order = list(self._original_order) + added
+                natural_sort(self._original_order, key=lambda x: x.lower())
+        self._invalidate_ranks()
+        self.reapply_sort_if_active()
 
     def on_directory_scanned(self):
         """Called by MainWindow.import_dir_images for a GENUINE (re)scan of a

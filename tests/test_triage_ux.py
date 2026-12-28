@@ -1,0 +1,508 @@
+"""Tests for Milestone 2: #6 edge clamp and #8-#12 Triage UX + WAL persistence."""
+
+import hashlib
+import os
+import pickle
+import sys
+from pathlib import Path
+from unittest import mock
+
+import pytest
+from PyQt5.QtGui import QImage
+from PyQt5.QtWidgets import QApplication, QMessageBox
+
+dir_name = os.path.abspath(os.path.dirname(__file__))
+sys.path.insert(0, os.path.join(dir_name, '..'))
+
+APP = QApplication.instance() or QApplication([])
+
+import labelImg as limg
+from libs.constants import (
+    FORMAT_COCO,
+    FORMAT_PASCALVOC,
+    FORMAT_YOLO,
+    SETTING_AUTO_SAVE,
+    SETTING_CLASSIFY_HISTORY,
+)
+from libs.labelFile import LabelFile
+from test_save_integrity import _answer_prompt, _canvas_labels, _edit, _make_images, _select, _voc_file, open_session, qt_app
+
+
+def _fp(path: Path):
+    data = path.read_bytes()
+    return {'size': len(data), 'sha256': hashlib.sha256(data).hexdigest()}
+
+
+def _open_with_settings(tmp_path, folder, monkeypatch):
+    monkeypatch.setattr('os.path.expanduser', lambda _p: str(tmp_path))
+    _app, win = limg.get_main_app([sys.argv[0], str(folder)])
+    return win
+
+
+def _select_rows(win, paths):
+    win.file_list_widget.clearSelection()
+    for p in paths:
+        row = win.m_img_list.index(str(p))
+        win.file_list_widget.item(row).setSelected(True)
+
+
+# ---------------------------------------------------------------------------
+# #6 Edge clamp removal (0-based coordinates preserved; sub-1px still refused)
+# ---------------------------------------------------------------------------
+
+def test_edge_clamp_preserves_zero_and_refuses_subpixel():
+    assert LabelFile.convert_points_to_bnd_box([(0, 0), (50, 0), (50, 50), (0, 50)]) == (0, 0, 50, 50)
+    assert LabelFile.convert_points_to_bnd_box([(-3, -2), (50, -2), (50, 50), (-3, 50)]) == (0, 0, 50, 50)
+    assert LabelFile.convert_points_to_bnd_box([(30, 0), (70, 0), (70, 1), (30, 1)]) == (30, 0, 70, 1)
+    assert LabelFile.convert_points_to_bnd_box([(30, 0), (70, 0), (70, 0.5), (30, 0.5)]) == (30, 0, 70, 0)
+
+
+def test_voc_truncated_marks_zero_edge(tmp_path):
+    from libs.pascal_voc_io import PascalVocWriter
+    out = tmp_path / 'a.xml'
+    writer = PascalVocWriter('photos', 'a.png', (100, 100, 3), local_img_path=str(tmp_path / 'a.png'))
+    writer.add_bnd_box(0, 10, 50, 60, 'edge', False)
+    writer.add_bnd_box(10, 10, 50, 60, 'inner', False)
+    writer.save(target_file=str(out))
+    text = out.read_text(encoding='utf-8')
+    assert text.count('<truncated>1</truncated>') == 1
+    assert text.count('<truncated>0</truncated>') == 1
+
+
+# ---------------------------------------------------------------------------
+# #8 Incremental list updates (zero scan_all_images on classify / undo / delete)
+# ---------------------------------------------------------------------------
+
+def test_incremental_updates_do_not_rescan_directory(tmp_path, open_session, monkeypatch):
+    root = tmp_path / 'photos'
+    a, b, c = _make_images(root, 'a.png', 'b.png', 'c.png')
+    session = open_session(root, root)
+    win = session.window
+    _select(win, b)
+
+    monkeypatch.setattr(win, 'scan_all_images', lambda *_a, **_k: (_ for _ in ()).throw(AssertionError('rescan!')))
+    win.classify_current_image('good')
+    assert win.m_img_list == [str(a), str(c)]
+    assert win.file_path == str(c)
+
+    win.undo_classify()
+    assert win.m_img_list == [str(a), str(b), str(c)]
+    assert win.file_path == str(b)
+
+    monkeypatch.setattr(QMessageBox, 'question', lambda *_a, **_k: QMessageBox.Yes)
+    win.delete_image()
+    assert win.m_img_list == [str(a), str(c)]
+    assert not b.exists()
+
+
+# ---------------------------------------------------------------------------
+# #9 Multi-select batch classify + overlapping sidecar + rollback / halt
+# ---------------------------------------------------------------------------
+
+def test_batch_classify_excludes_dirty_active_image_without_prompt(tmp_path, open_session, monkeypatch):
+    root = tmp_path / 'photos'
+    a, b, c = _make_images(root, 'a.png', 'b.png', 'c.png')
+    _voc_file(a.with_suffix('.xml'), a, 'keep')
+    session = open_session(root, root)
+    win = session.window
+    _select(win, a)
+    _edit(session, ['keep'], 'unsaved_edit')
+
+    prompts = []
+    _answer_prompt(monkeypatch, prompts, QMessageBox.Cancel)
+    _select_rows(win, [b, c])
+    win.classify_current_image('good')
+
+    assert prompts == []
+    assert win.file_path == str(a) and win.dirty and _canvas_labels(win) == ['unsaved_edit']
+    assert win.m_img_list == [str(a)]
+    assert (root.with_name('photos_good') / 'b.png').is_file()
+    assert (root.with_name('photos_good') / 'c.png').is_file()
+    assert len(win.classify_history) == 1
+
+    # Undo restores both in one Ctrl+Z and preserves dirty active image (prompts first).
+    undo_prompts = []
+    _answer_prompt(monkeypatch, undo_prompts, QMessageBox.Yes)
+    win.undo_classify()
+    assert undo_prompts == ['prompt']
+    assert b.is_file() and c.is_file()
+    assert not win.classify_history
+
+
+def test_batch_classify_collision_renaming_and_single_undo(tmp_path, open_session):
+    root = tmp_path / 'photos'
+    a, b = _make_images(root, 'sub1/frame.png', 'sub2/frame.png')
+    session = open_session(root, root)
+    win = session.window
+    _select_rows(win, [a, b])
+    win.classify_current_image('good')
+
+    dest = root.with_name('photos_good')
+    assert sorted(p.name for p in dest.iterdir() if p.is_file()) == ['frame.png', 'frame_1.png']
+    assert len(win.classify_history) == 1
+
+    win.undo_classify()
+    assert a.is_file() and b.is_file()
+    assert not any(p.is_file() for p in dest.iterdir())
+    assert not win.classify_history
+
+
+def test_batch_classify_refuses_incompatible_yolo_dicts(tmp_path, open_session, monkeypatch):
+    root = tmp_path / 'photos'
+    a, b = _make_images(root, 's1/a.png', 's2/b.png')
+    (root / 's1' / 'classes.txt').write_bytes(b'cat\n')
+    (root / 's1' / 'a.txt').write_bytes(b'0 0.5 0.5 0.4 0.4\n')
+    (root / 's2' / 'classes.txt').write_bytes(b'dog\n')
+    (root / 's2' / 'b.txt').write_bytes(b'0 0.5 0.5 0.4 0.4\n')
+    session = open_session(root, root)
+    win = session.window
+    monkeypatch.setattr(win, '_confirm_shared_sidecar_move', lambda *_a: True)
+    _select_rows(win, [a, b])
+    win.classify_current_image('good')
+
+    assert a.is_file() and b.is_file()
+    assert not root.with_name('photos_good').exists()
+    assert session.errors and 'Incompatible YOLO class dictionaries' in session.errors[0][1]
+
+
+def test_batch_classify_rejects_overlapping_sidecar_claim(tmp_path, open_session, monkeypatch):
+    root = tmp_path / 'photos'
+    a, b = _make_images(root, 'a.png', 'b.png')
+    shared = root / 'shared.xml'
+    _voc_file(shared, a, 'car')
+    session = open_session(root, root)
+    win = session.window
+
+    fake_sc = limg._ClassifySidecars([(str(shared), '.xml')], [], {}, None, None)
+    monkeypatch.setattr(win, '_classify_sidecars', lambda _p: fake_sc)
+    _select_rows(win, [a, b])
+    win.classify_current_image('good')
+
+    assert a.is_file() and b.is_file() and shared.is_file()
+    assert session.errors and 'Shared annotation/file conflict' in session.errors[0][1]
+
+
+def test_batch_classify_halt_precedence_during_rollback(tmp_path, open_session, monkeypatch):
+    root = tmp_path / 'photos'
+    a, b = _make_images(root, 'a.png', 'b.png')
+    session = open_session(root, root)
+    win = session.window
+    real_move = limg._move_file_exclusive
+    dest_a = root.with_name('photos_good') / 'a.png'
+
+    def move_halt_on_rollback(src, dst, expected_fp=None):
+        if Path(src) == b:
+            raise OSError('disk full on b')
+        if Path(src) == dest_a:
+            raise limg._MoveHaltError('cleanup failed during rollback')
+        return real_move(src, dst, expected_fp=expected_fp)
+
+    monkeypatch.setattr(limg, '_move_file_exclusive', move_halt_on_rollback)
+    _select_rows(win, [a, b])
+    win.classify_current_image('good')
+
+    assert len(win.classify_history) == 1
+    assert win.classify_history[0].state == 'in_progress'
+    assert session.errors and 'halted during rollback' in session.errors[0][0].lower()
+
+
+def test_classify_rollback_preserves_occupied_src_as_recoverable(tmp_path, open_session, monkeypatch):
+    root = tmp_path / 'photos'
+    a, b = _make_images(root, 'a.png', 'b.png')
+    a_bytes = a.read_bytes()
+    session = open_session(root, root)
+    win = session.window
+    real_move = limg._move_file_exclusive
+
+    def occupy_a_then_fail_b(src, dst, expected_fp=None):
+        if Path(src) == b:
+            a.write_bytes(b'new-occupant')
+            raise OSError('disk full on b')
+        return real_move(src, dst, expected_fp=expected_fp)
+
+    monkeypatch.setattr(limg, '_move_file_exclusive', occupy_a_then_fail_b)
+    _select_rows(win, [a, b])
+    win.classify_current_image('good')
+
+    dest_a = root.with_name('photos_good') / 'a.png'
+    assert dest_a.read_bytes() == a_bytes
+    assert a.read_bytes() == b'new-occupant'
+    assert len(win.classify_history) == 1
+    assert win.classify_history[0].state == 'committed'
+    assert win.classify_history[0].unresolved
+    assert any(dst == str(dest_a) for dst, _src in win.classify_history[0])
+
+
+# ---------------------------------------------------------------------------
+# #10 Auto-save on classify
+# ---------------------------------------------------------------------------
+
+def test_autosave_on_classify_saves_before_move(tmp_path, open_session):
+    root = tmp_path / 'photos'
+    a, b = _make_images(root, 'a.png', 'b.png')
+    session = open_session(root, root)
+    win = session.window
+    win.auto_saving.setChecked(True)
+    _select(win, a, FORMAT_PASCALVOC)
+    _edit(session, [], 'autosaved')
+    assert win.dirty
+
+    win.classify_current_image('good')
+
+    moved_xml = root.with_name('photos_good') / 'a.xml'
+    assert moved_xml.is_file() and 'autosaved' in moved_xml.read_text(encoding='utf-8')
+    assert not a.exists() and win.file_path == str(b)
+
+
+# ---------------------------------------------------------------------------
+# #11 Status-bar triage stats
+# ---------------------------------------------------------------------------
+
+def test_triage_stats_label_tracks_remaining_counts_and_undo(tmp_path, open_session):
+    root = tmp_path / 'photos'
+    a, b, c = _make_images(root, 'a.png', 'b.png', 'c.png')
+    win = open_session(root, root).window
+    assert '3' in win.triage_stats_label.text()
+    assert 'Undo: 0' in win.triage_stats_label.text()
+
+    win.classify_current_image('good')
+    text = win.triage_stats_label.text()
+    assert 'Remaining: 2' in text and 'good: 1' in text and 'Undo: 1' in text
+
+    win.undo_classify()
+    text = win.triage_stats_label.text()
+    assert 'Remaining: 3' in text and 'good: 0' in text and 'Undo: 0' in text
+
+
+# ---------------------------------------------------------------------------
+# #12 WAL persistence, isolation, non-destructive startup reconciliation
+# ---------------------------------------------------------------------------
+
+def test_move_file_exclusive_refuses_overwrite_and_cleans_only_owned(tmp_path):
+    src = tmp_path / 'src.bin'
+    dst = tmp_path / 'dst.bin'
+    src.write_bytes(b'hello')
+    dst.write_bytes(b'existing')
+    with pytest.raises(FileExistsError):
+        limg._move_file_exclusive(str(src), str(dst))
+    assert src.read_bytes() == b'hello' and dst.read_bytes() == b'existing'
+
+
+def test_persisted_classify_history_survives_restart_and_verifies_content(tmp_path, monkeypatch):
+    root = tmp_path / 'photos'
+    a, b = _make_images(root, 'a.png', 'b.png')
+    a_bytes = a.read_bytes()
+    win1 = _open_with_settings(tmp_path, root, monkeypatch)
+    try:
+        win1.classify_current_image('good')
+        assert not a.exists()
+        assert (root.with_name('photos_good') / 'a.png').is_file()
+        # Simulate abrupt restart (close without flushing settings).
+    finally:
+        win1._settings_reset_in_progress = True
+        win1.close()
+
+    # Restart and undo cleanly.
+    win2 = _open_with_settings(tmp_path, root, monkeypatch)
+    try:
+        assert len(win2.classify_history) == 1
+        win2.undo_classify()
+        assert a.read_bytes() == a_bytes
+        assert not win2.classify_history
+    finally:
+        win2.dirty = False
+        win2.close()
+
+
+def test_persisted_undo_refuses_tampered_destination_content(tmp_path, monkeypatch):
+    root = tmp_path / 'photos'
+    a, b = _make_images(root, 'a.png', 'b.png')
+    win1 = _open_with_settings(tmp_path, root, monkeypatch)
+    try:
+        win1.classify_current_image('good')
+    finally:
+        win1._settings_reset_in_progress = True
+        win1.close()
+
+    dest_a = root.with_name('photos_good') / 'a.png'
+    dest_a.write_bytes(b'tampered-bytes')
+
+    win2 = _open_with_settings(tmp_path, root, monkeypatch)
+    try:
+        errors = []
+        monkeypatch.setattr(win2, 'error_message', lambda t, m: errors.append((t, m)))
+        win2.undo_classify()
+        assert errors and 'fingerprint' in errors[0][1].lower()
+        assert not a.exists() and dest_a.read_bytes() == b'tampered-bytes'
+        assert len(win2.classify_history) == 1
+    finally:
+        win2.dirty = False
+        win2.close()
+
+
+@pytest.mark.parametrize('case', ['double-copy', 'mismatched', 'both-absent', 'undoing-unattempted'])
+def test_startup_reconciliation_is_non_destructive(tmp_path, monkeypatch, case):
+    root = tmp_path / 'photos'
+    dest = root.with_name('photos_good')
+    (src,) = _make_images(root, 'a.png')
+    payload = src.read_bytes()
+    src.unlink()
+    dest.mkdir()
+    dst = dest / 'a.png'
+    fp = {'size': len(payload), 'sha256': hashlib.sha256(payload).hexdigest()}
+    dict_path = dest / 'classes.txt'
+    dict_data = b'car\n'
+    dict_path.write_bytes(dict_data)
+    dict_meta = {
+        'path': str(dict_path),
+        'sha256': hashlib.sha256(dict_data).hexdigest(),
+        'size': len(dict_data),
+        'dict_owned': True,
+    }
+    state = 'undoing' if case == 'undoing-unattempted' else 'in_progress'
+    if case == 'double-copy':
+        src.write_bytes(payload)
+        dst.write_bytes(payload)
+    elif case == 'mismatched':
+        src.write_bytes(payload)
+        dst.write_bytes(b'partial')
+    elif case == 'undoing-unattempted':
+        src.write_bytes(payload)
+    # both-absent leaves both missing.
+
+    settings_file = tmp_path / '.labelImgSettings.pkl'
+    settings_file.write_bytes(pickle.dumps({
+        SETTING_CLASSIFY_HISTORY: [{
+            'state': state,
+            'moves': [[str(dst), str(src)]],
+            'target': 'good',
+            'source_dir': str(root),
+            'dest_dir': str(dest),
+            'src_roots': {str(src): str(root)},
+            'image_count': 1,
+            'image_destinations': [str(dst)],
+            'fingerprints': {str(dst): fp},
+            'undo_attempted': [],
+            'unresolved': [],
+            'copied_dictionary': dict_meta,
+        }],
+    }))
+
+    win = _open_with_settings(tmp_path, root, monkeypatch)
+    try:
+        assert len(win.classify_history) == 1
+        assert win.classify_history[0].unresolved
+        # Never auto-deleted any file or dictionary!
+        assert dict_path.read_bytes() == dict_data
+        if case == 'double-copy':
+            assert src.read_bytes() == payload and dst.read_bytes() == payload
+        elif case == 'mismatched':
+            assert src.read_bytes() == payload and dst.read_bytes() == b'partial'
+        elif case == 'undoing-unattempted':
+            assert src.read_bytes() == payload
+    finally:
+        win.dirty = False
+        win.close()
+
+
+def test_wal_first_dict_owned_false_never_deleted_and_isolation_on_rejected_close(tmp_path, monkeypatch):
+    root = tmp_path / 'photos'
+    dest = root.with_name('photos_good')
+    a, b = _make_images(root, 'a.png', 'b.png')
+    dest.mkdir()
+    dict_path = dest / 'classes.txt'
+    dict_data = b'car\n'
+    dict_path.write_bytes(dict_data)
+    settings_file = tmp_path / '.labelImgSettings.pkl'
+    settings_file.write_bytes(pickle.dumps({
+        SETTING_AUTO_SAVE: False,
+        SETTING_CLASSIFY_HISTORY: [{
+            'state': 'in_progress',
+            'moves': [[str(dest / 'a.png'), str(a)]],
+            'target': 'good',
+            'source_dir': str(root),
+            'dest_dir': str(dest),
+            'src_roots': {str(a): str(root)},
+            'image_count': 1,
+            'image_destinations': [str(dest / 'a.png')],
+            'fingerprints': {str(dest / 'a.png'): _fp(a)},
+            'undo_attempted': [],
+            'unresolved': [],
+            'copied_dictionary': {
+                'path': str(dict_path),
+                'sha256': hashlib.sha256(dict_data).hexdigest(),
+                'size': len(dict_data),
+                'dict_owned': False,
+            },
+        }],
+    }))
+
+    win = _open_with_settings(tmp_path, root, monkeypatch)
+    try:
+        # Unmoved entry pruned cleanly, dict_owned=False so classes.txt MUST survive!
+        assert not win.classify_history
+        assert dict_path.read_bytes() == dict_data
+
+        # Unrelated in-memory edit must NOT leak via _persist_classify_history or rejected closeEvent.
+        win.auto_saving.setChecked(True)
+        win.settings.data[SETTING_AUTO_SAVE] = True
+        win.classify_current_image('good')
+        persisted = pickle.loads(settings_file.read_bytes())
+        assert persisted[SETTING_AUTO_SAVE] is False
+        assert len(persisted[SETTING_CLASSIFY_HISTORY]) == 1
+
+        # Reject close: unrelated setting still must NOT be written.
+        win.dirty = True
+        monkeypatch.setattr(win, 'may_continue', lambda: False)
+        win.close()
+        persisted_after = pickle.loads(settings_file.read_bytes())
+        assert persisted_after[SETTING_AUTO_SAVE] is False
+    finally:
+        win._settings_reset_in_progress = True
+        win.close()
+
+
+def test_from_record_rejects_malformed_and_dict_escape():
+    assert limg._ClassifyMoves.from_record(None) is None
+    assert limg._ClassifyMoves.from_record({'state': 'bogus'}) is None
+    base = os.path.abspath(os.sep + 'tmp_src')
+    dest = os.path.abspath(os.sep + 'tmp_dst')
+    bad_dict = {
+        'state': 'committed',
+        'moves': [[os.path.join(dest, 'a.png'), os.path.join(base, 'a.png')]],
+        'target': 'good',
+        'source_dir': base,
+        'dest_dir': dest,
+        'image_count': 1,
+        'image_destinations': [os.path.join(dest, 'a.png')],
+        'fingerprints': {os.path.join(dest, 'a.png'): {'size': 1, 'sha256': 'a' * 64}},
+        'undo_attempted': [],
+        'unresolved': [],
+        'copied_dictionary': {
+            'path': os.path.join(base, 'classes.txt'),  # wrong dir!
+            'size': 4,
+            'sha256': 'b' * 64,
+            'dict_owned': True,
+        },
+    }
+    assert limg._ClassifyMoves.from_record(bad_dict) is None
+
+
+def test_failed_wal_checkpoint_leaves_prior_wal_intact(tmp_path, monkeypatch):
+    root = tmp_path / 'photos'
+    a, b = _make_images(root, 'a.png', 'b.png')
+    win = _open_with_settings(tmp_path, root, monkeypatch)
+    try:
+        win.classify_current_image('good')
+        settings_file = tmp_path / '.labelImgSettings.pkl'
+        before = settings_file.read_bytes()
+        monkeypatch.setattr(win.settings, 'save', lambda **_k: (_ for _ in ()).throw(OSError('disk full')))
+        errors = []
+        monkeypatch.setattr(win, 'error_message', lambda t, m: errors.append((t, m)))
+        win.classify_current_image('good')
+        assert settings_file.read_bytes() == before
+        assert b.is_file()
+        assert errors and 'journal' in errors[0][1].lower()
+    finally:
+        win._settings_reset_in_progress = True
+        win.close()

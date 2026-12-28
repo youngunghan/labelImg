@@ -454,14 +454,13 @@ def test_canvas_geometry_operations(corpus, monkeypatch, operation):
         assert w._shape_bounds(first)[0] == pytest.approx(2.1)
         assert _bbox(w, first) == rows[0]['bbox']
     elif operation == 'slight-drag':
-        before = _bbox(w, first)
         canvas.h_shape, canvas.h_vertex = first, 0
         canvas.mouseMoveEvent(_cursor_event(canvas, 1, 2, Qt.LeftButton))
-        assert w._shape_bounds(first)[0] == 1 and _bbox(w, first) == before
+        assert w._shape_bounds(first)[0] == 1 and _bbox(w, first) == [1, 2, 7, 6]
     elif operation == 'vertex':
         canvas.h_shape, canvas.h_vertex = first, 2
         canvas.mouseMoveEvent(_cursor_event(canvas, 12, 10, Qt.LeftButton))
-        assert _bbox(w, first) == [1, 1, 11, 9]
+        assert _bbox(w, first) == [0, 1, 12, 9]
     elif operation in ('move-here', 'copy-here'):
         canvas.prev_point = QPointF(4, 4)
         canvas.calculate_offsets(first, canvas.prev_point)

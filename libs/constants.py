@@ -19,6 +19,7 @@ FORMAT_COCO='COCO'
 SETTING_DRAW_SQUARE = 'draw/square'
 SETTING_LABEL_FILE_FORMAT= 'labelFileFormat'
 SETTING_CLASSIFY_TARGETS = 'classifyTargets'
+SETTING_CLASSIFY_HISTORY = 'classify/history'
 # ML-assist (Phase 1c): which model backend to build, where its weights live and
 # the confidence below which a suggestion is not even shown.
 SETTING_MODEL_BACKEND = 'model/backend'

@@ -44,6 +44,8 @@ SAMPLE_ARGS = {
     'str5SamPreviewReady': (0.85,),
     'str5SamFailed': ('boom',),
     'str5SamAccepted': ('cat',),
+    'triageStatsRemaining': (5,),
+    'triageStatsUndo': (2,),
 }
 
 

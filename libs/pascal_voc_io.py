@@ -88,10 +88,10 @@ class PascalVocWriter:
             pose = SubElement(object_item, 'pose')
             pose.text = "Unspecified"
             truncated = SubElement(object_item, 'truncated')
-            if int(float(each_object['ymax'])) == int(float(self.img_size[0])) or (int(float(each_object['ymin'])) == 1):
-                truncated.text = "1"  # max == height or min
-            elif (int(float(each_object['xmax'])) == int(float(self.img_size[1]))) or (int(float(each_object['xmin'])) == 1):
-                truncated.text = "1"  # max == width or min
+            if int(float(each_object['ymax'])) == int(float(self.img_size[0])) or (int(float(each_object['ymin'])) <= 0):
+                truncated.text = "1"  # max == height or min <= 0
+            elif (int(float(each_object['xmax'])) == int(float(self.img_size[1]))) or (int(float(each_object['xmin'])) <= 0):
+                truncated.text = "1"  # max == width or min <= 0
             else:
                 truncated.text = "0"
             difficult = SubElement(object_item, 'difficult')

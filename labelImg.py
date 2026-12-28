@@ -2,10 +2,12 @@
 # -*- coding: utf-8 -*-
 import argparse
 import errno
+import hashlib
 import json
 import math
 import os.path
 import platform
+import re
 import shutil
 import stat
 import sys
@@ -217,14 +219,400 @@ class _SharedSidecarConfirmation:
     image_paths: dict = field(compare=False)
 
 
+MAX_PERSISTED_CLASSIFY_HISTORY = 200
+_FILE_ATTRIBUTE_REPARSE_POINT = 0x0400
+_SHA256_RE = re.compile(r'^[0-9a-f]{64}$')
+_CLASSIFY_WAL_STATES = ('in_progress', 'committed', 'undoing')
+
+
+class _MoveHaltError(Exception):
+    """Raised when a move encounters a state requiring immediate halt with no further moves."""
+
+
+def _is_symlink_or_reparse(path):
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, 'st_file_attributes', 0) & _FILE_ATTRIBUTE_REPARSE_POINT)
+
+
+def _chain_has_symlink_or_reparse(path):
+    current = os.path.abspath(path)
+    while True:
+        if os.path.lexists(current) and _is_symlink_or_reparse(current):
+            return current
+        parent = os.path.dirname(current)
+        if parent == current:
+            return None
+        current = parent
+
+
+def _is_regular_non_symlink(path):
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    if stat.S_ISLNK(info.st_mode) or bool(getattr(info, 'st_file_attributes', 0) & _FILE_ATTRIBUTE_REPARSE_POINT):
+        return False
+    return stat.S_ISREG(info.st_mode)
+
+
+def _file_fingerprint(path):
+    if not _is_regular_non_symlink(path):
+        raise OSError('Not a regular non-symlink file: %s' % path)
+    digest = hashlib.sha256()
+    size = 0
+    flags = os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0)
+    fd = os.open(path, flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or bool(getattr(st, 'st_file_attributes', 0) & _FILE_ATTRIBUTE_REPARSE_POINT):
+            raise OSError('Not a regular non-symlink file: %s' % path)
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            size += len(chunk)
+            digest.update(chunk)
+    finally:
+        os.close(fd)
+    return {'size': size, 'sha256': digest.hexdigest()}
+
+
+def _matches_fingerprint(path, fp):
+    if not fp or not _is_regular_non_symlink(path):
+        return False
+    try:
+        live = _file_fingerprint(path)
+    except OSError:
+        return False
+    return live['size'] == fp['size'] and live['sha256'] == fp['sha256']
+
+
+def _lexically_within(path, root):
+    abs_path = os.path.normcase(os.path.abspath(path))
+    abs_root = os.path.normcase(os.path.abspath(root))
+    if abs_path == abs_root:
+        return False
+    try:
+        return os.path.commonpath([abs_root, abs_path]) == abs_root
+    except ValueError:
+        return False
+
+
+def _validate_dir_binding(path, root):
+    """Return error string if root/path escape or traverse symlinks/reparse points, else None."""
+    if not os.path.isabs(root) or not os.path.isabs(path):
+        return 'Non-absolute path binding: %s / %s' % (path, root)
+    bad = _chain_has_symlink_or_reparse(root)
+    if bad is not None:
+        return 'Symlink or reparse point in directory chain: %s' % bad
+    if not os.path.isdir(root):
+        return 'Directory missing or not a directory: %s' % root
+    bad_path = _chain_has_symlink_or_reparse(path)
+    if bad_path is not None:
+        return 'Symlink or reparse point in path chain: %s' % bad_path
+    real_root = os.path.normcase(os.path.realpath(root))
+    real_path = os.path.normcase(os.path.realpath(path))
+    if real_path == real_root:
+        return 'Path equals root directory: %s' % path
+    try:
+        if os.path.commonpath([real_root, real_path]) != real_root:
+            return 'Path escapes bound directory "%s": %s' % (root, path)
+    except ValueError:
+        return 'Path escapes bound directory "%s": %s' % (root, path)
+    return None
+
+
+def _is_valid_fp(fp):
+    return (isinstance(fp, dict)
+            and type(fp.get('size')) is int and fp['size'] >= 0
+            and isinstance(fp.get('sha256'), str) and bool(_SHA256_RE.match(fp['sha256'])))
+
+
+def _move_file_exclusive(src, dst, expected_fp=None):
+    """Collision-safe, non-overwriting file move with owned-only failure cleanup.
+
+    Trust boundary: single-user local desktop workspace (matches libs/build_resources.py).
+    Raises _MoveHaltError if symlink/reparse is detected or owned cleanup fails.
+    """
+    bad_src = _chain_has_symlink_or_reparse(src)
+    if bad_src is not None:
+        raise _MoveHaltError('Symlink or reparse point detected at source path: %s' % bad_src)
+    bad_dst = _chain_has_symlink_or_reparse(os.path.dirname(dst))
+    if bad_dst is not None:
+        raise _MoveHaltError('Symlink or reparse point detected at destination parent: %s' % bad_dst)
+    if not _is_regular_non_symlink(src):
+        raise OSError('Source is missing or not a regular file: %s' % src)
+    if expected_fp is not None and not _matches_fingerprint(src, expected_fp):
+        raise ValueError('Source content no longer matches recorded fingerprint: %s' % src)
+    if os.path.lexists(dst):
+        raise FileExistsError('Destination already exists: %s' % dst)
+
+    src_fp = expected_fp if expected_fp is not None else _file_fingerprint(src)
+    created_dst = False
+    try:
+        try:
+            os.link(src, dst)
+            created_dst = True
+        except OSError as link_err:
+            if link_err.errno == errno.EEXIST or os.path.lexists(dst):
+                raise FileExistsError('Destination already exists: %s' % dst) from link_err
+            # Cross-filesystem or filesystem without hardlinks: exclusive-create chunked copy.
+            src_flags = os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0)
+            dst_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0)
+            src_fd = os.open(src, src_flags)
+            try:
+                dst_fd = os.open(dst, dst_flags, 0o666)
+                created_dst = True
+                try:
+                    while True:
+                        chunk = os.read(src_fd, 65536)
+                        if not chunk:
+                            break
+                        view = memoryview(chunk)
+                        written = 0
+                        while written < len(view):
+                            written += os.write(dst_fd, view[written:])
+                    os.fsync(dst_fd)
+                finally:
+                    os.close(dst_fd)
+            finally:
+                os.close(src_fd)
+            if not _matches_fingerprint(dst, src_fp):
+                raise OSError('Copied destination failed content verification: %s' % dst)
+        os.unlink(src)
+    except Exception:
+        if created_dst:
+            try:
+                os.unlink(dst)
+            except OSError as cleanup_err:
+                raise _MoveHaltError(
+                    'Move failed and cleanup of newly created "%s" (from "%s") failed: %s'
+                    % (dst, src, cleanup_err)
+                ) from cleanup_err
+        raise
+    return src_fp
+
+
+def _validate_copied_dict_live(dict_info, dest_dir, move_paths=()):
+    if not dest_dir or not isinstance(dict_info, dict):
+        return 'Invalid copied dictionary metadata.'
+    path = dict_info.get('path')
+    if not path:
+        return 'Missing copied dictionary path.'
+    expected = os.path.join(os.path.abspath(dest_dir), 'classes.txt')
+    if os.path.normcase(os.path.abspath(path)) != os.path.normcase(expected):
+        return 'Copied dictionary path is not bound to "%s": %s' % (expected, path)
+    err = _validate_dir_binding(path, dest_dir)
+    if err is not None:
+        return err
+    expected_real = os.path.normcase(os.path.join(os.path.realpath(dest_dir), 'classes.txt'))
+    if os.path.normcase(os.path.realpath(path)) != expected_real:
+        return 'Copied dictionary real path is not bound to "%s": %s' % (expected_real, path)
+    dict_key = os.path.normcase(os.path.realpath(path))
+    for mp in move_paths:
+        if os.path.normcase(os.path.realpath(mp)) == dict_key:
+            return 'Copied dictionary overlaps a move path: %s' % path
+    return None
+
+
 class _ClassifyMoves(list):
-    """Pairs of destination and original paths, plus an optional copied dictionary."""
+    """WAL-backed pairs of (destination, original) paths plus recovery metadata."""
 
-    copied_dictionary = None
+    def __init__(self, pairs=(), *, state='committed', target='', source_dir='',
+                 dest_dir='', src_roots=None, image_count=1, image_destinations=None,
+                 fingerprints=None, undo_attempted=None, unresolved=None,
+                 copied_dictionary=None):
+        super().__init__(pairs)
+        self.state = state if state in _CLASSIFY_WAL_STATES else 'committed'
+        self.target = target
+        self.source_dir = source_dir
+        self.dest_dir = dest_dir
+        self.src_roots = dict(src_roots) if src_roots is not None else {}
+        self.image_count = image_count
+        self.image_destinations = list(image_destinations) if image_destinations is not None else (
+            [pairs[0][0]] if pairs else [])
+        self.fingerprints = dict(fingerprints) if fingerprints is not None else {}
+        self.undo_attempted = set(undo_attempted) if undo_attempted is not None else set()
+        self.unresolved = list(unresolved) if unresolved is not None else []
+        self.copied_dictionary = dict(copied_dictionary) if copied_dictionary is not None else None
 
-    def __init__(self):
-        super().__init__()
-        self.undo_attempted = set()
+    def source_root_for(self, src):
+        return self.src_roots.get(src, self.source_dir)
+
+    @property
+    def is_protected(self):
+        return self.state in ('in_progress', 'undoing') or bool(self.unresolved)
+
+    def all_move_paths(self):
+        paths = []
+        for dst, src in self:
+            paths.append(dst)
+            paths.append(src)
+        for item in self.unresolved:
+            paths.append(item['dest'])
+            paths.append(item['src'])
+        return paths
+
+    def to_record(self):
+        dict_rec = None
+        if self.copied_dictionary is not None:
+            dict_rec = {
+                'path': str(self.copied_dictionary['path']),
+                'sha256': str(self.copied_dictionary['sha256']),
+                'size': int(self.copied_dictionary['size']),
+                'dict_owned': bool(self.copied_dictionary.get('dict_owned', False)),
+            }
+        return {
+            'state': self.state,
+            'moves': [[dst, src] for dst, src in self],
+            'target': str(self.target),
+            'source_dir': str(self.source_dir),
+            'dest_dir': str(self.dest_dir),
+            'src_roots': {str(k): str(v) for k, v in self.src_roots.items()},
+            'image_count': int(self.image_count),
+            'image_destinations': [str(p) for p in self.image_destinations],
+            'fingerprints': {
+                str(dst): {'size': int(fp['size']), 'sha256': str(fp['sha256'])}
+                for dst, fp in self.fingerprints.items()
+            },
+            'undo_attempted': sorted(str(p) for p in self.undo_attempted),
+            'unresolved': [
+                {'dest': str(u['dest']), 'src': str(u['src']), 'reason': str(u.get('reason', ''))}
+                for u in self.unresolved
+            ],
+            'copied_dictionary': dict_rec,
+        }
+
+    @classmethod
+    def from_record(cls, record):
+        """Pure structural/lexical validator — never drops entries for live FS state."""
+        if not isinstance(record, dict):
+            return None
+        state = record.get('state')
+        if state not in _CLASSIFY_WAL_STATES:
+            return None
+        source_dir = record.get('source_dir')
+        dest_dir = record.get('dest_dir')
+        target = record.get('target', '')
+        image_count = record.get('image_count', 0)
+        if (not isinstance(source_dir, str) or not os.path.isabs(source_dir)
+                or not isinstance(dest_dir, str) or not os.path.isabs(dest_dir)
+                or not isinstance(target, str)
+                or type(image_count) is not int or image_count < 0):
+            return None
+        raw_moves = record.get('moves')
+        raw_unresolved = record.get('unresolved', [])
+        if not isinstance(raw_moves, list) or not isinstance(raw_unresolved, list):
+            return None
+        if not raw_moves and not raw_unresolved:
+            return None
+
+        raw_fps = record.get('fingerprints')
+        if not isinstance(raw_fps, dict):
+            return None
+        raw_src_roots = record.get('src_roots', {})
+        if not isinstance(raw_src_roots, dict) or not all(
+                isinstance(k, str) and isinstance(v, str) and os.path.isabs(k) and os.path.isabs(v)
+                for k, v in raw_src_roots.items()):
+            return None
+
+        seen_dst = set()
+        seen_src = set()
+        pairs = []
+        fingerprints = {}
+        src_roots = dict(raw_src_roots)
+        for item in raw_moves:
+            if (not isinstance(item, (list, tuple)) or len(item) != 2
+                    or not isinstance(item[0], str) or not isinstance(item[1], str)):
+                return None
+            dst, src = item
+            if not os.path.isabs(dst) or not os.path.isabs(src):
+                return None
+            dst_key = os.path.normcase(os.path.abspath(dst))
+            src_key = os.path.normcase(os.path.abspath(src))
+            if dst_key == src_key or dst_key in seen_dst or src_key in seen_src:
+                return None
+            bound_src_root = src_roots.get(src, source_dir)
+            if not _lexically_within(dst, dest_dir) or not _lexically_within(src, bound_src_root):
+                return None
+            fp = raw_fps.get(dst)
+            if not _is_valid_fp(fp):
+                return None
+            seen_dst.add(dst_key)
+            seen_src.add(src_key)
+            pairs.append((dst, src))
+            fingerprints[dst] = {'size': fp['size'], 'sha256': fp['sha256']}
+
+        unresolved = []
+        for entry in raw_unresolved:
+            if (not isinstance(entry, dict)
+                    or not isinstance(entry.get('dest'), str)
+                    or not isinstance(entry.get('src'), str)
+                    or not isinstance(entry.get('reason', ''), str)):
+                return None
+            dst, src = entry['dest'], entry['src']
+            if not os.path.isabs(dst) or not os.path.isabs(src):
+                return None
+            bound_src_root = src_roots.get(src, source_dir)
+            if not _lexically_within(dst, dest_dir) or not _lexically_within(src, bound_src_root):
+                return None
+            fp = raw_fps.get(dst)
+            if fp is not None:
+                if not _is_valid_fp(fp):
+                    return None
+                fingerprints[dst] = {'size': fp['size'], 'sha256': fp['sha256']}
+            unresolved.append({'dest': dst, 'src': src, 'reason': entry.get('reason', '')})
+
+        raw_img_dests = record.get('image_destinations', [])
+        if not isinstance(raw_img_dests, list) or not all(isinstance(p, str) for p in raw_img_dests):
+            return None
+        raw_attempted = record.get('undo_attempted', [])
+        if not isinstance(raw_attempted, list) or not all(isinstance(p, str) for p in raw_attempted):
+            return None
+
+        raw_dict = record.get('copied_dictionary')
+        copied_dictionary = None
+        if raw_dict is not None:
+            if (not isinstance(raw_dict, dict)
+                    or not isinstance(raw_dict.get('path'), str)
+                    or type(raw_dict.get('dict_owned')) is not bool
+                    or not _is_valid_fp(raw_dict)):
+                return None
+            dpath = raw_dict['path']
+            expected = os.path.join(os.path.abspath(dest_dir), 'classes.txt')
+            if os.path.normcase(os.path.abspath(dpath)) != os.path.normcase(expected):
+                return None
+            dkey = os.path.normcase(os.path.abspath(dpath))
+            if dkey in seen_dst or dkey in seen_src:
+                return None
+            for u in unresolved:
+                if dkey in (os.path.normcase(os.path.abspath(u['dest'])),
+                            os.path.normcase(os.path.abspath(u['src']))):
+                    return None
+            copied_dictionary = {
+                'path': dpath,
+                'sha256': raw_dict['sha256'],
+                'size': raw_dict['size'],
+                'dict_owned': raw_dict['dict_owned'],
+            }
+
+        return cls(
+            pairs,
+            state=state,
+            target=target,
+            source_dir=source_dir,
+            dest_dir=dest_dir,
+            src_roots=src_roots,
+            image_count=image_count,
+            image_destinations=raw_img_dests,
+            fingerprints=fingerprints,
+            undo_attempted=set(raw_attempted),
+            unresolved=unresolved,
+            copied_dictionary=copied_dictionary,
+        )
 
 
 def _read_classify_dictionary(path):
@@ -311,24 +699,36 @@ def _classify_yolo_dictionary(label_path, dest_dir, image):
     return (dest_path, source_bytes), ''
 
 
-def _classify_move_restored(destination, original):
-    return os.path.isfile(original) and not os.path.lexists(destination)
+def _classify_move_restored(destination, original, expected_fp=None):
+    if os.path.lexists(destination):
+        return False
+    if expected_fp is not None:
+        return _matches_fingerprint(original, expected_fp)
+    return _is_regular_non_symlink(original)
 
 
 def _cleanup_classify_dictionary(moves, restored):
     if moves.copied_dictionary is None:
         return ''
-    path, copied_bytes, identity = moves.copied_dictionary
-    if not os.path.lexists(path):
+    path = moves.copied_dictionary.get('path', '')
+    if not path or not os.path.lexists(path):
         return ''
+    if not moves.copied_dictionary.get('dict_owned', False):
+        return 'Kept pre-existing or unowned dictionary at "%s".' % path
+    if not restored or moves.unresolved:
+        return 'Kept copied dictionary at "%s".' % path
+    live_err = _validate_copied_dict_live(moves.copied_dictionary, moves.dest_dir, moves.all_move_paths())
+    if live_err is not None:
+        return 'Kept copied dictionary at "%s": %s' % (path, live_err)
     try:
-        if restored and os.path.isfile(path):
-            with open(path, 'rb') as dictionary:
-                current = os.fstat(dictionary.fileno())
-                unchanged = os.path.samestat(current, identity) and dictionary.read() == copied_bytes
-            if unchanged and not _possible_yolo_orphan(os.path.dirname(path)):
-                os.remove(path)
-                return ''
+        info = os.lstat(path)
+        if '_identity' in moves.copied_dictionary:
+            expected_id = moves.copied_dictionary['_identity']
+            if expected_id[1] and (info.st_dev, info.st_ino) != expected_id:
+                return 'Kept copied dictionary at "%s".' % path
+        if _matches_fingerprint(path, moves.copied_dictionary) and not _possible_yolo_orphan(os.path.dirname(path)):
+            os.remove(path)
+            return ''
     except OSError:
         pass
     return 'Kept copied dictionary at "%s".' % path
@@ -581,9 +981,12 @@ class MainWindow(QMainWindow, WindowMixin):
         self.cur_img_idx = 0
         self.img_count = len(self.m_img_list)
         # Stack of classify (good/bad) moves so they can be undone with Ctrl+Z.
-        # Each entry is a list of (dest_path, original_path) for the image + its labels.
+        # Backed by a WAL in SETTING_CLASSIFY_HISTORY for crash/restart recovery.
+        self._committed_settings_data = settings.data.copy()
+        self._triage_counts = {}
         self.classify_history = []
         self._classify_refused_image = None
+        self._classify_startup_notices = []
         # User-configurable classify categories: (shortcut, folder-suffix)
         # pairs, editable via File > Edit Classify Categories. Sanitize the
         # loaded value — a corrupted/hand-edited pickle must not be able to
@@ -668,6 +1071,7 @@ class MainWindow(QMainWindow, WindowMixin):
         self.dock.setWidget(label_list_container)
 
         self.file_list_widget = QListWidget()
+        self.file_list_widget.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.file_list_widget.itemDoubleClicked.connect(self.file_item_double_clicked)
         file_list_layout = QVBoxLayout()
         file_list_layout.setContentsMargins(0, 0, 0, 0)
@@ -1089,6 +1493,18 @@ class MainWindow(QMainWindow, WindowMixin):
         # every navigation. Wiring only -- see AssistController.
         # create_status_widget / _update_score_label for the behaviour.
         self.statusBar().addPermanentWidget(self.assist.create_status_widget())
+
+        # (fork) Triage UX #11: remaining / per-category / undo depth readout.
+        self.triage_stats_label = QLabel('')
+        self.statusBar().addPermanentWidget(self.triage_stats_label)
+
+        # (fork) Triage UX #12: load & non-destructively reconcile persisted WAL.
+        self._load_and_reconcile_classify_history()
+        if self.classify_history and hasattr(self.actions, 'undoSort'):
+            self.actions.undoSort.setEnabled(True)
+        self._update_triage_stats()
+        if self._classify_startup_notices:
+            self.status(' '.join(self._classify_startup_notices), delay=12000)
 
         # Open Dir if default file
         if default_filename and os.path.isdir(default_filename):
@@ -2124,15 +2540,11 @@ class MainWindow(QMainWindow, WindowMixin):
                         data['points'], preserve_positive_edge=self.label_file_format == LabelFileFormat.YOLO)
                 width, height = x_max - x_min, y_max - y_min
                 if width < 1 or height < 1:
-                    reason = 'in this format'
-                    if self.label_file_format != LabelFileFormat.CREATE_ML and (
-                            width < 1 <= x_max - int(bounds[0]) or height < 1 <= y_max - int(bounds[1])):
-                        reason = 'after this format clamps it at the image edge'
                     self.shapes_to_items[shape].setCheckState(Qt.Checked)
                     self.canvas.select_shape(shape)
                     return self._annotation_save_error(
-                        'Box "%s" at (%g, %g)–(%g, %g) would be smaller than one pixel %s. '
-                        'Resize it before saving.' % (shape.label, *bounds, reason), autosave)
+                        'Box "%s" at (%g, %g)–(%g, %g) would be smaller than one pixel in this format. '
+                        'Resize it before saving.' % (shape.label, *bounds), autosave)
 
         if save_as:
             approval = self._guard_annotation_save(annotation_file_path, autosave, save_as=True)
@@ -2415,6 +2827,7 @@ class MainWindow(QMainWindow, WindowMixin):
                 # Remember the attempted row even when decoding fails.
                 self.set_image_list_position(index)
                 if self.file_list_widget.count():
+                    self.file_list_widget.clearSelection()
                     self.file_list_widget.setCurrentRow(index)
 
         image = read(file_path) if file_path and os.path.exists(file_path) else None
@@ -2731,8 +3144,10 @@ class MainWindow(QMainWindow, WindowMixin):
             settings.data.pop(SETTING_MODEL_BACKEND, None)
         settings[SETTING_MODEL_PATH] = self.assist.model_path
         settings[SETTING_CONF_THRESHOLD] = self.assist.threshold
+        settings[SETTING_CLASSIFY_HISTORY] = self._serialize_classify_history()
         try:
             settings.save()
+            self._committed_settings_data = settings.data.copy()
         except Exception as error:
             settings.data = previous_settings
             self.error_message('Error saving settings', escape(str(error)))
@@ -2893,6 +3308,7 @@ class MainWindow(QMainWindow, WindowMixin):
         self.set_clean()
         self.set_image_list_position(0, images=self.scan_all_images(dir_path))
         if reset_active_learning:
+            self._triage_counts = {}
             self.assist.on_directory_scanned()
         else:
             # Same-directory refresh: scan_all_images just replaced m_img_list
@@ -2911,6 +3327,7 @@ class MainWindow(QMainWindow, WindowMixin):
         self.assist.refresh_file_list()
         if loaded:
             self.file_list_widget.setCurrentRow(index)
+        self._update_triage_stats()
 
     def verify_image(self, _value=False):
         if self.file_path is not None:
@@ -3080,6 +3497,7 @@ class MainWindow(QMainWindow, WindowMixin):
         self.toggle_actions(False)
         self.canvas.setEnabled(False)
         self.actions.saveAs.setEnabled(False)
+        self._update_triage_stats()
 
     def delete_image(self):
         delete_path = self.file_path
@@ -3099,7 +3517,7 @@ class MainWindow(QMainWindow, WindowMixin):
 
         if self.dir_name and delete_path in self.m_img_list:
             idx = self.m_img_list.index(delete_path)
-            self.import_dir_images(self.dir_name, reset_active_learning=False, already_confirmed=True, index=idx)
+            self._remove_images_from_list({delete_path}, next_index=idx)
         else:
             self.set_clean()
             self.close_file()
@@ -3190,99 +3608,518 @@ class MainWindow(QMainWindow, WindowMixin):
         dialog.setDefaultButton(QMessageBox.No)
         return dialog.exec_() == QMessageBox.Yes
 
-    def classify_current_image(self, target, _value=False):
-        """현재 이미지와 그 라벨 파일을 '<현재폴더>_<target>' 형제 폴더로 옮기고
-        다음 이미지로 넘어간다. target 은 'good' 또는 'bad'.
-        품질 판정은 사용자가 호출한 단축키(target)로만 결정된다(자동 감지 아님)."""
-        if self.file_path is None:
+    def _update_triage_stats(self):
+        label = getattr(self, 'triage_stats_label', None)
+        if label is None:
             return
+        if not self.last_open_dir and not self.classify_history:
+            label.setText('')
+            return
+        get_str = self.string_bundle.get_string
+        parts = []
+        if self.last_open_dir:
+            parts.append(get_str('triageStatsRemaining') % len(self.m_img_list))
+            seen = set()
+            for _key, name in self.classify_targets:
+                count = self._triage_counts.get(name, 0)
+                parts.append('%s: %d' % (name, count))
+                seen.add(name)
+            for name, count in sorted(self._triage_counts.items()):
+                if name not in seen and count > 0:
+                    parts.append('%s: %d' % (name, count))
+        parts.append(get_str('triageStatsUndo') % len(self.classify_history))
+        label.setText(' | '.join(parts))
+
+    def _serialize_classify_history(self):
+        return [m.to_record() for m in self.classify_history]
+
+    def _is_entry_live_evictable(self, entry):
+        """Return True iff entry is committed, has no unresolved pairs, and live FS checks pass."""
+        if entry.is_protected or not entry:
+            return False
+        for dst, src in entry:
+            if _validate_dir_binding(dst, entry.dest_dir) is not None:
+                return False
+            if _validate_dir_binding(src, entry.source_root_for(src)) is not None:
+                return False
+            fp = entry.fingerprints.get(dst)
+            if not fp or not _matches_fingerprint(dst, fp) or os.path.lexists(src):
+                return False
+        return True
+
+    def _enforce_classify_history_limit(self, history, *, incoming_protected=False):
+        """Evict only oldest non-protected, live-verified committed entries up to cap.
+
+        Returns (trimmed_history, blocked_reason). Never drops protected entries.
+        """
+        cap = MAX_PERSISTED_CLASSIFY_HISTORY
+        items = list(history)
+        while len(items) > cap:
+            evict_idx = None
+            for i, entry in enumerate(items):
+                if entry.is_protected:
+                    continue
+                if self._is_entry_live_evictable(entry):
+                    evict_idx = i
+                    break
+                # Live validation failed: protect this entry from silent eviction.
+                entry.unresolved.append({
+                    'dest': entry[0][0] if entry else '',
+                    'src': entry[0][1] if entry else '',
+                    'reason': 'live validation failed before eviction',
+                })
+            if evict_idx is None:
+                if incoming_protected:
+                    return items, (
+                        'Classify history has %d protected/unresolved entries (limit %d). '
+                        'Resolve pending undo/recovery entries before classifying more images.'
+                        % (len(items) - 1, cap)
+                    )
+                return items, None
+            items.pop(evict_idx)
+        return items, None
+
+    def _persist_classify_history(self, history=None):
+        """Persist ONLY SETTING_CLASSIFY_HISTORY staged on last committed settings."""
+        items = self.classify_history if history is None else history
+        staged = dict(self._committed_settings_data)
+        staged[SETTING_CLASSIFY_HISTORY] = [m.to_record() for m in items]
+        if not self.settings.save(data=staged):
+            raise OSError('Settings path is unavailable.')
+        self._committed_settings_data[SETTING_CLASSIFY_HISTORY] = staged[SETTING_CLASSIFY_HISTORY]
+        self.settings.data[SETTING_CLASSIFY_HISTORY] = staged[SETTING_CLASSIFY_HISTORY]
+
+    def _load_and_reconcile_classify_history(self):
+        raw_history = self.settings.get(SETTING_CLASSIFY_HISTORY, [])
+        if not isinstance(raw_history, list):
+            return
+        loaded = []
+        changed = False
+        notices = []
+        for raw in raw_history:
+            entry = _ClassifyMoves.from_record(raw)
+            if entry is None:
+                changed = True
+                continue
+            if entry.state in ('in_progress', 'undoing'):
+                changed = True
+                dir_err = None
+                if _chain_has_symlink_or_reparse(entry.source_dir) is not None:
+                    dir_err = 'symlink/reparse in source_dir "%s"' % entry.source_dir
+                elif _chain_has_symlink_or_reparse(entry.dest_dir) is not None:
+                    dir_err = 'symlink/reparse in dest_dir "%s"' % entry.dest_dir
+                elif not os.path.isdir(entry.source_dir) or not os.path.isdir(entry.dest_dir):
+                    dir_err = 'missing source_dir or dest_dir'
+                if dir_err is None and entry.copied_dictionary is not None:
+                    dict_err = _validate_copied_dict_live(
+                        entry.copied_dictionary, entry.dest_dir, entry.all_move_paths())
+                    if dict_err is not None and os.path.lexists(entry.copied_dictionary['path']):
+                        dir_err = dict_err
+                if dir_err is not None:
+                    notices.append('Unresolved classify recovery entry (%s): %s' % (entry.dest_dir, dir_err))
+                    loaded.append(entry)
+                    continue
+
+                kept_pairs = []
+                unresolved = list(entry.unresolved)
+                for dst, src in entry:
+                    dst_bind_err = _validate_dir_binding(dst, entry.dest_dir)
+                    src_bind_err = _validate_dir_binding(src, entry.source_root_for(src))
+                    if dst_bind_err or src_bind_err:
+                        unresolved.append({
+                            'dest': dst,
+                            'src': src,
+                            'reason': dst_bind_err or src_bind_err,
+                        })
+                        continue
+                    fp = entry.fingerprints.get(dst)
+                    dst_exists = os.path.lexists(dst)
+                    src_exists = os.path.lexists(src)
+                    if dst_exists and not src_exists and _matches_fingerprint(dst, fp):
+                        kept_pairs.append((dst, src))
+                    elif src_exists and not dst_exists and _matches_fingerprint(src, fp):
+                        if entry.state == 'in_progress' or (
+                                entry.state == 'undoing' and dst in entry.undo_attempted):
+                            continue
+                        unresolved.append({
+                            'dest': dst,
+                            'src': src,
+                            'reason': 'source matches fingerprint without undo_attempted mark',
+                        })
+                    else:
+                        if dst_exists and src_exists:
+                            reason = 'both source and destination exist (non-destructive retention)'
+                        elif not dst_exists and not src_exists:
+                            reason = 'both source and destination are missing'
+                        else:
+                            reason = 'content fingerprint mismatch or non-regular file'
+                        unresolved.append({'dest': dst, 'src': src, 'reason': reason})
+
+                entry[:] = kept_pairs
+                entry.unresolved = unresolved
+                if unresolved:
+                    for u in unresolved:
+                        notices.append('Unresolved classify item: "%s" / "%s" (%s).'
+                                       % (u['dest'], u['src'], u['reason']))
+                    loaded.append(entry)
+                elif kept_pairs:
+                    entry.state = 'committed'
+                    loaded.append(entry)
+                else:
+                    dict_note = _cleanup_classify_dictionary(entry, restored=True)
+                    if dict_note:
+                        notices.append(dict_note)
+            else:
+                if entry.unresolved:
+                    for u in entry.unresolved:
+                        notices.append('Unresolved classify item: "%s" / "%s" (%s).'
+                                       % (u['dest'], u['src'], u['reason']))
+                loaded.append(entry)
+
+        self.classify_history = loaded
+        self._classify_startup_notices = notices
+        if changed:
+            try:
+                self._persist_classify_history(loaded)
+            except Exception as error:
+                notices.append('Could not persist reconciled classify history: %s' % error)
+
+    def _prepare_classify_save(self, involves_current_image):
+        if not involves_current_image:
+            return True
+        if self.auto_saving.isChecked() and self.dirty:
+            if self.label_file_format == LabelFileFormat.COCO or self.default_save_dir is not None:
+                if not self.save_file(autosave=True):
+                    return False
+            else:
+                self.change_save_dir_dialog(reload_annotations=False)
+                return False
+        return self.may_continue()
+
+    def _update_window_title_counter(self):
+        if self.file_path:
+            counter = self.counter_str()
+            self.setWindowTitle(__appname__ + ' ' + self.file_path + ' ' + counter)
+
+    def _select_file_list_path(self, path):
+        widget = self.file_list_widget
+        if path and path in self.m_img_list:
+            row = self.m_img_list.index(path)
+            widget.clearSelection()
+            widget.setCurrentRow(row)
+            item = widget.item(row)
+            if item is not None:
+                item.setSelected(True)
+
+    def _remove_images_from_list(self, removed_paths, next_index=None):
+        removed = set(removed_paths)
+        if not removed:
+            return
+        rows_to_remove = [i for i, p in enumerate(self.m_img_list) if p in removed]
+        if not rows_to_remove:
+            self._update_triage_stats()
+            return
+        removed_active = self.file_path in removed if self.file_path is not None else True
+        remaining = [p for p in self.m_img_list if p not in removed]
+        self.m_img_list = remaining
+        self.img_count = len(remaining)
+        self._annotation_scan_cache = None
+        self.assist.on_images_removed(removed)
+
+        if self.assist._uncertainty:
+            self.assist.refresh_file_list()
+        else:
+            for row in reversed(rows_to_remove):
+                self.file_list_widget.takeItem(row)
+
+        if not removed_active and self.file_path in self.m_img_list:
+            self.cur_img_idx = self.m_img_list.index(self.file_path)
+            self._update_window_title_counter()
+            self._select_file_list_path(self.file_path)
+            self._update_triage_stats()
+            return
+
+        if not self.m_img_list:
+            self.cur_img_idx = 0
+            self.set_clean()
+            self.close_file()
+            self._update_triage_stats()
+            return
+
+        if next_index is None:
+            next_index = rows_to_remove[0]
+        next_index = max(0, min(next_index, self.img_count - 1))
+        self.cur_img_idx = next_index
+        target_path = self.m_img_list[next_index]
+        loaded = self.load_file(target_path)
+        if not loaded:
+            self.close_file()
+        self._select_file_list_path(target_path)
+        self._update_triage_stats()
+
+    def _insert_images_into_list(self, restored_paths, preferred_path=None, *, preserve_current=False):
+        if not self.last_open_dir or not restored_paths:
+            self._update_triage_stats()
+            return
+        existing = set(self.m_img_list)
+        real_root = os.path.realpath(self.last_open_dir)
+        inserted = []
+        for raw in restored_paths:
+            path = os.path.abspath(raw)
+            if path in existing:
+                continue
+            if not _is_regular_non_symlink(path):
+                continue
+            if not _path_is_within(os.path.realpath(path), real_root):
+                continue
+            inserted.append(path)
+            existing.add(path)
+        if not inserted:
+            self._update_triage_stats()
+            return
+
+        all_paths = list(self.m_img_list) + inserted
+        natural_sort(all_paths, key=lambda x: x.lower())
+        self.m_img_list = all_paths
+        self.img_count = len(all_paths)
+        self._annotation_scan_cache = None
+        self.assist.on_images_restored(inserted)
+
+        if self.assist._uncertainty or self.assist._sort_active:
+            self.assist.refresh_file_list()
+        else:
+            inserted_set = set(inserted)
+            for row, p in enumerate(self.m_img_list):
+                if p in inserted_set:
+                    self.file_list_widget.insertItem(row, p)
+
+        if preserve_current and self.file_path and self.file_path in self.m_img_list:
+            self.cur_img_idx = self.m_img_list.index(self.file_path)
+            self._update_window_title_counter()
+            self._select_file_list_path(self.file_path)
+            self._update_triage_stats()
+            return
+
+        chosen = preferred_path if preferred_path in self.m_img_list else inserted[0]
+        self.cur_img_idx = self.m_img_list.index(chosen)
+        self.load_file(chosen)
+        self._select_file_list_path(chosen)
+        self._update_triage_stats()
+
+    def _selected_classify_images(self):
+        rows = sorted({item.row() for item in self.file_list_widget.selectedIndexes()})
+        return [self.m_img_list[r] for r in rows if 0 <= r < len(self.m_img_list)]
+
+    def _image_size_for_classify(self, path):
+        if path == self.file_path and not self.image.isNull():
+            return self.image
+        reader = QImageReader(path)
+        sz = reader.size()
+        if not sz.isValid():
+            return self.image if not self.image.isNull() else QImage(path)
+        class _SizeOnly:
+            def __init__(self, w, h):
+                self._w = w
+                self._h = h
+            def width(self):
+                return self._w
+            def height(self):
+                return self._h
+        return _SizeOnly(sz.width(), sz.height())
+
+    def _validate_batch_yolo_dictionaries(self, image_plans, dest_dir):
+        """Validate all YOLO dictionaries in a batch before moving any files.
+
+        Returns (dictionary_copy, warnings) or raises ValueError / OSError.
+        """
+        warnings = []
+        chosen_dict = None
+        chosen_classes = None
+        dest_dict_path = os.path.join(dest_dir, 'classes.txt')
+        dest_exists = os.path.lexists(dest_dict_path)
+
+        for plan in image_plans:
+            yolo_path = next((p for p, ext in plan['labels'] if ext == TXT_EXT), None)
+            if not yolo_path:
+                continue
+            img_obj = self._image_size_for_classify(plan['src'])
+            dict_copy, dict_warn = _classify_yolo_dictionary(yolo_path, dest_dir, img_obj)
+            if dict_warn:
+                warnings.append(dict_warn)
+            if dict_copy is None:
+                continue
+            src_dict_path = os.path.join(os.path.dirname(os.path.realpath(yolo_path)), 'classes.txt')
+            _, src_classes = _read_classify_dictionary(src_dict_path)
+            if not dest_exists:
+                if chosen_dict is None:
+                    chosen_dict = dict_copy
+                    chosen_classes = src_classes
+                elif dict_copy[1] != chosen_dict[1]:
+                    # Verify every used class index maps identically across differing subdirectory dicts.
+                    with open(yolo_path, encoding=ANNOTATION_READ_ENCODING) as fh:
+                        for line in fh:
+                            parts = line.split()
+                            if not parts:
+                                continue
+                            try:
+                                idx, _ = parse_yolo_row(parts, len(src_classes), img_obj.width(), img_obj.height())
+                            except (ValueError, OverflowError):
+                                continue
+                            if idx >= len(chosen_classes) or src_classes[idx] != chosen_classes[idx]:
+                                raise ValueError(
+                                    'Incompatible YOLO class dictionaries in batch for "%s" '
+                                    '(differs from "%s"). Classify subdirectories separately.'
+                                    % (yolo_path, src_dict_path)
+                                )
+        return chosen_dict, warnings
+
+    def _reconcile_after_halted_or_partial_classify(self, src_images, first_idx, active_discarded):
+        removed = [p for p in src_images if not os.path.lexists(p)]
+        if removed:
+            # Remove absent paths from list without silently advancing into the next image on failure.
+            if self.file_path in set(removed):
+                removed_set = set(removed)
+                rows_to_remove = [i for i, p in enumerate(self.m_img_list) if p in removed_set]
+                self.m_img_list = [p for p in self.m_img_list if p not in removed_set]
+                self.img_count = len(self.m_img_list)
+                self._annotation_scan_cache = None
+                self.assist.on_images_removed(removed_set)
+                if self.assist._uncertainty:
+                    self.assist.refresh_file_list()
+                else:
+                    for row in reversed(rows_to_remove):
+                        self.file_list_widget.takeItem(row)
+                self.set_clean()
+                self.close_file()
+            else:
+                self._remove_images_from_list(removed, next_index=first_idx)
+        elif active_discarded and self.file_path and os.path.isfile(self.file_path):
+            self.load_file(self.file_path)
+        self._update_triage_stats()
+
+    def _execute_classify_plan(self, target, image_paths, *, is_batch=False):
         if not self.last_open_dir:
             self.status('Open a directory first (Open Dir).')
             return
-        # 현재 파일이 로드된 디렉터리 목록에 속하는지 확인 — Open File로 단일 파일을 연
-        # 뒤(혹은 last_open_dir가 이전 디렉터리 값일 때) 엉뚱한 <last_open_dir>_good/_bad
-        # 로 이동하는 것을 막는다.
-        if not self.m_img_list or self.file_path not in self.m_img_list:
+        if not self.m_img_list or any(p not in self.m_img_list for p in image_paths):
             self.status('Classify needs the current image to belong to the opened directory (use Open Dir).')
             return
 
-        src_image = self.file_path
-        refusal = self._classify_sidecars(src_image).refusal
-        if refusal:
-            self._classify_refused_image = src_image
-            self.error_message('Classify failed', escape(refusal, quote=False))
+        selected_set = set(image_paths)
+        involves_active = self.file_path is not None and self.file_path in selected_set
+        first_idx = min(self.m_img_list.index(p) for p in image_paths)
+        ref_image = self.file_path if involves_active else image_paths[0]
+
+        def report_refusal(message):
+            self._classify_refused_image = ref_image
+            if involves_active and self.dirty:
+                self.load_file(self.file_path)
+                message += ' Unsaved edits were discarded as requested.'
+            self.error_message('Classify failed', message)
+
+        # 1. Pre-check sidecar refusals for every selected image before any prompt/save.
+        for p in image_paths:
+            refusal = self._classify_sidecars(p).refusal
+            if refusal:
+                self._classify_refused_image = p
+                self.error_message('Classify failed', escape(refusal, quote=False))
+                return
+
+        # 2. Honor auto-save / may_continue ONLY when active image is in the classified set.
+        if not self._prepare_classify_save(involves_active):
             return
 
-        # 미저장 변경: 기존 앱과 동일하게 저장/폐기/취소. Cancel이면 중단.
-        if not self.may_continue():
-            return
+        # 3. Validate source_dir and dest_dir outside source_dir and free of symlinks/reparse points.
         base = os.path.normpath(self.last_open_dir)
-        dest_dir = os.path.join(os.path.dirname(base),
-                                os.path.basename(base) + '_' + target)
+        dest_dir = os.path.join(os.path.dirname(base), os.path.basename(base) + '_' + target)
+        if _path_is_within(os.path.realpath(dest_dir), os.path.realpath(base)):
+            report_refusal(escape('Destination "%s" is inside the opened image directory.' % dest_dir, quote=False))
+            return
+        if _chain_has_symlink_or_reparse(base) is not None:
+            report_refusal(escape('Opened directory contains a symlink or reparse point: "%s".' % base, quote=False))
+            return
+        if _chain_has_symlink_or_reparse(dest_dir) is not None:
+            report_refusal(escape('Destination contains a symlink or reparse point: "%s".' % dest_dir, quote=False))
+            return
+
+        # 4. Re-collect sidecars after potential autosave and process confirmations.
+        image_plans = []
+        any_confirm = False
+        for p in image_paths:
+            sidecars = self._classify_sidecars(p)
+            if sidecars.refusal:
+                report_refusal(escape(sidecars.refusal, quote=False))
+                return
+            for spath, confirmation in sidecars.confirmations.items():
+                any_confirm = True
+                reason, others = confirmation.reason, confirmation.image_paths
+                if not self._confirm_shared_sidecar_move(spath, reason + _sharing_image_notice(others)):
+                    self._classify_refused_image = ref_image
+                    if involves_active and self.dirty:
+                        self.load_file(self.file_path)
+                    self.status('Classify canceled. Shared annotation left at %s.' % spath)
+                    return
+            image_plans.append({
+                'src': p,
+                'sidecars': sidecars,
+                'labels': sidecars.labels,
+                'retained': sidecars.retained,
+                'coco_target': sidecars.coco_target,
+            })
+
+        if any_confirm:
+            for plan in image_plans:
+                checked = self._classify_sidecars(plan['src'])
+                if checked.refusal:
+                    report_refusal(escape(checked.refusal, quote=False))
+                    return
+                if checked != plan['sidecars']:
+                    others = {
+                        key: path
+                        for conf in chain(plan['sidecars'].confirmations.values(), checked.confirmations.values())
+                        for key, path in conf.image_paths.items()
+                    }
+                    message = 'The image’s sidecars changed during confirmation. Review them and try again.'
+                    report_refusal(escape(message + _sharing_image_notice(others), quote=False))
+                    return
+
+        # 5. Reject overlapping source/sidecar claims across selected images before any move.
+        claimed_sources = {}
+        for plan in image_plans:
+            for src_path in [plan['src'], *(lp for lp, _ext in plan['labels'])]:
+                real_key = os.path.normcase(os.path.realpath(src_path))
+                abs_key = os.path.normcase(os.path.abspath(src_path))
+                owner = claimed_sources.get(real_key) or claimed_sources.get(abs_key)
+                if owner is not None and owner != plan['src']:
+                    report_refusal(escape(
+                        'Shared annotation/file conflict in batch: "%s" is claimed by both "%s" and "%s".'
+                        % (src_path, owner, plan['src']),
+                        quote=False,
+                    ))
+                    return
+                claimed_sources[real_key] = plan['src']
+                claimed_sources[abs_key] = plan['src']
+
+        # 6. Validate YOLO dictionaries across all selected images before any move.
+        try:
+            dictionary_copy, dict_warnings = self._validate_batch_yolo_dictionaries(image_plans, dest_dir)
+        except ValueError as error:
+            report_refusal(escape(str(error), quote=False))
+            return
+        except OSError as error:
+            report_refusal(escape('Cannot inspect "%s": %s. Check destination folder permissions.'
+                                  % (dest_dir, error), quote=False))
+            return
+
+        # 7. Prepare destination directory and allocate collision-free stems.
+        dest_pre_existed = os.path.isdir(dest_dir)
 
         def _cleanup_dest_dir():
-            # 우리가 이번에 새로 만든 빈 대상 폴더만 제거(기존 폴더는 보존).
             if not dest_pre_existed:
                 try:
                     os.rmdir(dest_dir)
                 except OSError:
                     pass
-
-        # cur_img_idx는 Open File 경로에서 0으로 강제될 수 있어 목록 기준으로 재계산.
-        # 위 가드가 file_path in m_img_list 를 보장하므로 index()는 실패하지 않는다.
-        idx = self.m_img_list.index(self.file_path)
-        stem, img_ext = os.path.splitext(os.path.basename(src_image))
-
-        def report_refusal(message):
-            self._classify_refused_image = src_image
-            # A successful save clears dirty. A remaining edit was discarded.
-            if self.dirty:
-                self.load_file(src_image)
-                message += ' Unsaved edits were discarded as requested.'
-            self.error_message('Classify failed', message)
-
-        sidecars = self._classify_sidecars(src_image)
-        labels_to_move, retained_paths, confirmations, coco_target, refusal = sidecars
-        if refusal:
-            report_refusal(escape(refusal, quote=False))
-            return
-        for path, confirmation in confirmations.items():
-            reason, others = confirmation.reason, confirmation.image_paths
-            if not self._confirm_shared_sidecar_move(path, reason + _sharing_image_notice(others)):
-                self._classify_refused_image = src_image
-                if self.dirty:
-                    self.load_file(src_image)
-                self.status('Classify canceled. Shared annotation left at %s.' % path)
-                return
-        if confirmations:
-            checked = self._classify_sidecars(src_image)
-            if checked.refusal:
-                report_refusal(escape(checked.refusal, quote=False))
-                return
-            if checked != sidecars:
-                others = {key: path for confirmation in chain(confirmations.values(), checked.confirmations.values())
-                          for key, path in confirmation.image_paths.items()}
-                message = 'The image’s sidecars changed during confirmation. Review them and try again.'
-                report_refusal(escape(message + _sharing_image_notice(others), quote=False))
-                return
-
-        if _path_is_within(os.path.realpath(dest_dir), os.path.realpath(self.last_open_dir)):
-            report_refusal(escape('Destination "%s" is inside the opened image directory.' % dest_dir, quote=False))
-            return
-        dest_pre_existed = os.path.isdir(dest_dir)
-
-        dictionary_copy, dictionary_warning = None, ''
-        yolo_path = next((path for path, ext in labels_to_move if ext == TXT_EXT), None)
-        if yolo_path:
-            try:
-                dictionary_copy, dictionary_warning = _classify_yolo_dictionary(yolo_path, dest_dir, self.image)
-            except ValueError as error:
-                report_refusal(str(error))
-                return
-            except OSError as error:
-                report_refusal('Cannot inspect "%s" for "%s": %s. Check the destination folder permissions.'
-                               % (dest_dir, yolo_path, error))
-                return
 
         try:
             os.makedirs(dest_dir, exist_ok=True)
@@ -3299,113 +4136,297 @@ class MainWindow(QMainWindow, WindowMixin):
             if ext.lower() in extensions and os.path.normcase(name) != 'classes.txt':
                 taken_stems.add(os.path.normcase(name_stem))
 
-        def _taken(s):
+        def _taken(s, img_ext):
+            if os.path.normcase(s) in taken_stems:
+                return True
             names = (s + ext for ext in (img_ext, *SIDECAR_EXTENSIONS.values()))
             candidates = (os.path.join(dest_dir, name) for name in names if os.path.normcase(name) != 'classes.txt')
-            return os.path.normcase(s) in taken_stems or any(os.path.exists(p) for p in candidates)
+            return any(os.path.lexists(p) for p in candidates)
 
-        new_stem, i = stem, 1
-        while _taken(new_stem):
-            new_stem = '%s_%d' % (stem, i)
-            i += 1
+        planned_pairs = []
+        image_destinations = []
+        fingerprints = {}
+        src_roots = {}
+        try:
+            for plan in image_plans:
+                stem, img_ext = os.path.splitext(os.path.basename(plan['src']))
+                new_stem, i = stem, 1
+                while _taken(new_stem, img_ext):
+                    new_stem = '%s_%d' % (stem, i)
+                    i += 1
+                taken_stems.add(os.path.normcase(new_stem))
+                img_dst = os.path.join(dest_dir, new_stem + img_ext)
+                image_destinations.append(img_dst)
+                for src_path, ext in [(plan['src'], img_ext), *plan['labels']]:
+                    if _chain_has_symlink_or_reparse(src_path) is not None:
+                        raise ValueError('Refusing to move symlink/reparse path: "%s".' % src_path)
+                    dst_path = os.path.join(dest_dir, new_stem + ext)
+                    planned_pairs.append((dst_path, src_path))
+                    fingerprints[dst_path] = _file_fingerprint(src_path)
+                    if _lexically_within(src_path, base):
+                        src_roots[src_path] = os.path.abspath(base)
+                    elif self.default_save_dir and _lexically_within(src_path, self.default_save_dir):
+                        src_roots[src_path] = os.path.abspath(self.default_save_dir)
+                    else:
+                        src_roots[src_path] = os.path.dirname(os.path.abspath(src_path))
+        except (OSError, ValueError) as error:
+            _cleanup_dest_dir()
+            report_refusal(escape(str(error), quote=False))
+            return
 
-        moves = _ClassifyMoves()
-        if dictionary_copy:
+        planned_dict_meta = None
+        if dictionary_copy is not None:
             dict_path, dict_data = dictionary_copy
-            created = False
+            planned_dict_meta = {
+                'path': dict_path,
+                'sha256': hashlib.sha256(dict_data).hexdigest(),
+                'size': len(dict_data),
+                'dict_owned': False,
+            }
+
+        # 8. Unconditional initial in_progress WAL checkpoint BEFORE any dict create or move.
+        moves = _ClassifyMoves(
+            planned_pairs,
+            state='in_progress',
+            target=target,
+            source_dir=os.path.abspath(base),
+            dest_dir=os.path.abspath(dest_dir),
+            src_roots=src_roots,
+            image_count=len(image_paths),
+            image_destinations=image_destinations,
+            fingerprints=fingerprints,
+            copied_dictionary=planned_dict_meta,
+        )
+        candidate_history, limit_err = self._enforce_classify_history_limit(
+            [*self.classify_history, moves], incoming_protected=True)
+        if limit_err is not None:
+            _cleanup_dest_dir()
+            report_refusal(escape(limit_err, quote=False))
+            return
+        try:
+            self._persist_classify_history(candidate_history)
+        except Exception as error:
+            _cleanup_dest_dir()
+            report_refusal(escape('Could not persist classify journal before move: %s' % error, quote=False))
+            return
+        self.classify_history = candidate_history
+
+        # 9. WAL-first dictionary creation (exclusive create, then flip dict_owned=True & persist).
+        if dictionary_copy is not None:
+            dict_path, dict_data = dictionary_copy
+            created_dict = False
+            dict_identity = None
             try:
                 with open(dict_path, 'xb') as dictionary:
-                    created = True
-                    identity = os.fstat(dictionary.fileno())
+                    created_dict = True
+                    st = os.fstat(dictionary.fileno())
+                    dict_identity = (st.st_dev, st.st_ino)
                     dictionary.write(dict_data)
-                moves.copied_dictionary = dict_path, dict_data, identity
+                    dictionary.flush()
+                    os.fsync(dictionary.fileno())
+            except FileExistsError:
+                moves.copied_dictionary = None
+                self.classify_history = [m for m in self.classify_history if m is not moves]
+                try:
+                    self._persist_classify_history(self.classify_history)
+                except Exception as wal_err:
+                    self.status('Could not clear unmoved classify journal: %s' % wal_err)
+                report_refusal(escape('Destination dictionary "%s" already exists. Aborted with no moves.'
+                                      % dict_path, quote=False))
+                return
             except OSError as error:
-                message = 'Could not copy "%s" for "%s": %s' % (dict_path, yolo_path, error)
-                if created:
+                if created_dict:
                     try:
                         os.remove(dict_path)
-                    except OSError as cleanup_error:
-                        message += ' Could not remove the partial dictionary: %s' % cleanup_error
-                _cleanup_dest_dir()
-                report_refusal(message)
-                return
-
-        def _rollback():
-            for moved_dest, moved_src in reversed(moves):
-                if os.path.isfile(moved_dest):
-                    try:
-                        os.makedirs(os.path.dirname(moved_src), exist_ok=True)
-                        if not os.path.lexists(moved_src):
-                            shutil.move(moved_dest, moved_src)
-                    except Exception:
-                        pass
-            return all(_classify_move_restored(dest, src) for dest, src in moves)
-
-        discarded = self.dirty
-        self.set_clean()
-        for source, ext in [(src_image, img_ext), *labels_to_move]:
-            destination = os.path.join(dest_dir, new_stem + ext)
-            moves.append((destination, source))
-            try:
-                shutil.move(source, destination)
-            except Exception as error:
-                self._classify_refused_image = src_image
-                # A failed cross-filesystem copy can leave a partial file.
-                # If the source is gone, rollback must restore from the destination.
-                if os.path.isfile(source) and os.path.isfile(destination):
-                    try:
-                        os.remove(destination)
                     except OSError:
                         pass
-                reverted = _rollback()
-                dictionary_note = _cleanup_classify_dictionary(moves, reverted)
+                self.classify_history = [m for m in self.classify_history if m is not moves]
+                try:
+                    self._persist_classify_history(self.classify_history)
+                except Exception:
+                    pass
                 _cleanup_dest_dir()
-                discarded_note = ''
-                if discarded:
-                    if os.path.isfile(src_image):
-                        self.load_file(src_image)
-                    else:
-                        self.close_file()
-                    discarded_note = 'Unsaved edits were discarded as requested.'
-                if source == src_image:
-                    self.status(' '.join(filter(None, ('Move failed: %s' % error, dictionary_note, discarded_note))))
-                    return
-                if reverted:
-                    message = 'Reverted — image and labels were left in place.'
-                else:
-                    message = ('Revert also failed — some files may remain in "%s". '
-                               'Please check before continuing.' % dest_dir)
-                if discarded_note:
-                    message += ' ' + discarded_note
-                self.error_message('Classify failed', 'Could not move label "%s": %s\n%s'
-                                   % (os.path.basename(source), error, message))
-                if dictionary_note:
-                    self.status(dictionary_note)
+                report_refusal(escape('Could not create "%s": %s' % (dict_path, error), quote=False))
+                return
+            moves.copied_dictionary['dict_owned'] = True
+            if dict_identity is not None:
+                moves.copied_dictionary['_identity'] = dict_identity
+            try:
+                self._persist_classify_history(self.classify_history)
+            except Exception as error:
+                # Halt precedence: WAL failed after creating dict; keep entry & halt cleanly.
+                self.error_message('Classify halted', escape(
+                    'Created "%s" but failed to persist journal update: %s. '
+                    'No files were moved; inspect "%s".' % (dict_path, error, dict_path),
+                    quote=False,
+                ))
+                self._update_triage_stats()
                 return
 
-        self.classify_history.append(moves)
+        # 10. Execute moves with collision-safe helper and halt-precedence rollback.
+        discarded = involves_active and self.dirty
+        if involves_active:
+            self.set_clean()
+        attempted = []
+        for dst_path, src_path in planned_pairs:
+            attempted.append((dst_path, src_path))
+            try:
+                _move_file_exclusive(src_path, dst_path, expected_fp=fingerprints[dst_path])
+            except _MoveHaltError as halt_err:
+                self._classify_refused_image = ref_image
+                self.error_message('Classify halted', escape(
+                    'Halted with no further moves or rollback: %s\n'
+                    'Journal entry retained in_progress for manual inspection.' % halt_err,
+                    quote=False,
+                ))
+                self._reconcile_after_halted_or_partial_classify(image_paths, first_idx, discarded)
+                return
+            except Exception as error:
+                self._classify_refused_image = ref_image
+                # Clean move failure: reverse prior attempted pairs via _move_file_exclusive.
+                halted_during_rollback = None
+                for rev_dst, rev_src in reversed(attempted[:-1]):
+                    if not os.path.lexists(rev_dst) or os.path.lexists(rev_src):
+                        continue
+                    try:
+                        os.makedirs(os.path.dirname(rev_src), exist_ok=True)
+                        _move_file_exclusive(rev_dst, rev_src, expected_fp=fingerprints[rev_dst])
+                    except _MoveHaltError as rb_halt:
+                        halted_during_rollback = rb_halt
+                        break
+                    except Exception:
+                        pass
+
+                if halted_during_rollback is not None:
+                    # Halt precedence: do NOT transition state to committed or delete dictionary.
+                    self.error_message('Classify halted during rollback', escape(
+                        'Original error: %s\nRollback halted: %s\n'
+                        'Journal entry retained in_progress; no dictionary deleted.'
+                        % (error, halted_during_rollback),
+                        quote=False,
+                    ))
+                    self._reconcile_after_halted_or_partial_classify(image_paths, first_idx, discarded)
+                    return
+
+                # 3-bucket classification: reverted / recoverable / missing_or_partial (unresolved).
+                recoverable = []
+                unresolved = []
+                for p_dst, p_src in attempted:
+                    fp = fingerprints[p_dst]
+                    dst_exists = os.path.lexists(p_dst)
+                    src_exists = os.path.lexists(p_src)
+                    if not dst_exists and src_exists and _matches_fingerprint(p_src, fp):
+                        continue
+                    if (dst_exists
+                            and _validate_dir_binding(p_dst, dest_dir) is None
+                            and _matches_fingerprint(p_dst, fp)):
+                        recoverable.append((p_dst, p_src))
+                        if src_exists:
+                            unresolved.append({
+                                'dest': p_dst,
+                                'src': p_src,
+                                'reason': 'original path occupied while verified destination survives',
+                            })
+                    else:
+                        reason = 'destination missing/unverified or partial file remains'
+                        if dst_exists and src_exists:
+                            reason = 'source present while destination remains unverified/partial'
+                        unresolved.append({'dest': p_dst, 'src': p_src, 'reason': reason})
+
+                if not recoverable and not unresolved:
+                    dictionary_note = _cleanup_classify_dictionary(moves, restored=True)
+                    _cleanup_dest_dir()
+                    self.classify_history = [m for m in self.classify_history if m is not moves]
+                    try:
+                        self._persist_classify_history(self.classify_history)
+                    except Exception:
+                        pass
+                    discarded_note = ''
+                    if discarded:
+                        if self.file_path and os.path.isfile(self.file_path):
+                            self.load_file(self.file_path)
+                        else:
+                            self.close_file()
+                        discarded_note = 'Unsaved edits were discarded as requested.'
+                    if len(attempted) == 1 and src_path == image_paths[0]:
+                        self.status(' '.join(filter(None, (
+                            'Move failed: %s' % error, dictionary_note, discarded_note))))
+                        self._update_triage_stats()
+                        return
+                    message = 'Reverted — image and labels were left in place.'
+                    if discarded_note:
+                        message += ' ' + discarded_note
+                    self.error_message('Classify failed', 'Could not move "%s": %s\n%s'
+                                       % (os.path.basename(src_path), error, message))
+                    if dictionary_note:
+                        self.status(dictionary_note)
+                    self._update_triage_stats()
+                    return
+
+                moves[:] = recoverable
+                moves.unresolved = unresolved
+                moves.state = 'committed'
+                moves.image_destinations = [d for d in image_destinations if any(r[0] == d for r in recoverable)]
+                moves.image_count = len(moves.image_destinations)
+                try:
+                    self._persist_classify_history(self.classify_history)
+                except Exception as wal_err:
+                    self.status('Warning: could not persist rollback recovery state: %s' % wal_err)
+                details = '\n'.join('- %s / %s (%s)' % (u['dest'], u['src'], u['reason']) for u in unresolved)
+                msg = 'Could not move "%s": %s\nRollback incomplete; recovery record preserved.' % (
+                    os.path.basename(src_path), error)
+                if details:
+                    msg += '\nUnresolved paths:\n' + details
+                self.error_message('Classify failed', escape(msg, quote=False))
+                self._reconcile_after_halted_or_partial_classify(image_paths, first_idx, discarded)
+                return
+
+        # 11. Commit WAL entry and update UI incrementally.
+        moves.state = 'committed'
         self._classify_refused_image = None
-        if coco_target:
-            # 데이터셋 레벨 포맷이라 옮길 사이드카가 없다. 데이터셋 json에는 이제 존재하지
-            # 않는 경로를 가리키는 images[]/annotations[] 항목이 남는다 — 침묵보다 공지.
+        wal_warning = ''
+        try:
+            self._persist_classify_history(self.classify_history)
+        except Exception as error:
+            wal_warning = ' — Warning: could not commit classify journal: %s' % error
+
+        self._triage_counts[target] = self._triage_counts.get(target, 0) + len(image_paths)
+
+        any_coco = any(plan['coco_target'] for plan in image_plans)
+        all_retained = [rp for plan in image_plans for rp in plan['retained']]
+        if is_batch:
+            note = 'Moved %d images to %s (Ctrl+Z to undo)' % (len(image_paths), dest_dir)
+            if any_coco:
+                note += ' — COCO dataset entry left in place; boxes were not moved'
+        elif any_coco:
             note = ('Moved to %s — COCO dataset entry left in place; '
                     'boxes were not moved (Ctrl+Z to undo)' % dest_dir)
-        elif len(moves) > 1 or retained_paths:
+        elif len(moves) > 1 or all_retained:
             note = 'Moved to %s  (Ctrl+Z to undo)' % dest_dir
         else:
             note = 'Moved to %s — no label file found to move (Ctrl+Z to undo)' % dest_dir
-        for path in retained_paths:
+        for path in all_retained:
             note += ' — label left at %s' % path
-        if dictionary_warning:
-            note += ' — ' + dictionary_warning
+        for dw in dict_warnings:
+            note += ' — ' + dw
+        if wal_warning:
+            note += wal_warning
 
-        # 목록 새로고침 + 다음 이미지 (delete_image 패턴)
-        # reset_active_learning=False: g/b 자체가 우선순위 정렬 큐를 순회하는
-        # 정상적인 방법이므로, 이 새로고침이 매번 정렬/점수를 지워버리면 안 된다.
-        self.import_dir_images(self.last_open_dir, reset_active_learning=False, already_confirmed=True, index=idx)
-        # load_file()이 "Loaded ..."로 위 메시지를 덮어쓴다 — 마지막에 다시 알린다.
-        # (COCO 공지는 사용자가 반드시 봐야 하는 정보다.)
+        self._remove_images_from_list(selected_set, next_index=first_idx)
         self.status(note)
+
+    def _classify_batch_images(self, target, image_paths):
+        self._execute_classify_plan(target, image_paths, is_batch=True)
+
+    def classify_current_image(self, target, _value=False):
+        """현재 이미지(또는 다중 선택된 이미지들)와 라벨 파일을 '<현재폴더>_<target>' 형제 폴더로 옮긴다."""
+        selected = self._selected_classify_images()
+        if len(selected) > 1 and self.last_open_dir:
+            self._classify_batch_images(target, selected)
+            return
+        if self.file_path is None:
+            return
+        self._execute_classify_plan(target, [self.file_path], is_batch=False)
 
     def undo_classify(self, _value=False):
         """가장 최근 good/bad 분류 이동을 취소하고 파일들을 원위치로 되돌린다."""
@@ -3417,18 +4438,44 @@ class MainWindow(QMainWindow, WindowMixin):
             return
 
         moves = self.classify_history[-1]
+        if moves.unresolved:
+            details = '\n'.join('- %s / %s (%s)' % (u['dest'], u['src'], u['reason']) for u in moves.unresolved)
+            self.error_message('Undo blocked', escape(
+                'Resolve the following items manually before undoing:\n' + details, quote=False))
+            return
+        if not moves:
+            self.error_message('Undo failed', 'No recoverable files recorded in classify history.')
+            return
+
         image_dest, image_original = moves[0]
 
         def preflight():
+            if _chain_has_symlink_or_reparse(moves.source_dir) is not None:
+                raise OSError('Symlink or reparse point in source directory: %s' % moves.source_dir)
+            if _chain_has_symlink_or_reparse(moves.dest_dir) is not None:
+                raise OSError('Symlink or reparse point in destination directory: %s' % moves.dest_dir)
+            if not os.path.isdir(moves.source_dir) or not os.path.isdir(moves.dest_dir):
+                raise OSError('Recorded source or destination directory is missing.')
             pending = []
             for dest_path, original_path in moves:
-                # A previous undo attempt may already have restored this file.
-                if dest_path in moves.undo_attempted and _classify_move_restored(dest_path, original_path):
+                dst_err = _validate_dir_binding(dest_path, moves.dest_dir)
+                if dst_err is not None:
+                    raise OSError(dst_err)
+                bound_src_root = moves.source_root_for(original_path)
+                src_err = _validate_dir_binding(original_path, bound_src_root)
+                if src_err is not None:
+                    raise OSError(src_err)
+                fp = moves.fingerprints.get(dest_path)
+                if not _is_valid_fp(fp):
+                    raise OSError('Missing or invalid recorded fingerprint for: %s' % dest_path)
+                if dest_path in moves.undo_attempted and _classify_move_restored(dest_path, original_path, fp):
                     continue
                 if os.path.lexists(original_path):
                     raise FileExistsError('Original path already exists: %s' % original_path)
-                if not os.path.isfile(dest_path):
-                    raise OSError('Moved file missing or unreadable: %s' % dest_path)
+                if not _is_regular_non_symlink(dest_path):
+                    raise OSError('Moved file missing or not a regular file: %s' % dest_path)
+                if not _matches_fingerprint(dest_path, fp):
+                    raise OSError('Moved file content no longer matches recorded fingerprint: %s' % dest_path)
                 pending.append((dest_path, original_path))
             return pending
 
@@ -3437,58 +4484,91 @@ class MainWindow(QMainWindow, WindowMixin):
             if self.dirty:
                 if not self.may_continue():
                     return
-                # Saving or waiting for the prompt can change the paths.
+                self.set_clean()
                 pending = preflight()
         except OSError as error:
-            self.error_message('Undo failed', 'Could not restore files: %s' % error)
+            self.error_message('Undo failed', escape('Could not restore files: %s' % error, quote=False))
+            return
+
+        # Persist undoing WAL checkpoint BEFORE moving any file.
+        moves.state = 'undoing'
+        try:
+            self._persist_classify_history(self.classify_history)
+        except Exception as error:
+            moves.state = 'committed'
+            self.error_message('Undo failed', escape(
+                'Could not persist undo journal before moving files: %s' % error, quote=False))
             return
 
         failure = None
+        restored_originals = []
         for dest_path, original_path in pending:
-            restore_started = False
+            moves.undo_attempted.add(dest_path)
             try:
-                if not os.path.isfile(dest_path):
-                    raise OSError('Moved file missing or unreadable: %s' % dest_path)
+                self._persist_classify_history(self.classify_history)
+            except Exception as error:
+                failure = 'Could not persist undo checkpoint for "%s": %s' % (dest_path, error)
+                break
+            try:
                 os.makedirs(os.path.dirname(original_path), exist_ok=True)
-                if os.path.lexists(original_path):
-                    raise FileExistsError('Original path already exists: %s' % original_path)
-                moves.undo_attempted.add(dest_path)
-                restore_started = True
-                shutil.move(dest_path, original_path)
-                if not _classify_move_restored(dest_path, original_path):
+                _move_file_exclusive(dest_path, original_path, expected_fp=moves.fingerprints[dest_path])
+                if not _classify_move_restored(dest_path, original_path, moves.fingerprints[dest_path]):
                     raise OSError('File was not fully restored: %s' % original_path)
+                restored_originals.append(original_path)
             except Exception as error:
                 failure = str(error)
-                # A failed copy can leave a partial original while the classified file survives.
-                if restore_started and os.path.isfile(dest_path) and os.path.isfile(original_path):
-                    try:
-                        os.remove(original_path)
-                    except OSError as cleanup_error:
-                        failure += '\nCould not remove partial restore: %s' % cleanup_error
                 break
 
+        # Collect image originals for incremental re-insertion into the open folder.
+        img_dest_set = set(moves.image_destinations)
+        restored_images = [
+            src for dst, src in moves
+            if dst in img_dest_set and _classify_move_restored(dst, src, moves.fingerprints.get(dst))
+        ]
+        preserve_curr = self.dirty
+
         if failure is not None:
-            if self.last_open_dir:
-                restored = _classify_move_restored(image_dest, image_original)
-                self.import_dir_images(self.last_open_dir, reset_active_learning=False, already_confirmed=True,
-                                       preferred_path=image_original if restored else self.file_path)
-            self.error_message('Undo failed',
-                               'Could not fully restore: %s\n'
-                               'Some files may be partially restored — retry undo (Ctrl+Z) '
-                               'or check the _good/_bad folders.' % failure)
+            if self.last_open_dir and restored_images:
+                self._insert_images_into_list(
+                    restored_images,
+                    preferred_path=restored_images[0],
+                    preserve_current=preserve_curr,
+                )
+            self.error_message('Undo failed', escape(
+                'Could not fully restore: %s\n'
+                'Some files may be partially restored — retry undo (Ctrl+Z) '
+                'or check the destination folder.' % failure,
+                quote=False,
+            ))
             dictionary_note = _cleanup_classify_dictionary(moves, restored=False)
             if dictionary_note:
                 self.status(dictionary_note)
+            self._update_triage_stats()
             return
 
         self.classify_history.pop()
-        dictionary_note = _cleanup_classify_dictionary(moves, restored=True)
+        if moves.target and self.last_open_dir and os.path.normcase(os.path.abspath(moves.source_dir)) == os.path.normcase(os.path.abspath(self.last_open_dir)):
+            self._triage_counts[moves.target] = max(0, self._triage_counts.get(moves.target, 0) - moves.image_count)
 
+        wal_warning = ''
+        try:
+            self._persist_classify_history(self.classify_history)
+        except Exception as error:
+            wal_warning = 'Warning: could not update classify journal after undo: %s' % error
+
+        dictionary_note = _cleanup_classify_dictionary(moves, restored=True)
         if self.last_open_dir:
-            self.import_dir_images(self.last_open_dir, reset_active_learning=False, already_confirmed=True,
-                                   preferred_path=image_original)
-        self.status(' '.join(filter(None, ('Undo: restored %s' % os.path.basename(image_original),
-                                           dictionary_note))))
+            self._insert_images_into_list(
+                restored_images or [image_original],
+                preferred_path=(restored_images[0] if restored_images else image_original),
+                preserve_current=preserve_curr,
+            )
+        self._update_triage_stats()
+        if len(restored_images) > 1:
+            msg = 'Undo: restored %d images' % len(restored_images)
+        else:
+            msg = 'Undo: restored %s' % os.path.basename(restored_images[0] if restored_images else image_original)
+        self.status(' '.join(filter(None, (msg, dictionary_note, wal_warning))))
 
     def create_classify_actions(self):
         """self.classify_targets의 (단축키, 폴더이름) 쌍마다 QAction을 만든다.
@@ -3567,8 +4647,10 @@ class MainWindow(QMainWindow, WindowMixin):
             self.error_message('Error saving settings', escape(str(error)))
             return
         self.settings.data = data
+        self._committed_settings_data = data.copy()
         self.classify_targets = targets
         self.rebuild_classify_actions()
+        self._update_triage_stats()
 
     def rebuild_classify_actions(self):
         """카테고리 편집 후 메뉴/단축키/onLoadActive를 재구성한다(재시작 불필요)."""
