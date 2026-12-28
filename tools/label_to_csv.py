@@ -10,7 +10,6 @@ Time: 2021.02.06
 
 import os
 import argparse
-import codecs
 
 import pandas as pd
 
@@ -186,7 +185,7 @@ if __name__ == "__main__":
 
     # Load in the defined classes
     if os.path.exists(args["classes"]) is True:
-        with codecs.open(args["classes"], 'r', 'utf-8-sig') as f:
+        with open(args["classes"], 'r', encoding='utf-8-sig', newline='') as f:
             for line in f:
                 class_labels.append(line.rstrip('\r\n'))
     else:  # Exit if errors occurred

@@ -22,21 +22,10 @@ from itertools import chain
 # process to a current msvcp140.dll so onnxruntime can load alongside Qt.
 import libs.msvc_runtime  # noqa: F401
 
-try:
-    from PyQt5 import sip
-    from PyQt5.QtGui import *
-    from PyQt5.QtCore import *
-    from PyQt5.QtWidgets import *
-except ImportError:
-    import sip
-    # needed for py3+qt4
-    # Ref:
-    # http://pyqt.sourceforge.net/Docs/PyQt4/incompatible_apis.html
-    # http://stackoverflow.com/questions/21217399/pyqt4-qtcore-qvariant-object-instead-of-a-string
-    if sys.version_info.major >= 3:
-        sip.setapi('QVariant', 2)
-    from PyQt4.QtGui import *
-    from PyQt4.QtCore import *
+from PyQt5 import sip
+from PyQt5.QtGui import *
+from PyQt5.QtCore import *
+from PyQt5.QtWidgets import *
 
 from libs.combobox import ComboBox
 from libs.default_label_combobox import DefaultLabelComboBox
@@ -65,7 +54,6 @@ from libs.coco_io import (COCOBindingError, COCOBoxEdit, COCOReader, COCOSaveReq
                           _safe_finite_float, is_coco_json, is_simple_polygon, load_coco_dataset, resolve_coco_output)
 from libs.inference.service import InferenceService
 from libs.assist.controller import AssistController
-from libs.ustr import ustr
 from libs.hashableQListWidgetItem import HashableQListWidgetItem
 
 __appname__ = 'labelImg'
@@ -127,7 +115,7 @@ _AnnotationLookup = namedtuple('_AnnotationLookup', 'selected candidates masked 
 
 
 def _path_key(path):
-    return os.path.normcase(os.path.abspath(ustr(path)))
+    return os.path.normcase(os.path.abspath(path))
 
 
 def _annotation_key(path):
@@ -183,17 +171,17 @@ def _path_is_within(path, root):
 
 def annotation_stems(image_path, image_root, save_dir):
     """Return the primary stem and any distinct flat legacy stem."""
-    image_path = os.path.abspath(ustr(image_path))
+    image_path = os.path.abspath(image_path)
     if not save_dir:
         return os.path.splitext(image_path)[0], None
 
-    save_dir = os.path.abspath(ustr(save_dir))
+    save_dir = os.path.abspath(save_dir)
     flat = os.path.join(save_dir, os.path.splitext(os.path.basename(image_path))[0])
     if not image_root or not _path_is_within(image_path, image_root):
         return flat, None
 
     try:
-        relative = os.path.relpath(image_path, os.path.abspath(ustr(image_root)))
+        relative = os.path.relpath(image_path, os.path.abspath(image_root))
     except ValueError:
         return flat, None
     primary = os.path.join(save_dir, os.path.splitext(relative)[0])
@@ -1352,7 +1340,7 @@ def _same_existing_file(left, right):
 
 def _sharing_images(image_path, sidecar, scanned_images, image_root, save_dir):
     """Map the keys of same-stem images sharing this sidecar to their display paths."""
-    image_path = os.path.abspath(ustr(image_path))
+    image_path = os.path.abspath(image_path)
     image = _path_key(image_path)
     directory = os.path.dirname(image_path)
     stem = os.path.splitext(os.path.basename(image))[0].casefold()
@@ -1435,7 +1423,7 @@ def resolve_annotation_sidecar(image_path, scanned_images, image_root, save_dir,
     primary, legacy = annotation_stems(image_path, image_root, save_dir)
     stem = os.path.basename(primary).casefold()
     scanned_owners = (shared_stem_index.get(stem, {}) if shared_stem_index is not None else
-                      {_path_key(path): ustr(path) for path in scanned_images
+                      {_path_key(path): path for path in scanned_images
                        if os.path.splitext(os.path.basename(_path_key(path)))[0].casefold() == stem})
     eligible = []
     for candidate in _sidecar_slots(primary, 'primary'):
@@ -1458,7 +1446,7 @@ def resolve_annotation_sidecar(image_path, scanned_images, image_root, save_dir,
     stem = os.path.normcase(os.path.basename(legacy))
     if stem_index is None:
         owners = {_path_key(path) for path in scanned_images
-                  if os.path.normcase(os.path.splitext(os.path.basename(ustr(path)))[0]) == stem}
+                  if os.path.normcase(os.path.splitext(os.path.basename(path))[0]) == stem}
     else:
         owners = stem_index.get(stem, set())
     unique_owner = owners == {_path_key(image_path)}
@@ -2020,13 +2008,8 @@ class MainWindow(QMainWindow, WindowMixin):
         # Add Chris
         self.difficult = False
 
-        # Fix the compatible issue for qt4 and qt5. Convert the QStringList to python list
         if settings.get(SETTING_RECENT_FILES):
-            if have_qstring():
-                recent_file_qstring_list = settings.get(SETTING_RECENT_FILES)
-                self.recent_files = [ustr(i) for i in recent_file_qstring_list]
-            else:
-                self.recent_files = recent_file_qstring_list = settings.get(SETTING_RECENT_FILES)
+            self.recent_files = settings.get(SETTING_RECENT_FILES)
 
         size = settings.get(SETTING_WIN_SIZE, QSize(600, 500))
         position = QPoint(0, 0)
@@ -2038,8 +2021,8 @@ class MainWindow(QMainWindow, WindowMixin):
                 break
         self.resize(size)
         self.move(position)
-        save_dir = ustr(settings.get(SETTING_SAVE_DIR, None))
-        self.last_open_dir = ustr(settings.get(SETTING_LAST_OPEN_DIR, None))
+        save_dir = settings.get(SETTING_SAVE_DIR, None)
+        self.last_open_dir = settings.get(SETTING_LAST_OPEN_DIR, None)
         if self.default_save_dir is None and save_dir is not None and os.path.exists(save_dir):
             self.default_save_dir = save_dir
             self.statusBar().showMessage('%s started. Annotation will be saved to %s' %
@@ -2167,7 +2150,7 @@ class MainWindow(QMainWindow, WindowMixin):
         """Index image ownership and YOLO output candidates for this scan."""
         save_root = self.default_save_dir or self.dir_name
         if save_root:
-            save_root = os.path.abspath(ustr(save_root))
+            save_root = os.path.abspath(save_root)
         roots = (self.dir_name, self.default_save_dir)
         cached = self._annotation_scan_cache
         if cached is not None and cached[0] is self.m_img_list and cached[1] == roots:
@@ -2183,9 +2166,9 @@ class MainWindow(QMainWindow, WindowMixin):
         for path in self.m_img_list or ():
             image_key = _path_key(path)
             image_keys.add(image_key)
-            name = os.path.splitext(os.path.basename(ustr(path)))[0]
+            name = os.path.splitext(os.path.basename(path))[0]
             stem_index.setdefault(os.path.normcase(name), set()).add(image_key)
-            shared_stem_index.setdefault(name.casefold(), {}).setdefault(image_key, ustr(path))
+            shared_stem_index.setdefault(name.casefold(), {}).setdefault(image_key, path)
             sidecar_stems[image_key] = annotation_stems(path, *roots)
             stem, _ = sidecar_stems[image_key]
             dictionary = os.path.join(os.path.dirname(stem), 'classes.txt')
@@ -2206,14 +2189,14 @@ class MainWindow(QMainWindow, WindowMixin):
 
     def yolo_dataset_classes_context(self, image_path, annotation_path):
         """Supply dictionary locations and potential orphans for a YOLO save."""
-        annotation_dir = os.path.dirname(os.path.abspath(ustr(annotation_path)))
+        annotation_dir = os.path.dirname(os.path.abspath(annotation_path))
         save_root = self.default_save_dir or self.dir_name
         scan = self._annotation_scan()
         governed = (self.dir_name and _path_key(image_path) in scan.image_keys
                     and _path_is_within(image_path, self.dir_name)
                     and _path_is_within(annotation_path, save_root))
         if governed:
-            root = os.path.abspath(ustr(save_root))
+            root = os.path.abspath(save_root)
             return dict(dataset_classes_paths=scan.dictionaries,
                         root_classes_path=os.path.join(root, 'classes.txt'),
                         orphan_annotation_paths=scan.governed_orphans)
@@ -2252,7 +2235,7 @@ class MainWindow(QMainWindow, WindowMixin):
             base_dir = os.path.dirname(reference_path) if reference_path else None
         if not base_dir:
             return None
-        return os.path.join(ustr(base_dir), COCO_DEFAULT_DATASET_NAME)
+        return os.path.join(base_dir, COCO_DEFAULT_DATASET_NAME)
 
     def batch_annotation_target(self, image_path):
         """Resolve ``(target_path, existing_reason)`` for safe batch auto-labeling.
@@ -2275,7 +2258,7 @@ class MainWindow(QMainWindow, WindowMixin):
         seen_coco_keys = set()
         raw_coco_paths = [coco_target]
         if self.default_save_dir:
-            raw_coco_paths.append(os.path.join(ustr(self.default_save_dir), COCO_DEFAULT_DATASET_NAME))
+            raw_coco_paths.append(os.path.join(self.default_save_dir, COCO_DEFAULT_DATASET_NAME))
         image_dir = os.path.dirname(image_path)
         if image_dir:
             raw_coco_paths.append(os.path.join(image_dir, COCO_DEFAULT_DATASET_NAME))
@@ -2765,7 +2748,7 @@ class MainWindow(QMainWindow, WindowMixin):
     def annotation_save_target(self, path):
         if self.label_file_format == LabelFileFormat.COCO:
             return self.coco_dataset_target()
-        path = ustr(path)
+        path = path
         suffix = SIDECAR_EXTENSIONS.get(self.label_file_format)
         return path + suffix if suffix and not path.lower().endswith(suffix) else path
 
@@ -3404,7 +3387,7 @@ class MainWindow(QMainWindow, WindowMixin):
         """Load the specified file, or the last opened file if None."""
         if file_path is None:
             file_path = self.settings.get(SETTING_FILENAME)
-        file_path = os.path.abspath(ustr(file_path)) if file_path else None
+        file_path = os.path.abspath(file_path) if file_path else None
         if file_path and os.path.splitext(file_path)[1].lower() in SIDECAR_EXTENSIONS.values():
             self.error_message('Error opening file',
                                'Choose an image file. Use Open Annotation or Import COCO for labels.')
@@ -3701,7 +3684,7 @@ class MainWindow(QMainWindow, WindowMixin):
         settings[SETTING_RECENT_FILES] = self.recent_files
         settings[SETTING_ADVANCE_MODE] = not self._beginner
         if self.default_save_dir and os.path.exists(self.default_save_dir):
-            settings[SETTING_SAVE_DIR] = ustr(self.default_save_dir)
+            settings[SETTING_SAVE_DIR] = self.default_save_dir
         else:
             settings[SETTING_SAVE_DIR] = ''
 
@@ -3761,20 +3744,20 @@ class MainWindow(QMainWindow, WindowMixin):
             for file in files:
                 if file.lower().endswith(extensions):
                     relative_path = os.path.join(root, file)
-                    path = ustr(os.path.abspath(relative_path))
+                    path = os.path.abspath(relative_path)
                     images.append(path)
         natural_sort(images, key=lambda x: x.lower())
         return images
 
     def change_save_dir_dialog(self, _value=False, *, reload_annotations=True):
         if self.default_save_dir is not None:
-            path = ustr(self.default_save_dir)
+            path = self.default_save_dir
         else:
             path = '.'
 
-        dir_path = ustr(QFileDialog.getExistingDirectory(self,
+        dir_path = QFileDialog.getExistingDirectory(self,
                                                          '%s - Save annotations to the directory' % __appname__, path,  QFileDialog.ShowDirsOnly
-                                                         | QFileDialog.DontResolveSymlinks))
+                                                         | QFileDialog.DontResolveSymlinks)
 
         if not dir_path:
             return False
@@ -3821,7 +3804,7 @@ class MainWindow(QMainWindow, WindowMixin):
                 self._annotation_choices = []
             return True
 
-        path = os.path.dirname(ustr(self.file_path))
+        path = os.path.dirname(self.file_path)
         if self.label_file_format == LabelFileFormat.PASCAL_VOC:
             format_ = LabelFileFormat.PASCAL_VOC
             caption = '%s - Choose a xml file' % __appname__
@@ -3835,7 +3818,7 @@ class MainWindow(QMainWindow, WindowMixin):
 
         filename, _ = QFileDialog.getOpenFileName(self, caption, path, filters)
         if filename:
-            return self._load_annotation(ustr(filename), format_, self.file_path, from_dialog=True)
+            return self._load_annotation(filename, format_, self.file_path, from_dialog=True)
 
 
     def open_dir_dialog(self, _value=False, dir_path=None, silent=False):
@@ -3849,11 +3832,11 @@ class MainWindow(QMainWindow, WindowMixin):
         else:
             default_open_dir_path = os.path.dirname(self.file_path) if self.file_path else '.'
         if silent != True:
-            target_dir_path = ustr(QFileDialog.getExistingDirectory(self,
+            target_dir_path = QFileDialog.getExistingDirectory(self,
                                                                     '%s - Open Directory' % __appname__, default_open_dir_path,
-                                                                    QFileDialog.ShowDirsOnly | QFileDialog.DontResolveSymlinks))
+                                                                    QFileDialog.ShowDirsOnly | QFileDialog.DontResolveSymlinks)
         else:
-            target_dir_path = ustr(default_open_dir_path)
+            target_dir_path = default_open_dir_path
         if not target_dir_path or not self.may_continue():
             return
         # 임포트 전에 라벨 저장/조회 폴더부터 확정해야 첫 이미지의 XML을 올바른
@@ -4029,7 +4012,7 @@ class MainWindow(QMainWindow, WindowMixin):
     def open_file(self, _value=False):
         if not self.may_continue():
             return
-        path = os.path.dirname(ustr(self.file_path)) if self.file_path else '.'
+        path = os.path.dirname(self.file_path) if self.file_path else '.'
         filters = 'Image files (%s)' % ' '.join('*' + ext for ext in _image_extensions())
         filename, _ = QFileDialog.getOpenFileName(self, '%s - Choose Image file' % __appname__, path, filters)
         if filename:
@@ -4074,7 +4057,7 @@ class MainWindow(QMainWindow, WindowMixin):
         dlg.setOption(QFileDialog.DontUseNativeDialog, False)
         dlg.setOption(QFileDialog.DontConfirmOverwrite)
         if dlg.exec_():
-            full_file_path = ustr(dlg.selectedFiles()[0])
+            full_file_path = dlg.selectedFiles()[0]
             if remove_ext:
                 return os.path.splitext(full_file_path)[0]  # Return file path without the extension.
             else:
@@ -6321,7 +6304,7 @@ class MainWindow(QMainWindow, WindowMixin):
             self, '%s - Choose a COCO dataset json' % __appname__, path, filters)
         if not filename:
             return
-        filename = ustr(filename)
+        filename = filename
 
         candidate = self._read_explicit_annotation(filename, LabelFileFormat.COCO, self.file_path)
         if candidate.read is None:
@@ -6353,7 +6336,7 @@ class MainWindow(QMainWindow, WindowMixin):
             QFileDialog.DontConfirmOverwrite)
         if not filename:
             return
-        filename = ustr(filename)
+        filename = filename
         if filename[-5:].lower() != JSON_EXT:
             filename += JSON_EXT
 

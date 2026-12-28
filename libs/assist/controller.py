@@ -25,15 +25,10 @@ import logging
 import os
 from contextlib import contextmanager
 
-try:
-    from PyQt5.QtCore import QObject, Qt, QTimer, pyqtSlot
-    from PyQt5.QtGui import QColor, QImageReader
-    from PyQt5.QtWidgets import (QHBoxLayout, QLabel, QListWidgetItem, QSlider,
-                                 QWidget, QWidgetAction)
-except ImportError:  # pragma: no cover - the app's PyQt4 fallback path
-    from PyQt4.QtCore import QObject, Qt, QTimer, pyqtSlot
-    from PyQt4.QtGui import (QColor, QHBoxLayout, QImageReader, QLabel,
-                             QListWidgetItem, QSlider, QWidget, QWidgetAction)
+from PyQt5.QtCore import QObject, Qt, QTimer, pyqtSlot
+from PyQt5.QtGui import QColor, QImageReader
+from PyQt5.QtWidgets import (QHBoxLayout, QLabel, QListWidgetItem, QSlider,
+                             QWidget, QWidgetAction)
 
 from libs.assist.batch_label import has_existing_annotation, write_auto_labels
 from libs.assist.suggestion import (detection_to_shape, mask_to_shape,

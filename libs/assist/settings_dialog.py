@@ -7,15 +7,10 @@ path(s) and hands them to ``AssistController.apply_model_settings``, which owns
 every actual decision (validate, persist, rebuild the backend live).
 """
 
-try:
-    from PyQt5.QtWidgets import (QComboBox, QDialog, QDialogButtonBox,
-                                 QFileDialog, QFormLayout, QHBoxLayout,
-                                 QLabel, QLineEdit, QPushButton, QVBoxLayout,
-                                 QWidget)
-except ImportError:  # pragma: no cover - the app's PyQt4 fallback path
-    from PyQt4.QtGui import (QComboBox, QDialog, QDialogButtonBox,
-                             QFileDialog, QFormLayout, QHBoxLayout, QLabel,
-                             QLineEdit, QPushButton, QVBoxLayout, QWidget)
+from PyQt5.QtWidgets import (QComboBox, QDialog, QDialogButtonBox,
+                             QFileDialog, QFormLayout, QHBoxLayout,
+                             QLabel, QLineEdit, QPushButton, QVBoxLayout,
+                             QWidget)
 
 from libs.assist.controller import ModelSettingsError
 

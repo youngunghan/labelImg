@@ -1,0 +1,50 @@
+import ast
+from pathlib import Path
+
+from libs import utils
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def _runtime_py_files():
+    return [ROOT / 'labelImg.py', *sorted((ROOT / 'libs').rglob('*.py'))]
+
+
+def test_ustr_module_removed():
+    assert not (ROOT / 'libs' / 'ustr.py').exists()
+
+
+def test_no_pyqt4_ustr_or_sip_setapi_in_runtime():
+    for path in _runtime_py_files():
+        source = path.read_text(encoding='utf-8')
+        tree = ast.parse(source, filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    assert not alias.name.startswith('PyQt4'), path
+                    assert alias.name != 'libs.ustr', path
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                assert not node.module.startswith('PyQt4'), path
+                assert node.module != 'libs.ustr', path
+            elif isinstance(node, ast.Attribute) and node.attr == 'setapi':
+                if isinstance(node.value, ast.Name) and node.value.id == 'sip':
+                    raise AssertionError(f'sip.setapi found in {path}')
+        assert 'PyQt4' not in source, path
+
+
+def test_utils_py2_qt4_helpers_removed_and_trimmed_works():
+    for name in ('have_qstring', 'util_qt_strlistclass', 'QT5'):
+        assert not hasattr(utils, name), name
+    assert utils.trimmed('  hello  ') == 'hello'
+
+
+def test_label_to_csv_classes_reader_handles_bom_and_newlines(tmp_path):
+    csv_source = (ROOT / 'tools' / 'label_to_csv.py').read_text(encoding='utf-8')
+    assert 'codecs' not in csv_source
+    assert "encoding='utf-8-sig', newline=''" in csv_source
+    for ending in ('\n', '\r\n', '\r'):
+        classes = tmp_path / 'classes.txt'
+        classes.write_bytes(('\ufeffcat' + ending + 'dog' + ending).encode('utf-8'))
+        with open(classes, 'r', encoding='utf-8-sig', newline='') as f:
+            labels = [line.rstrip('\r\n') for line in f]
+        assert labels == ['cat', 'dog']

@@ -40,14 +40,9 @@ from collections import OrderedDict, deque
 
 from .types import SegPrompt
 
-try:
-    from PyQt5.QtCore import (QMetaObject, QObject, QRunnable, Qt, QThread,
-                              QThreadPool, QTimer, pyqtSignal, pyqtSlot)
-    from PyQt5.QtGui import QImage
-except ImportError:  # pragma: no cover - the app's PyQt4 fallback path
-    from PyQt4.QtCore import (QMetaObject, QObject, QRunnable, Qt, QThread,
-                              QThreadPool, QTimer, pyqtSignal, pyqtSlot)
-    from PyQt4.QtGui import QImage
+from PyQt5.QtCore import (QMetaObject, QObject, QRunnable, Qt, QThread,
+                          QThreadPool, QTimer, pyqtSignal, pyqtSlot)
+from PyQt5.QtGui import QImage
 
 __all__ = [
     'InferenceService',

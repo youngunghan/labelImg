@@ -8,17 +8,9 @@ and execute "pyrcc5 ../resources.qrc -o resources.py" in the libs directory
 import codecs
 import re
 import os
-import sys
 import locale
-from libs.ustr import ustr
 
-try:
-    from PyQt5.QtCore import *
-except ImportError:
-    if sys.version_info.major >= 3:
-        import sip
-        sip.setapi('QVariant', 2)
-    from PyQt4.QtCore import *
+from PyQt5.QtCore import *
 
 
 _LOCALE_TAG_RE = re.compile(r'^[A-Za-z]{2,3}(?:[_-](?:[A-Za-z]{2,4}|\d{3}))*$')
@@ -133,7 +125,7 @@ class StringBundle:
                 text = QTextStream(f)
                 text.setCodec("UTF-8")
                 while not text.atEnd():
-                    line = ustr(text.readLine())
+                    line = text.readLine()
                     stripped = line.strip()
                     if not stripped or stripped.startswith('#') or PROP_SEPERATOR not in line:
                         continue

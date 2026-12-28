@@ -132,24 +132,6 @@ PyPIから入手する（Python 3以降のみ）
     labelImg
     labelImg [IMAGE_PATH] [PRE-DEFINED CLASS FILE]
 
-Dockerの場合
-~~~~~~~~~~~~~~~~~
-.. code:: shell
-
-    docker run -it \
-    --user $(id -u) \
-    -e DISPLAY=unix$DISPLAY \
-    --workdir=$(pwd) \
-    --volume="/home/$USER:/home/$USER" \
-    --volume="/etc/group:/etc/group:ro" \
-    --volume="/etc/passwd:/etc/passwd:ro" \
-    --volume="/etc/shadow:/etc/shadow:ro" \
-    --volume="/etc/sudoers.d:/etc/sudoers.d:ro" \
-    -v /tmp/.X11-unix:/tmp/.X11-unix \
-    tzutalin/py2qt4
-
-    make qt4py2;./labelImg.py
-
 あとは`サンプル動画<https://youtu.be/nw1GexJzbCI>`__
 を見るだけです。
 
