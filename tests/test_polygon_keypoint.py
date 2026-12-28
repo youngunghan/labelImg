@@ -1153,3 +1153,94 @@ def test_sam_prompt_overlay_seam_and_mainwindow_guards(dataset, open_session, mo
     assert canvas.current is not None and canvas.current.shape_type == Shape.POLYGON
     canvas.set_create_shape_type(Shape.RECT)
     assert canvas.current is None
+
+
+def test_mainwindow_ui_create_label_save_and_rect_draft_lockout(dataset, open_session, monkeypatch):  # noqa: F811
+    import labelImg as labelimg
+
+    root, output = dataset
+    (img,) = _make_images_100(root, 'a.png')
+    target = output / 'annotations.json'
+    _write_coco_dataset(target, img, [])
+    session = open_session(root, output, format_=FORMAT_COCO)
+    w = session.window
+    canvas = w.canvas
+    _no_prompt(w, monkeypatch)
+
+    labels = iter(['poly_cls', 'pt_cls'])
+    monkeypatch.setattr(labelimg.LabelDialog, 'pop_up', lambda *a, **kw: next(labels))
+
+    # End-to-end UI polygon creation, labeling, and action restore in beginner mode
+    w.actions.createPolygon.trigger()
+    for x, y in ((10, 10), (60, 10), (35, 60)):
+        canvas.mousePressEvent(_mouse_event(QEvent.MouseButtonPress, canvas, x, y))
+        canvas.mouseReleaseEvent(_mouse_event(QEvent.MouseButtonRelease, canvas, x, y))
+    canvas.keyPressEvent(_key_event(Qt.Key_Return))
+    assert canvas.shapes[-1].shape_type == Shape.POLYGON
+    assert canvas.shapes[-1].label == 'poly_cls'
+    assert w.label_list.count() == 1
+    assert w.actions.create.isEnabled()
+    assert w.actions.createPolygon.isEnabled()
+    assert w.actions.createPoint.isEnabled()
+
+    # End-to-end UI point creation and labeling
+    w.actions.createPoint.trigger()
+    canvas.mousePressEvent(_mouse_event(QEvent.MouseButtonPress, canvas, 70, 75))
+    canvas.mouseReleaseEvent(_mouse_event(QEvent.MouseButtonRelease, canvas, 70, 75))
+    assert canvas.shapes[-1].shape_type == Shape.POINT
+    assert canvas.shapes[-1].label == 'pt_cls'
+    assert w.label_list.count() == 2
+
+    # Save and reload via COCOReader to confirm native types and default point visibility 2
+    assert w.save_file()
+    reader = COCOReader(str(target), str(img))
+    assert reader.shape_types == ['polygon', 'point']
+    assert reader.point_visibilities == [None, 2]
+    assert [s[0] for s in reader.shapes] == ['poly_cls', 'pt_cls']
+
+    # Rectangle draft lockout in beginner mode (including saving mid-draft)
+    w.actions.create.trigger()
+    canvas.mousePressEvent(_mouse_event(QEvent.MouseButtonPress, canvas, 15, 15))
+    draft_beg = canvas.current
+    assert draft_beg is not None and draft_beg.shape_type == Shape.RECT
+    assert not w.actions.create.isEnabled()
+    assert not w.actions.createMode.isEnabled()
+    assert not w.actions.createPolygon.isEnabled()
+    assert not w.actions.createPoint.isEnabled()
+    w.set_dirty()
+    assert w.save_file()
+    assert canvas.current is draft_beg
+    assert not w.actions.create.isEnabled()
+    assert not w.actions.createMode.isEnabled()
+    assert not w.actions.createPolygon.isEnabled()
+    assert not w.actions.createPoint.isEnabled()
+    canvas.keyPressEvent(_key_event(Qt.Key_Escape))
+    assert canvas.current is None
+    assert w.actions.create.isEnabled()
+    assert w.actions.createMode.isEnabled()
+    assert w.actions.createPolygon.isEnabled()
+    assert w.actions.createPoint.isEnabled()
+
+    # Rectangle draft lockout in advanced mode (including saving mid-draft)
+    w.toggle_advanced_mode(True)
+    w.actions.createMode.trigger()
+    canvas.mousePressEvent(_mouse_event(QEvent.MouseButtonPress, canvas, 20, 20))
+    draft_adv = canvas.current
+    assert draft_adv is not None and draft_adv.shape_type == Shape.RECT
+    assert not w.actions.create.isEnabled()
+    assert not w.actions.createMode.isEnabled()
+    assert not w.actions.createPolygon.isEnabled()
+    assert not w.actions.createPoint.isEnabled()
+    w.set_dirty()
+    assert w.save_file()
+    assert canvas.current is draft_adv
+    assert not w.actions.create.isEnabled()
+    assert not w.actions.createMode.isEnabled()
+    assert not w.actions.createPolygon.isEnabled()
+    assert not w.actions.createPoint.isEnabled()
+    canvas.keyPressEvent(_key_event(Qt.Key_Escape))
+    assert canvas.current is None
+    assert w.actions.create.isEnabled()
+    assert w.actions.createMode.isEnabled()
+    assert w.actions.createPolygon.isEnabled()
+    assert w.actions.createPoint.isEnabled()
