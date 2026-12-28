@@ -4415,27 +4415,30 @@ class MainWindow(QMainWindow, WindowMixin):
         if not self.last_open_dir or not restored_paths:
             self._update_triage_stats()
             return
-        existing_keys = {os.path.normcase(os.path.abspath(p)): p for p in self.m_img_list}
+        existing_keys = {k: p for p in self.m_img_list for k in _path_match_keys(p)}
+        def _lookup(mapping, target):
+            return next((mapping[k] for k in _path_match_keys(target) if k in mapping), None) if target else None
         real_root = os.path.realpath(self.last_open_dir)
-        valid_keys = {}
         inserted = []
         for raw in restored_paths:
             path = os.path.abspath(raw)
             if not _is_regular_non_symlink(path):
                 continue
-            if not _path_is_within(os.path.realpath(path), real_root):
+            real_path = os.path.realpath(path)
+            if not _path_is_within(real_path, real_root):
                 continue
-            pkey = os.path.normcase(path)
-            valid_keys[pkey] = path
-            if pkey in existing_keys:
+            rebased = os.path.normpath(os.path.join(
+                os.path.abspath(self.last_open_dir), os.path.relpath(real_path, real_root)))
+            keys = set(_path_match_keys(path)) | set(_path_match_keys(rebased))
+            if any(k in existing_keys for k in keys):
                 continue
-            inserted.append(path)
-            existing_keys[pkey] = path
+            inserted.append(rebased)
+            for k in keys:
+                existing_keys[k] = rebased
         if not inserted:
-            active_key = os.path.normcase(os.path.abspath(self.file_path)) if self.file_path else None
             if force_reload and not preserve_current and self.file_path is not None:
-                if active_key in existing_keys:
-                    listed_active = existing_keys[active_key]
+                listed_active = _lookup(existing_keys, self.file_path)
+                if listed_active is not None:
                     self.cur_img_idx = self.m_img_list.index(listed_active)
                     self.load_file(listed_active)
                     self._select_file_list_path(listed_active)
@@ -4459,11 +4462,10 @@ class MainWindow(QMainWindow, WindowMixin):
                 if p in inserted_set:
                     self.file_list_widget.insertItem(row, p)
 
-        listed_keys = {os.path.normcase(os.path.abspath(p)): p for p in self.m_img_list}
+        listed_keys = {k: p for p in self.m_img_list for k in _path_match_keys(p)}
         if preserve_current and self.file_path is not None:
-            active_key = os.path.normcase(os.path.abspath(self.file_path))
-            if active_key in listed_keys:
-                listed_active = listed_keys[active_key]
+            listed_active = _lookup(listed_keys, self.file_path)
+            if listed_active is not None:
                 self.cur_img_idx = self.m_img_list.index(listed_active)
                 self._update_window_title_counter()
                 self._select_file_list_path(listed_active)
@@ -4471,9 +4473,8 @@ class MainWindow(QMainWindow, WindowMixin):
             return
 
         if force_reload and self.file_path is not None:
-            active_key = os.path.normcase(os.path.abspath(self.file_path))
-            if active_key in listed_keys:
-                listed_active = listed_keys[active_key]
+            listed_active = _lookup(listed_keys, self.file_path)
+            if listed_active is not None:
                 self.cur_img_idx = self.m_img_list.index(listed_active)
                 self.load_file(listed_active)
                 self._select_file_list_path(listed_active)
@@ -4484,8 +4485,7 @@ class MainWindow(QMainWindow, WindowMixin):
                 self._update_triage_stats()
                 return
 
-        pref_key = os.path.normcase(os.path.abspath(preferred_path)) if preferred_path else None
-        chosen = listed_keys[pref_key] if pref_key in listed_keys else inserted[0]
+        chosen = _lookup(listed_keys, preferred_path) or inserted[0]
         self.cur_img_idx = self.m_img_list.index(chosen)
         self.load_file(chosen)
         self._select_file_list_path(chosen)

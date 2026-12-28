@@ -4326,6 +4326,9 @@ def test_partial_rollback_dict_eviction_and_undo_alias_dest_sync(tmp_path, open_
     win.load_file(str(alias_dest / 'a.png'))
     win.undo_classify()
     assert str(alias_dest / 'a.png') not in win.m_img_list and win.file_path != str(alias_dest / 'a.png')
+    win.open_dir_dialog(dir_path=str(link / 'photos'), silent=True)
+    win._insert_images_into_list([str(a)])
+    assert len(win.m_img_list) == 1
 
 
 def test_from_record_rejects_embedded_nul_paths(tmp_path):
