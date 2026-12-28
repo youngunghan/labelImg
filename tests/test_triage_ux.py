@@ -3270,3 +3270,183 @@ def test_cleanup_classify_dictionary_refuses_delete_when_replaced_during_orphan_
     _note, failed = limg._cleanup_classify_dictionary_detailed(moves, restored=True)
     assert failed is False
     assert dict_path.read_bytes() == b'competing\n'
+
+
+# ---------------------------------------------------------------------------
+# Regression tests for Codex L3 review round 32
+# ---------------------------------------------------------------------------
+
+def test_move_file_exclusive_cleanup_halts_when_dst_replaced_during_dst_hash(tmp_path, monkeypatch):
+    import errno as errno_mod
+    src = tmp_path / 'src.bin'
+    dst = tmp_path / 'dst.bin'
+    repl = tmp_path / 'repl.bin'
+    src.write_bytes(b'orig')
+    repl.write_bytes(b'competing')
+
+    real_unlink = os.unlink
+    real_match = limg._matches_fingerprint
+    src_key = os.path.normcase(os.path.abspath(str(src)))
+    dst_key = os.path.normcase(os.path.abspath(str(dst)))
+
+    def exdev_link(_s, _d):
+        raise OSError(errno_mod.EXDEV, 'cross-device link')
+
+    def fail_src_unlink(path, *args, **kwargs):
+        if os.path.normcase(os.path.abspath(str(path))) == src_key:
+            raise OSError('unlink failed')
+        return real_unlink(path, *args, **kwargs)
+
+    state = {'dst_checks': 0}
+
+    def replace_on_cleanup_dst_hash(path, fp):
+        ok = real_match(path, fp)
+        if os.path.normcase(os.path.abspath(str(path))) == dst_key:
+            state['dst_checks'] += 1
+            # Calls 1 and 2 happen before os.unlink(src); call 3 is inside failure cleanup.
+            if state['dst_checks'] == 3:
+                os.replace(repl, dst)
+        return ok
+
+    monkeypatch.setattr(os, 'link', exdev_link)
+    monkeypatch.setattr(os, 'unlink', fail_src_unlink)
+    monkeypatch.setattr(limg, '_matches_fingerprint', replace_on_cleanup_dst_hash)
+    with pytest.raises(limg._MoveHaltError):
+        limg._move_file_exclusive(str(src), str(dst))
+    assert state['dst_checks'] >= 3
+    assert dst.read_bytes() == b'competing'
+
+
+def test_dict_cleanup_refuses_delete_when_replaced_after_fd_read(tmp_path, open_session, monkeypatch):
+    import builtins
+
+    root = tmp_path / 'photos'
+    (a,) = _make_images(root, 'a.png')
+    (root / 'classes.txt').write_bytes(b'cat\n')
+    (root / 'a.txt').write_bytes(b'0 0.5 0.5 0.4 0.4\n')
+    dest = root.with_name('photos_good')
+    dest_dict = dest / 'classes.txt'
+    repl = dest / 'classes.repl'
+
+    session = open_session(root, root)
+    win = session.window
+
+    real_open = builtins.open
+    real_os_open = os.open
+    real_close = os.close
+    dict_key = os.path.normcase(os.path.abspath(str(dest_dict)))
+    inspected_fds = set()
+
+    class _FailingWrite:
+        def __init__(self, real_fh):
+            self._fh = real_fh
+
+        def fileno(self):
+            return self._fh.fileno()
+
+        def write(self, _data):
+            raise OSError('disk full')
+
+        def flush(self):
+            return self._fh.flush()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return self._fh.__exit__(exc_type, exc, tb)
+
+    def patched_open(path, mode='r', *args, **kwargs):
+        if mode == 'xb' and os.path.normcase(os.path.abspath(str(path))) == dict_key:
+            return _FailingWrite(real_open(path, mode, *args, **kwargs))
+        return real_open(path, mode, *args, **kwargs)
+
+    def patched_os_open(path, flags, *args, **kwargs):
+        fd = real_os_open(path, flags, *args, **kwargs)
+        if os.path.normcase(os.path.abspath(str(path))) == dict_key:
+            inspected_fds.add(fd)
+        return fd
+
+    def patched_close(fd):
+        real_close(fd)
+        if fd in inspected_fds:
+            inspected_fds.discard(fd)
+            repl.write_bytes(b'competing\n')
+            os.replace(repl, dest_dict)
+
+    monkeypatch.setattr(builtins, 'open', patched_open)
+    monkeypatch.setattr(os, 'open', patched_os_open)
+    monkeypatch.setattr(os, 'close', patched_close)
+    win.classify_current_image('good')
+
+    assert a.is_file()
+    assert dest_dict.read_bytes() == b'competing\n'
+    assert len(win.classify_history) == 1
+    assert win.classify_history[0].state == 'in_progress'
+
+
+def test_clean_rollback_persists_before_rmdir_and_reconciles_missing_dest_dir(tmp_path, open_session, monkeypatch):
+    root = tmp_path / 'photos'
+    a, b = _make_images(root, 'a.png', 'b.png')
+    a_fp = _fp(a)
+    dest = root.with_name('photos_good')
+
+    session = open_session(root, root)
+    win = session.window
+    real_move = limg._move_file_exclusive
+    real_persist = win._persist_classify_history
+    real_rmdir = os.rmdir
+    events = []
+    dest_key = os.path.normcase(os.path.abspath(str(dest)))
+
+    def fail_b(src, dst, expected_fp=None):
+        if Path(src) == b:
+            raise OSError('b locked')
+        return real_move(src, dst, expected_fp=expected_fp)
+
+    def record_persist(hist):
+        events.append(('persist', len(hist)))
+        return real_persist(hist)
+
+    def record_rmdir(path, *args, **kwargs):
+        if os.path.normcase(os.path.abspath(str(path))) == dest_key:
+            events.append(('rmdir', str(path)))
+        return real_rmdir(path, *args, **kwargs)
+
+    monkeypatch.setattr(limg, '_move_file_exclusive', fail_b)
+    monkeypatch.setattr(win, '_persist_classify_history', record_persist)
+    monkeypatch.setattr(os, 'rmdir', record_rmdir)
+    _select_rows(win, [a, b])
+    win.classify_current_image('good')
+
+    assert a.is_file() and b.is_file()
+    assert not dest.exists()
+    assert not win.classify_history
+    rmdir_idx = next(i for i, e in enumerate(events) if e[0] == 'rmdir')
+    assert events[rmdir_idx - 1] == ('persist', 0)
+
+    # Also verify startup reconciliation drops an intact in_progress entry when dest_dir is absent.
+    settings_file = tmp_path / '.labelImgSettings.pkl'
+    settings_file.write_bytes(pickle.dumps({
+        SETTING_CLASSIFY_HISTORY: [{
+            'state': 'in_progress',
+            'moves': [[str(dest / 'a.png'), str(a)]],
+            'target': 'good',
+            'source_dir': str(root),
+            'dest_dir': str(dest),
+            'src_roots': {str(a): str(root)},
+            'image_count': 1,
+            'image_destinations': [str(dest / 'a.png')],
+            'fingerprints': {str(dest / 'a.png'): a_fp},
+            'undo_attempted': [],
+            'unresolved': [],
+            'copied_dictionary': None,
+        }],
+    }))
+    win2 = _open_with_settings(tmp_path, root, monkeypatch)
+    try:
+        assert not win2.classify_history
+        assert a.is_file()
+    finally:
+        win2._settings_reset_in_progress = True
+        win2.close()

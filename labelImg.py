@@ -476,6 +476,19 @@ def _move_file_exclusive(src, dst, expected_fp=None):
                     % dst
                 )
             try:
+                cur_st2 = os.lstat(dst)
+            except FileNotFoundError:
+                raise
+            except OSError as stat_err:
+                raise _MoveHaltError(
+                    'Move failed and could not re-inspect "%s" before cleanup: %s' % (dst, stat_err)
+                ) from stat_err
+            if (not stat.S_ISREG(cur_st2.st_mode)
+                    or (cur_st2.st_dev, cur_st2.st_ino) != created_dst_id):
+                raise _MoveHaltError(
+                    'Move failed and "%s" was replaced before cleanup; refusing to delete competing file.' % dst
+                )
+            try:
                 os.unlink(dst)
             except OSError as cleanup_err:
                 raise _MoveHaltError(
@@ -965,6 +978,20 @@ def _reconcile_classify_entry(entry):
     elif _chain_has_symlink_or_reparse(entry.dest_dir) is not None:
         dir_err = 'symlink/reparse in dest_dir "%s"' % entry.dest_dir
     elif not os.path.isdir(entry.source_dir) or not os.path.isdir(entry.dest_dir):
+        if (os.path.isdir(entry.source_dir)
+                and not _path_maybe_exists(entry.dest_dir)
+                and not entry.unresolved
+                and not (entry.copied_dictionary
+                         and entry.copied_dictionary.get('path')
+                         and _path_maybe_exists(entry.copied_dictionary['path']))
+                and all(
+                    (entry.state == 'in_progress'
+                     or (entry.state == 'undoing' and dst in entry.undo_attempted))
+                    and _validate_dir_binding(src, entry.source_root_for(src)) is None
+                    and _matches_fingerprint(src, entry.fingerprints.get(dst))
+                    for dst, src in entry
+                )):
+            return False, notices
         dir_err = 'missing source_dir or dest_dir'
     if dir_err is None and entry.copied_dictionary is not None:
         dict_err = _validate_copied_dict_live(
@@ -4769,9 +4796,23 @@ class MainWindow(QMainWindow, WindowMixin):
                                 rm_err = read_err
                             if rm_err is None:
                                 try:
-                                    os.remove(dict_path)
-                                except OSError as del_err:
-                                    rm_err = del_err
+                                    cur_st2 = os.lstat(dict_path)
+                                except FileNotFoundError:
+                                    cur_st2 = None
+                                except OSError as stat_err:
+                                    cur_st2 = None
+                                    rm_err = stat_err
+                                if rm_err is None and cur_st2 is not None:
+                                    if (not stat.S_ISREG(cur_st2.st_mode)
+                                            or (cur_st2.st_dev, cur_st2.st_ino) != dict_identity):
+                                        rm_err = OSError(
+                                            'dictionary file identity changed before deletion; refusing to delete'
+                                        )
+                                    else:
+                                        try:
+                                            os.remove(dict_path)
+                                        except OSError as del_err:
+                                            rm_err = del_err
                     if rm_err is not None:
                         moves.copied_dictionary['dict_owned'] = True
                         moves.copied_dictionary.pop('dict_pending', None)
@@ -4799,7 +4840,8 @@ class MainWindow(QMainWindow, WindowMixin):
                     self._persist_classify_history(self.classify_history)
                 except Exception:
                     pass
-                _cleanup_dest_dir()
+                else:
+                    _cleanup_dest_dir()
                 report_refusal(escape('Could not create "%s": %s' % (dict_path, error), quote=False))
                 return
             dict_verify_err = None
@@ -4873,12 +4915,16 @@ class MainWindow(QMainWindow, WindowMixin):
                 moves.copied_dictionary['dict_owned'] = False
                 self.classify_history = list(prior_history)
                 wal_note = ''
+                wal_persisted = False
                 try:
                     self._persist_classify_history(self.classify_history)
                 except Exception as wal_err:
                     wal_note = ' Journal cleanup failed: %s.' % wal_err
+                else:
+                    wal_persisted = True
                 if cur_dict_st is None and not _path_maybe_exists(dict_path):
-                    _cleanup_dest_dir()
+                    if wal_persisted:
+                        _cleanup_dest_dir()
                     report_refusal(escape(dict_verify_err + ' No files were moved.' + wal_note, quote=False))
                     return
                 self.error_message('Classify halted', escape(
@@ -4977,13 +5023,18 @@ class MainWindow(QMainWindow, WindowMixin):
                         moves.image_destinations = []
                         moves.image_count = 0
                         moves.state = 'in_progress'
+                        try:
+                            self._persist_classify_history(self.classify_history)
+                        except Exception:
+                            pass
                     else:
-                        _cleanup_dest_dir()
                         self.classify_history = list(prior_history)
-                    try:
-                        self._persist_classify_history(self.classify_history)
-                    except Exception:
-                        pass
+                        try:
+                            self._persist_classify_history(self.classify_history)
+                        except Exception:
+                            pass
+                        else:
+                            _cleanup_dest_dir()
                     discarded_note = ''
                     if discarded:
                         if self.file_path and os.path.isfile(self.file_path):
