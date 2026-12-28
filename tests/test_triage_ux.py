@@ -548,12 +548,28 @@ def test_startup_recovery_keeps_owned_dict_when_all_pairs_reverted(tmp_path, mon
 
     win = _open_with_settings(tmp_path, root, monkeypatch)
     try:
-        assert not win.classify_history
+        assert len(win.classify_history) == 1
+        entry = win.classify_history[0]
+        assert entry.state == 'in_progress'
+        assert list(entry) == []
+        assert entry.copied_dictionary is not None
+        assert entry.copied_dictionary['dict_owned'] is True
         assert dict_path.read_bytes() == dict_data
         assert any(
             'Kept copied dictionary' in n and 'startup recovery' in n
             for n in win._classify_startup_notices
         )
+        # Blocked while owned dictionary still exists on disk.
+        errors = []
+        monkeypatch.setattr(win, 'error_message', lambda t, m: errors.append((t, m)))
+        win.undo_classify()
+        assert errors and 'Undo blocked' in errors[-1][0]
+        assert len(win.classify_history) == 1
+
+        # Once user removes the dictionary, Ctrl+Z clears the recovery entry cleanly.
+        dict_path.unlink()
+        win.undo_classify()
+        assert not win.classify_history
     finally:
         win.dirty = False
         win.close()
@@ -695,3 +711,163 @@ def test_dict_write_error_with_failed_cleanup_retains_wal_ownership(tmp_path, mo
     finally:
         win._settings_reset_in_progress = True
         win.close()
+
+
+# ---------------------------------------------------------------------------
+# Regression tests for Codex L3 review round 2 (findings #1-#5)
+# ---------------------------------------------------------------------------
+
+def test_batch_classify_preserves_dirty_active_image_opened_outside_list(tmp_path, open_session, monkeypatch):
+    root = tmp_path / 'photos'
+    other_dir = tmp_path / 'external'
+    a, b = _make_images(root, 'a.png', 'b.png')
+    (ext_img,) = _make_images(other_dir, 'ext.png')
+    _voc_file(ext_img.with_suffix('.xml'), ext_img, 'keep')
+
+    session = open_session(root, root)
+    win = session.window
+    assert win.load_file(str(ext_img))
+    _edit(session, ['keep'], 'unsaved_ext')
+
+    # Simulate external active image outside the open directory's m_img_list.
+    win.last_open_dir = str(root)
+    win.default_save_dir = str(root)
+    win.m_img_list = [str(a), str(b)]
+    win.img_count = 2
+    win.file_list_widget.clear()
+    for p in win.m_img_list:
+        win.file_list_widget.addItem(p)
+    assert str(ext_img) not in win.m_img_list
+
+    prompts = []
+    _answer_prompt(monkeypatch, prompts, QMessageBox.Cancel)
+    _select_rows(win, [a, b])
+    win.classify_current_image('good')
+
+    assert prompts == []
+    assert win.file_path == str(ext_img)
+    assert win.dirty
+    assert _canvas_labels(win) == ['unsaved_ext']
+    assert (root.with_name('photos_good') / 'a.png').is_file()
+    assert (root.with_name('photos_good') / 'b.png').is_file()
+    assert win.m_img_list == []
+
+
+def test_partial_undo_retry_reloads_canvas_with_restored_sidecar(tmp_path, open_session, monkeypatch):
+    root = tmp_path / 'photos'
+    a, b = _make_images(root, 'a.png', 'b.png')
+    xml = a.with_suffix('.xml')
+    _voc_file(xml, a, 'car')
+
+    session = open_session(root, root)
+    win = session.window
+    _select(win, a, FORMAT_PASCALVOC)
+    win.classify_current_image('good')
+    assert not a.exists() and not xml.exists()
+
+    dest_xml = root.with_name('photos_good') / 'a.xml'
+    real_move = limg._move_file_exclusive
+    fail_once = {'active': True}
+
+    def fail_xml_once(src, dst, expected_fp=None):
+        if fail_once['active'] and Path(src) == dest_xml:
+            fail_once['active'] = False
+            raise OSError('temporary lock on xml')
+        return real_move(src, dst, expected_fp=expected_fp)
+
+    monkeypatch.setattr(limg, '_move_file_exclusive', fail_xml_once)
+    win.undo_classify()
+    assert a.is_file() and not xml.exists()
+    assert str(a) in win.m_img_list
+    assert win.file_path == str(a)
+    assert _canvas_labels(win) == []
+
+    # Retry undo: image is already listed, XML sidecar is now restored and canvas must reload.
+    win.undo_classify()
+    assert xml.is_file()
+    assert win.file_path == str(a)
+    assert _canvas_labels(win) == ['car']
+    assert not win.classify_history
+
+
+def test_undo_failed_initial_wal_checkpoint_preserves_in_progress_state(tmp_path, open_session, monkeypatch):
+    root = tmp_path / 'photos'
+    (a,) = _make_images(root, 'a.png')
+    session = open_session(root, root)
+    win = session.window
+    win.classify_current_image('good')
+    entry = win.classify_history[0]
+    entry.state = 'in_progress'
+
+    monkeypatch.setattr(win, '_persist_classify_history', lambda *_a, **_k: (_ for _ in ()).throw(OSError('disk full')))
+    win.undo_classify()
+    assert entry.state == 'in_progress'
+    assert session.errors and 'undo journal' in session.errors[-1][1].lower()
+
+
+def test_from_record_rejects_invalid_image_destinations():
+    base = os.path.abspath(os.sep + 'tmp_src')
+    dest = os.path.abspath(os.sep + 'tmp_dst')
+    img_dst = os.path.join(dest, 'a.png')
+    xml_dst = os.path.join(dest, 'a.xml')
+    rec_base = {
+        'state': 'committed',
+        'moves': [[img_dst, os.path.join(base, 'a.png')], [xml_dst, os.path.join(base, 'a.xml')]],
+        'target': 'good',
+        'source_dir': base,
+        'dest_dir': dest,
+        'image_count': 1,
+        'fingerprints': {
+            img_dst: {'size': 1, 'sha256': 'a' * 64},
+            xml_dst: {'size': 2, 'sha256': 'b' * 64},
+        },
+        'undo_attempted': [],
+        'unresolved': [],
+        'copied_dictionary': None,
+    }
+    assert limg._ClassifyMoves.from_record({**rec_base, 'image_destinations': [xml_dst]}) is None
+    assert limg._ClassifyMoves.from_record({**rec_base, 'image_destinations': [os.path.join(dest, 'ghost.png')]}) is None
+    assert limg._ClassifyMoves.from_record({**rec_base, 'image_destinations': [img_dst, img_dst]}) is None
+    assert limg._ClassifyMoves.from_record({**rec_base, 'image_destinations': [img_dst]}) is not None
+
+
+def test_batch_classify_exclusive_create_collision_rolls_back_cleanly(tmp_path, open_session, monkeypatch):
+    root = tmp_path / 'photos'
+    first, a, b = _make_images(root, 'first.png', 'a.png', 'b.png')
+    a_bytes = a.read_bytes()
+    b_bytes = b.read_bytes()
+    session = open_session(root, root)
+    win = session.window
+
+    # Earlier successful classification that must remain undoable.
+    _select(win, first)
+    win.classify_current_image('good')
+    assert len(win.classify_history) == 1
+
+    dest_b = root.with_name('photos_good') / 'b.png'
+    real_move = limg._move_file_exclusive
+
+    def inject_competing_dest(src, dst, expected_fp=None):
+        if Path(src) == b:
+            dest_b.write_bytes(b'competing-file')
+            return real_move(src, dst, expected_fp=expected_fp)
+        return real_move(src, dst, expected_fp=expected_fp)
+
+    monkeypatch.setattr(limg, '_move_file_exclusive', inject_competing_dest)
+    _select_rows(win, [a, b])
+    win.classify_current_image('good')
+
+    # Pair 1 rolled back cleanly, competing dest_b untouched, NO unresolved entry added.
+    assert a.read_bytes() == a_bytes
+    assert b.read_bytes() == b_bytes
+    assert dest_b.read_bytes() == b'competing-file'
+    assert not (root.with_name('photos_good') / 'a.png').exists()
+    assert len(win.classify_history) == 1
+    assert not win.classify_history[0].unresolved
+
+    # Earlier classification remains cleanly undoable once moving off the refused image.
+    monkeypatch.setattr(limg, '_move_file_exclusive', real_move)
+    _select(win, a)
+    win.undo_classify()
+    assert first.is_file()
+    assert not win.classify_history

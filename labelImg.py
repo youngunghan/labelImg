@@ -507,8 +507,6 @@ class _ClassifyMoves(list):
         raw_unresolved = record.get('unresolved', [])
         if not isinstance(raw_moves, list) or not isinstance(raw_unresolved, list):
             return None
-        if not raw_moves and not raw_unresolved:
-            return None
 
         raw_fps = record.get('fingerprints')
         if not isinstance(raw_fps, dict):
@@ -569,6 +567,17 @@ class _ClassifyMoves(list):
         raw_img_dests = record.get('image_destinations', [])
         if not isinstance(raw_img_dests, list) or not all(isinstance(p, str) for p in raw_img_dests):
             return None
+        valid_img_exts = _image_extensions()
+        seen_img_dests = set()
+        for p in raw_img_dests:
+            if not os.path.isabs(p):
+                return None
+            pkey = os.path.normcase(os.path.abspath(p))
+            if pkey not in seen_dst or pkey in seen_img_dests:
+                return None
+            if os.path.splitext(p)[1].lower() not in valid_img_exts:
+                return None
+            seen_img_dests.add(pkey)
         raw_attempted = record.get('undo_attempted', [])
         if not isinstance(raw_attempted, list) or not all(isinstance(p, str) for p in raw_attempted):
             return None
@@ -598,6 +607,14 @@ class _ClassifyMoves(list):
                 'size': raw_dict['size'],
                 'dict_owned': raw_dict['dict_owned'],
             }
+
+        has_owned_dict = (
+            state == 'in_progress'
+            and copied_dictionary is not None
+            and copied_dictionary['dict_owned'] is True
+        )
+        if not pairs and not unresolved and not has_owned_dict:
+            return None
 
         return cls(
             pairs,
@@ -3757,7 +3774,17 @@ class MainWindow(QMainWindow, WindowMixin):
                             reason = 'content fingerprint mismatch or non-regular file'
                         unresolved.append({'dest': dst, 'src': src, 'reason': reason})
 
+                kept_dst_keys = {os.path.normcase(os.path.abspath(d)) for d, _ in kept_pairs}
                 entry[:] = kept_pairs
+                entry.image_destinations = [
+                    d for d in entry.image_destinations
+                    if os.path.normcase(os.path.abspath(d)) in kept_dst_keys
+                ]
+                entry.image_count = len(entry.image_destinations)
+                entry.undo_attempted = {
+                    p for p in entry.undo_attempted
+                    if os.path.normcase(os.path.abspath(p)) in kept_dst_keys
+                }
                 entry.unresolved = unresolved
                 if unresolved:
                     for u in unresolved:
@@ -3774,6 +3801,9 @@ class MainWindow(QMainWindow, WindowMixin):
                             'Kept copied dictionary at "%s" after startup recovery (remove manually if unused).'
                             % dict_path
                         )
+                        if entry.copied_dictionary.get('dict_owned', False):
+                            entry.state = 'in_progress'
+                            loaded.append(entry)
             else:
                 if entry.unresolved:
                     for u in entry.unresolved:
@@ -3837,10 +3867,11 @@ class MainWindow(QMainWindow, WindowMixin):
             for row in reversed(rows_to_remove):
                 self.file_list_widget.takeItem(row)
 
-        if not removed_active and self.file_path in self.m_img_list:
-            self.cur_img_idx = self.m_img_list.index(self.file_path)
-            self._update_window_title_counter()
-            self._select_file_list_path(self.file_path)
+        if not removed_active and self.file_path is not None:
+            if self.file_path in self.m_img_list:
+                self.cur_img_idx = self.m_img_list.index(self.file_path)
+                self._update_window_title_counter()
+                self._select_file_list_path(self.file_path)
             self._update_triage_stats()
             return
 
@@ -3862,24 +3893,36 @@ class MainWindow(QMainWindow, WindowMixin):
         self._select_file_list_path(target_path)
         self._update_triage_stats()
 
-    def _insert_images_into_list(self, restored_paths, preferred_path=None, *, preserve_current=False):
+    def _insert_images_into_list(self, restored_paths, preferred_path=None, *,
+                                 preserve_current=False, force_reload=False):
         if not self.last_open_dir or not restored_paths:
             self._update_triage_stats()
             return
         existing = set(self.m_img_list)
         real_root = os.path.realpath(self.last_open_dir)
+        valid_paths = []
         inserted = []
         for raw in restored_paths:
             path = os.path.abspath(raw)
-            if path in existing:
-                continue
             if not _is_regular_non_symlink(path):
                 continue
             if not _path_is_within(os.path.realpath(path), real_root):
                 continue
+            valid_paths.append(path)
+            if path in existing:
+                continue
             inserted.append(path)
             existing.add(path)
         if not inserted:
+            if force_reload and not preserve_current:
+                chosen = (
+                    preferred_path if preferred_path in self.m_img_list
+                    else next((p for p in valid_paths if p in self.m_img_list), None)
+                )
+                if chosen is not None:
+                    self.cur_img_idx = self.m_img_list.index(chosen)
+                    self.load_file(chosen)
+                    self._select_file_list_path(chosen)
             self._update_triage_stats()
             return
 
@@ -4340,9 +4383,15 @@ class MainWindow(QMainWindow, WindowMixin):
                     return
 
                 # 3-bucket classification: reverted / recoverable / missing_or_partial (unresolved).
+                unwritten_collision = (
+                    isinstance(error, FileExistsError)
+                    and _validate_dir_binding(src_path, moves.source_root_for(src_path)) is None
+                    and _matches_fingerprint(src_path, fingerprints[dst_path])
+                )
+                pairs_to_classify = attempted[:-1] if unwritten_collision else attempted
                 recoverable = []
                 unresolved = []
-                for p_dst, p_src in attempted:
+                for p_dst, p_src in pairs_to_classify:
                     fp = fingerprints[p_dst]
                     dst_exists = os.path.lexists(p_dst)
                     src_exists = os.path.lexists(p_src)
@@ -4475,6 +4524,23 @@ class MainWindow(QMainWindow, WindowMixin):
                 'Resolve the following items manually before undoing:\n' + details, quote=False))
             return
         if not moves:
+            if moves.copied_dictionary and moves.copied_dictionary.get('dict_owned', False):
+                dpath = moves.copied_dictionary.get('path', '')
+                if not dpath or not os.path.lexists(dpath):
+                    self.classify_history.pop()
+                    try:
+                        self._persist_classify_history(self.classify_history)
+                    except Exception:
+                        pass
+                    self._update_triage_stats()
+                    self.status('Cleared resolved dictionary recovery entry.')
+                    return
+                self.error_message('Undo blocked', escape(
+                    'Owned dictionary "%s" remains on disk from an interrupted classification. '
+                    'Remove or inspect it manually, then press Ctrl+Z to clear this entry.' % dpath,
+                    quote=False,
+                ))
+                return
             self.error_message('Undo failed', 'No recoverable files recorded in classify history.')
             return
 
@@ -4520,11 +4586,12 @@ class MainWindow(QMainWindow, WindowMixin):
             return
 
         # Persist undoing WAL checkpoint BEFORE moving any file.
+        prev_state = moves.state
         moves.state = 'undoing'
         try:
             self._persist_classify_history(self.classify_history)
         except Exception as error:
-            moves.state = 'committed'
+            moves.state = prev_state
             self.error_message('Undo failed', escape(
                 'Could not persist undo journal before moving files: %s' % error, quote=False))
             return
@@ -4555,13 +4622,26 @@ class MainWindow(QMainWindow, WindowMixin):
             if dst in img_dest_set and _classify_move_restored(dst, src, moves.fingerprints.get(dst))
         ]
 
+        def _maybe_reload_active_for_restored():
+            if not restored_originals or not self.file_path or not os.path.isfile(self.file_path):
+                return
+            active_stem = os.path.normcase(os.path.splitext(os.path.basename(self.file_path))[0])
+            if self.file_path in restored_images or any(
+                os.path.normcase(os.path.splitext(os.path.basename(p))[0]) == active_stem
+                for p in restored_originals
+            ):
+                self.load_file(self.file_path)
+
         if failure is not None:
             if self.last_open_dir and restored_images:
                 self._insert_images_into_list(
                     restored_images,
                     preferred_path=restored_images[0],
                     preserve_current=False,
+                    force_reload=bool(restored_originals),
                 )
+            elif restored_originals:
+                _maybe_reload_active_for_restored()
             self.error_message('Undo failed', escape(
                 'Could not fully restore: %s\n'
                 'Some files may be partially restored — retry undo (Ctrl+Z) '
@@ -4590,7 +4670,10 @@ class MainWindow(QMainWindow, WindowMixin):
                 restored_images,
                 preferred_path=restored_images[0],
                 preserve_current=False,
+                force_reload=bool(restored_originals),
             )
+        elif restored_originals:
+            _maybe_reload_active_for_restored()
         self._update_triage_stats()
         if len(restored_images) > 1:
             msg = 'Undo: restored %d images' % len(restored_images)
