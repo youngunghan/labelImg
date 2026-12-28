@@ -1213,3 +1213,69 @@ def test_partial_batch_halt_reloads_discarded_still_present_active_image(tmp_pat
     assert win.file_path == str(b)
     assert not win.dirty
     assert _canvas_labels(win) == ['keep']
+
+
+# ---------------------------------------------------------------------------
+# Regression tests for Codex L3 review round 6 (findings #1-#3)
+# ---------------------------------------------------------------------------
+
+def test_batch_classify_refuses_dict_install_when_dest_has_orphan_yolo_label(tmp_path, open_session, monkeypatch):
+    root = tmp_path / 'photos'
+    dest = root.with_name('photos_good')
+    dest.mkdir()
+    (dest / 'orphan.txt').write_bytes(b'0 0.5 0.5 0.2 0.2\n')
+    (a,) = _make_images(root, 'a.png')
+    (root / 'classes.txt').write_bytes(b'cat\n')
+    (root / 'a.txt').write_bytes(b'0 0.5 0.5 0.4 0.4\n')
+    session = open_session(root, root)
+    win = session.window
+    monkeypatch.setattr(win, '_confirm_shared_sidecar_move', lambda *_a: True)
+    _select(win, a)
+    win.classify_current_image('good')
+    assert a.is_file()
+    assert not (dest / 'classes.txt').exists()
+    assert session.errors and 'may already use class indices' in session.errors[-1][1]
+
+
+def test_live_in_progress_undo_without_restart(tmp_path, open_session, monkeypatch):
+    root = tmp_path / 'photos'
+    a, b = _make_images(root, 'a.png', 'b.png')
+    session = open_session(root, root)
+    win = session.window
+    real_move = limg._move_file_exclusive
+
+    def halt_on_b(src, dst, expected_fp=None):
+        if Path(src) == b:
+            raise limg._MoveHaltError('halt on b')
+        return real_move(src, dst, expected_fp=expected_fp)
+
+    monkeypatch.setattr(limg, '_move_file_exclusive', halt_on_b)
+    _select_rows(win, [a, b])
+    win.classify_current_image('good')
+    monkeypatch.setattr(limg, '_move_file_exclusive', real_move)
+    assert win.classify_history[0].state == 'in_progress'
+
+    win.load_file(str(b))
+    win.undo_classify()
+    assert a.is_file() and b.is_file()
+    assert not win.classify_history
+
+
+def test_undo_failed_per_pair_checkpoint_discards_undo_attempted(tmp_path, open_session, monkeypatch):
+    root = tmp_path / 'photos'
+    (a,) = _make_images(root, 'a.png')
+    session = open_session(root, root)
+    win = session.window
+    win.classify_current_image('good')
+    moves = win.classify_history[0]
+    dst_a = moves[0][0]
+    calls = {'n': 0}
+
+    def fail_second(_hist=None):
+        calls['n'] += 1
+        if calls['n'] >= 2:
+            raise OSError('disk full')
+
+    monkeypatch.setattr(win, '_persist_classify_history', fail_second)
+    win.undo_classify()
+    assert dst_a not in moves.undo_attempted

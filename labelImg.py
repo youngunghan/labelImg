@@ -813,6 +813,126 @@ def _recheck_occupied_unresolved(entry):
     return cleared
 
 
+def _reconcile_classify_entry(entry):
+    """Reconcile an in_progress/undoing WAL entry against live filesystem state.
+
+    Returns (keep_entry, notices). Never deletes files or dictionaries.
+    """
+    notices = []
+    dir_err = None
+    if _chain_has_symlink_or_reparse(entry.source_dir) is not None:
+        dir_err = 'symlink/reparse in source_dir "%s"' % entry.source_dir
+    elif _chain_has_symlink_or_reparse(entry.dest_dir) is not None:
+        dir_err = 'symlink/reparse in dest_dir "%s"' % entry.dest_dir
+    elif not os.path.isdir(entry.source_dir) or not os.path.isdir(entry.dest_dir):
+        dir_err = 'missing source_dir or dest_dir'
+    if dir_err is None and entry.copied_dictionary is not None:
+        dict_err = _validate_copied_dict_live(
+            entry.copied_dictionary, entry.dest_dir, entry.all_move_paths())
+        if dict_err is not None and os.path.lexists(entry.copied_dictionary['path']):
+            dir_err = dict_err
+    if dir_err is not None:
+        notices.append('Unresolved classify recovery entry (%s): %s' % (entry.dest_dir, dir_err))
+        return True, notices
+
+    kept_pairs = []
+    reconciled_pair_keys = {
+        (os.path.normcase(os.path.abspath(d)), os.path.normcase(os.path.abspath(s)))
+        for d, s in entry
+    }
+    unresolved = [
+        u for u in entry.unresolved
+        if not (
+            (
+                os.path.normcase(os.path.abspath(u['dest'])),
+                os.path.normcase(os.path.abspath(u['src'])),
+            ) in reconciled_pair_keys
+            and u.get('reason', '') in _RECHECKABLE_UNRESOLVED_REASONS
+        )
+    ]
+    for dst, src in entry:
+        dst_bind_err = _validate_dir_binding(dst, entry.dest_dir)
+        src_bind_err = _validate_dir_binding(src, entry.source_root_for(src))
+        if dst_bind_err or src_bind_err:
+            unresolved.append({
+                'dest': dst,
+                'src': src,
+                'reason': dst_bind_err or src_bind_err,
+            })
+            continue
+        fp = entry.fingerprints.get(dst)
+        dst_exists = os.path.lexists(dst)
+        src_exists = os.path.lexists(src)
+        if dst_exists and not src_exists and _matches_fingerprint(dst, fp):
+            kept_pairs.append((dst, src))
+        elif src_exists and not dst_exists and _matches_fingerprint(src, fp):
+            if entry.state == 'in_progress' or (
+                    entry.state == 'undoing' and dst in entry.undo_attempted):
+                continue
+            unresolved.append({
+                'dest': dst,
+                'src': src,
+                'reason': 'source matches fingerprint without undo_attempted mark',
+            })
+        else:
+            if dst_exists and src_exists:
+                if _matches_fingerprint(dst, fp) or (
+                    _matches_fingerprint(src, fp)
+                    and (entry.state == 'in_progress'
+                         or (entry.state == 'undoing' and dst in entry.undo_attempted))
+                ):
+                    kept_pairs.append((dst, src))
+                reason = 'both source and destination exist (non-destructive retention)'
+            elif not dst_exists and not src_exists:
+                reason = 'both source and destination are missing'
+            else:
+                reason = 'content fingerprint mismatch or non-regular file'
+            unresolved.append({'dest': dst, 'src': src, 'reason': reason})
+
+    kept_dst_keys = {os.path.normcase(os.path.abspath(d)) for d, _ in kept_pairs}
+    entry[:] = kept_pairs
+    entry.image_destinations = [
+        d for d in entry.image_destinations
+        if os.path.normcase(os.path.abspath(d)) in kept_dst_keys
+    ]
+    entry.image_count = len(entry.image_destinations)
+    entry.undo_attempted = {
+        p for p in entry.undo_attempted
+        if os.path.normcase(os.path.abspath(p)) in kept_dst_keys
+    }
+    deduped_unresolved = []
+    seen_unresolved = set()
+    for u in unresolved:
+        ukey = (
+            os.path.normcase(os.path.abspath(u['dest'])),
+            os.path.normcase(os.path.abspath(u['src'])),
+            u.get('reason', ''),
+        )
+        if ukey not in seen_unresolved:
+            seen_unresolved.add(ukey)
+            deduped_unresolved.append(u)
+    entry.unresolved = deduped_unresolved
+    _recheck_occupied_unresolved(entry)
+    if entry.unresolved:
+        for u in entry.unresolved:
+            notices.append('Unresolved classify item: "%s" / "%s" (%s).'
+                           % (u['dest'], u['src'], u['reason']))
+        return True, notices
+    if kept_pairs:
+        entry.state = 'committed'
+        return True, notices
+    dict_path = entry.copied_dictionary.get('path', '') if entry.copied_dictionary else ''
+    if dict_path and os.path.lexists(dict_path):
+        notices.append(
+            'Kept copied dictionary at "%s" after startup recovery (remove manually if unused).'
+            % dict_path
+        )
+        if entry.copied_dictionary.get('dict_owned', False):
+            entry.state = 'in_progress'
+            return True, notices
+    return False, notices
+
+
 def _cleanup_classify_dictionary(moves, restored):
     if moves.copied_dictionary is None:
         return ''
@@ -3843,119 +3963,10 @@ class MainWindow(QMainWindow, WindowMixin):
                 continue
             if entry.state in ('in_progress', 'undoing'):
                 changed = True
-                dir_err = None
-                if _chain_has_symlink_or_reparse(entry.source_dir) is not None:
-                    dir_err = 'symlink/reparse in source_dir "%s"' % entry.source_dir
-                elif _chain_has_symlink_or_reparse(entry.dest_dir) is not None:
-                    dir_err = 'symlink/reparse in dest_dir "%s"' % entry.dest_dir
-                elif not os.path.isdir(entry.source_dir) or not os.path.isdir(entry.dest_dir):
-                    dir_err = 'missing source_dir or dest_dir'
-                if dir_err is None and entry.copied_dictionary is not None:
-                    dict_err = _validate_copied_dict_live(
-                        entry.copied_dictionary, entry.dest_dir, entry.all_move_paths())
-                    if dict_err is not None and os.path.lexists(entry.copied_dictionary['path']):
-                        dir_err = dict_err
-                if dir_err is not None:
-                    notices.append('Unresolved classify recovery entry (%s): %s' % (entry.dest_dir, dir_err))
+                keep, entry_notices = _reconcile_classify_entry(entry)
+                notices.extend(entry_notices)
+                if keep:
                     loaded.append(entry)
-                    continue
-
-                kept_pairs = []
-                reconciled_pair_keys = {
-                    (os.path.normcase(os.path.abspath(d)), os.path.normcase(os.path.abspath(s)))
-                    for d, s in entry
-                }
-                unresolved = [
-                    u for u in entry.unresolved
-                    if not (
-                        (
-                            os.path.normcase(os.path.abspath(u['dest'])),
-                            os.path.normcase(os.path.abspath(u['src'])),
-                        ) in reconciled_pair_keys
-                        and u.get('reason', '') in _RECHECKABLE_UNRESOLVED_REASONS
-                    )
-                ]
-                for dst, src in entry:
-                    dst_bind_err = _validate_dir_binding(dst, entry.dest_dir)
-                    src_bind_err = _validate_dir_binding(src, entry.source_root_for(src))
-                    if dst_bind_err or src_bind_err:
-                        unresolved.append({
-                            'dest': dst,
-                            'src': src,
-                            'reason': dst_bind_err or src_bind_err,
-                        })
-                        continue
-                    fp = entry.fingerprints.get(dst)
-                    dst_exists = os.path.lexists(dst)
-                    src_exists = os.path.lexists(src)
-                    if dst_exists and not src_exists and _matches_fingerprint(dst, fp):
-                        kept_pairs.append((dst, src))
-                    elif src_exists and not dst_exists and _matches_fingerprint(src, fp):
-                        if entry.state == 'in_progress' or (
-                                entry.state == 'undoing' and dst in entry.undo_attempted):
-                            continue
-                        unresolved.append({
-                            'dest': dst,
-                            'src': src,
-                            'reason': 'source matches fingerprint without undo_attempted mark',
-                        })
-                    else:
-                        if dst_exists and src_exists:
-                            if _matches_fingerprint(dst, fp) or (
-                                _matches_fingerprint(src, fp)
-                                and (entry.state == 'in_progress'
-                                     or (entry.state == 'undoing' and dst in entry.undo_attempted))
-                            ):
-                                kept_pairs.append((dst, src))
-                            reason = 'both source and destination exist (non-destructive retention)'
-                        elif not dst_exists and not src_exists:
-                            reason = 'both source and destination are missing'
-                        else:
-                            reason = 'content fingerprint mismatch or non-regular file'
-                        unresolved.append({'dest': dst, 'src': src, 'reason': reason})
-
-                kept_dst_keys = {os.path.normcase(os.path.abspath(d)) for d, _ in kept_pairs}
-                entry[:] = kept_pairs
-                entry.image_destinations = [
-                    d for d in entry.image_destinations
-                    if os.path.normcase(os.path.abspath(d)) in kept_dst_keys
-                ]
-                entry.image_count = len(entry.image_destinations)
-                entry.undo_attempted = {
-                    p for p in entry.undo_attempted
-                    if os.path.normcase(os.path.abspath(p)) in kept_dst_keys
-                }
-                deduped_unresolved = []
-                seen_unresolved = set()
-                for u in unresolved:
-                    ukey = (
-                        os.path.normcase(os.path.abspath(u['dest'])),
-                        os.path.normcase(os.path.abspath(u['src'])),
-                        u.get('reason', ''),
-                    )
-                    if ukey not in seen_unresolved:
-                        seen_unresolved.add(ukey)
-                        deduped_unresolved.append(u)
-                entry.unresolved = deduped_unresolved
-                _recheck_occupied_unresolved(entry)
-                if entry.unresolved:
-                    for u in entry.unresolved:
-                        notices.append('Unresolved classify item: "%s" / "%s" (%s).'
-                                       % (u['dest'], u['src'], u['reason']))
-                    loaded.append(entry)
-                elif kept_pairs:
-                    entry.state = 'committed'
-                    loaded.append(entry)
-                else:
-                    dict_path = entry.copied_dictionary.get('path', '') if entry.copied_dictionary else ''
-                    if dict_path and os.path.lexists(dict_path):
-                        notices.append(
-                            'Kept copied dictionary at "%s" after startup recovery (remove manually if unused).'
-                            % dict_path
-                        )
-                        if entry.copied_dictionary.get('dict_owned', False):
-                            entry.state = 'in_progress'
-                            loaded.append(entry)
             else:
                 if entry.unresolved and _recheck_occupied_unresolved(entry):
                     changed = True
@@ -4182,6 +4193,14 @@ class MainWindow(QMainWindow, WindowMixin):
                 'Repair or classify those images separately.'
                 % ', '.join(os.path.basename(p) for p in unverified_yolo_labels)
             )
+        if chosen_dict is not None and not dest_exists and os.path.isdir(dest_dir):
+            orphan = _possible_yolo_orphan(dest_dir)
+            if orphan:
+                raise ValueError(
+                    'Cannot install "%s": destination label "%s" may already use class indices. '
+                    'Add a matching "%s" after verifying the existing labels.'
+                    % (dest_dict_path, orphan, dest_dict_path)
+                )
         return chosen_dict, warnings
 
     def _reconcile_after_halted_or_partial_classify(self, src_images, first_idx, active_discarded):
@@ -4674,6 +4693,25 @@ class MainWindow(QMainWindow, WindowMixin):
             return
 
         moves = self.classify_history[-1]
+        if moves.state == 'in_progress':
+            prev_state = moves.state
+            keep, _notices = _reconcile_classify_entry(moves)
+            if not keep:
+                self.classify_history.pop()
+                try:
+                    self._persist_classify_history(self.classify_history)
+                except Exception:
+                    pass
+                self._update_triage_stats()
+                self.status('Cleared resolved recovery entry.')
+                return
+            try:
+                self._persist_classify_history(self.classify_history)
+            except Exception as error:
+                moves.state = prev_state
+                self.error_message('Undo failed', escape(
+                    'Could not persist undo journal before moving files: %s' % error, quote=False))
+                return
         if moves.unresolved:
             cleared = _recheck_occupied_unresolved(moves)
             if moves.unresolved:
@@ -4773,10 +4811,13 @@ class MainWindow(QMainWindow, WindowMixin):
         failure = None
         restored_originals = []
         for dest_path, original_path in pending:
+            was_attempted = dest_path in moves.undo_attempted
             moves.undo_attempted.add(dest_path)
             try:
                 self._persist_classify_history(self.classify_history)
             except Exception as error:
+                if not was_attempted:
+                    moves.undo_attempted.discard(dest_path)
                 failure = 'Could not persist undo checkpoint for "%s": %s' % (dest_path, error)
                 break
             try:
