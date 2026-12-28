@@ -1700,3 +1700,55 @@ def test_clean_abort_at_history_cap_restores_evicted_entry(tmp_path, open_sessio
     assert len(win.classify_history) == cap
     assert win.classify_history[0] is oldest
     assert a.is_file()
+
+
+# ---------------------------------------------------------------------------
+# Regression tests for Codex L3 review round 12 (findings #1-#2)
+# ---------------------------------------------------------------------------
+
+def test_undo_from_destination_folder_removes_moved_out_image(tmp_path, open_session):
+    root = tmp_path / 'photos'
+    dest = root.with_name('photos_good')
+    (a,) = _make_images(root, 'a.png')
+    session = open_session(root, root)
+    win = session.window
+    _select(win, a)
+    win.classify_current_image('good')
+    dest_a = dest / 'a.png'
+    assert dest_a.is_file()
+
+    # Open the classified destination folder and press Ctrl+Z.
+    win.last_open_dir = str(dest)
+    win.default_save_dir = str(dest)
+    win.import_dir_images(str(dest), already_confirmed=True)
+    assert win.m_img_list == [str(dest_a)]
+    assert win.file_path == str(dest_a)
+
+    win.undo_classify()
+    assert a.is_file() and not dest_a.exists()
+    assert str(dest_a) not in win.m_img_list
+    assert win.file_path is None
+    assert not win.classify_history
+
+
+def test_batch_undo_same_stem_different_subdir_keeps_dirty_active_image(tmp_path, open_session, monkeypatch):
+    root = tmp_path / 'photos'
+    s1_frame, s2_frame, s2_other = _make_images(root, 's1/frame.png', 's2/frame.png', 's2/other.png')
+    _voc_file(s1_frame.with_suffix('.xml'), s1_frame, 'keep')
+    session = open_session(root, root)
+    win = session.window
+    _select(win, s1_frame)
+    _edit(session, ['keep'], 'unsaved_s1')
+
+    prompts = []
+    _answer_prompt(monkeypatch, prompts, QMessageBox.Cancel)
+    _select_rows(win, [s2_frame, s2_other])
+    win.classify_current_image('good')
+    assert prompts == []
+    assert win.file_path == str(s1_frame) and win.dirty and _canvas_labels(win) == ['unsaved_s1']
+
+    win.undo_classify()
+    assert prompts == []
+    assert win.file_path == str(s1_frame) and win.dirty and _canvas_labels(win) == ['unsaved_s1']
+    assert s2_frame.is_file() and s2_other.is_file()
+    assert not win.classify_history

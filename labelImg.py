@@ -4868,16 +4868,34 @@ class MainWindow(QMainWindow, WindowMixin):
             return pending
 
         active_norm = os.path.normcase(os.path.abspath(self.file_path)) if self.file_path else None
+        active_dir = os.path.normcase(os.path.dirname(os.path.abspath(self.file_path))) if self.file_path else None
         active_stem = (
             os.path.normcase(os.path.splitext(os.path.basename(self.file_path))[0])
             if self.file_path else None
         )
-        undo_touches_active = bool(
-            self.file_path and any(
-                os.path.normcase(os.path.abspath(orig)) == active_norm
-                or os.path.normcase(os.path.splitext(os.path.basename(orig))[0]) == active_stem
-                for _dst, orig in moves
+        save_dir_norm = (
+            os.path.normcase(os.path.abspath(self.default_save_dir))
+            if self.default_save_dir else None
+        )
+        sidecar_exts = set(SIDECAR_EXTENSIONS.values())
+
+        def _path_touches_active(p):
+            if not self.file_path:
+                return False
+            p_abs = os.path.abspath(p)
+            if os.path.normcase(p_abs) == active_norm:
+                return True
+            p_stem, p_ext = os.path.splitext(os.path.basename(p_abs))
+            p_dir = os.path.normcase(os.path.dirname(p_abs))
+            return (
+                p_ext.lower() in sidecar_exts
+                and os.path.normcase(p_stem) == active_stem
+                and p_dir in (active_dir, save_dir_norm)
             )
+
+        undo_touches_active = any(
+            _path_touches_active(dst) or _path_touches_active(orig)
+            for dst, orig in moves
         )
         preserve_active = bool(
             self.file_path is not None
@@ -4928,29 +4946,32 @@ class MainWindow(QMainWindow, WindowMixin):
                 failure = str(error)
                 break
 
-        # Collect image originals for incremental re-insertion into the open folder.
+        # Collect image originals and moved-out destinations for incremental list updates.
         img_dest_set = set(moves.image_destinations)
-        restored_images = [
-            src for dst, src in moves
+        restored_pairs = [
+            (dst, src) for dst, src in moves
             if dst in img_dest_set and _classify_move_restored(dst, src, moves.fingerprints.get(dst))
         ]
+        removed_dests = [dst for dst, _src in restored_pairs]
+        restored_images = [src for _dst, src in restored_pairs]
 
-        active_affected = False
-        if restored_originals and self.file_path:
-            active_stem = os.path.normcase(os.path.splitext(os.path.basename(self.file_path))[0])
-            active_affected = (
-                self.file_path in restored_originals
-                or any(
-                    os.path.normcase(os.path.splitext(os.path.basename(p))[0]) == active_stem
-                    for p in restored_originals
-                )
-            )
+        active_affected = any(_path_touches_active(p) for p in restored_originals)
 
         def _maybe_reload_active_for_restored():
             if not preserve_active and active_affected and self.file_path and os.path.isfile(self.file_path):
                 self.load_file(self.file_path)
 
-        if failure is not None:
+        def _sync_undo_list_views():
+            removed_set_norm = {os.path.normcase(os.path.abspath(d)) for d in removed_dests}
+            listed_removed = [
+                p for p in self.m_img_list
+                if os.path.normcase(os.path.abspath(p)) in removed_set_norm
+            ]
+            if self.last_open_dir and listed_removed:
+                self._remove_images_from_list(listed_removed)
+            elif self.file_path and os.path.normcase(os.path.abspath(self.file_path)) in removed_set_norm:
+                self.set_clean()
+                self.close_file()
             if self.last_open_dir and restored_images:
                 self._insert_images_into_list(
                     restored_images,
@@ -4960,6 +4981,9 @@ class MainWindow(QMainWindow, WindowMixin):
                 )
             elif restored_originals:
                 _maybe_reload_active_for_restored()
+
+        if failure is not None:
+            _sync_undo_list_views()
             self.error_message('Undo failed', escape(
                 'Could not fully restore: %s\n'
                 'Some files may be partially restored — retry undo (Ctrl+Z) '
@@ -4983,15 +5007,7 @@ class MainWindow(QMainWindow, WindowMixin):
             wal_warning = 'Warning: could not update classify journal after undo: %s' % error
 
         dictionary_note = _cleanup_classify_dictionary(moves, restored=True)
-        if self.last_open_dir and restored_images:
-            self._insert_images_into_list(
-                restored_images,
-                preferred_path=restored_images[0],
-                preserve_current=preserve_active,
-                force_reload=active_affected,
-            )
-        elif restored_originals:
-            _maybe_reload_active_for_restored()
+        _sync_undo_list_views()
         self._update_triage_stats()
         if len(restored_images) > 1:
             msg = 'Undo: restored %d images' % len(restored_images)
