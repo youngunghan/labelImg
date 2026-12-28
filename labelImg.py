@@ -1375,9 +1375,10 @@ class MainWindow(QMainWindow, WindowMixin):
         self.dirty = False
         self._new_labels_since_clean.clear()
         self.actions.save.setEnabled(False)
-        self.actions.create.setEnabled(True)
-        self.actions.createPolygon.setEnabled(True)
-        self.actions.createPoint.setEnabled(True)
+        if self.canvas.current is None and not self.canvas.drawing():
+            self.actions.create.setEnabled(True)
+            self.actions.createPolygon.setEnabled(True)
+            self.actions.createPoint.setEnabled(True)
 
     def toggle_actions(self, value=True):
         """Enable/Disable widgets which depend on an opened image."""

@@ -171,18 +171,22 @@ def _coerce_points(points):
     return result
 
 
-def _polygon_area_floats(pts):
+def _polygon_area_exact(pts):
     n = len(pts)
     if n < 3:
-        return 0.0
+        return Fraction(0)
     fox, foy = Fraction(pts[0][0]), Fraction(pts[0][1])
     exact = Fraction(0)
     for i in range(n):
         x1, y1 = Fraction(pts[i][0]) - fox, Fraction(pts[i][1]) - foy
         x2, y2 = Fraction(pts[(i + 1) % n][0]) - fox, Fraction(pts[(i + 1) % n][1]) - foy
         exact += x1 * y2 - x2 * y1
+    return abs(exact) / 2
+
+
+def _polygon_area_floats(pts):
     try:
-        return float(abs(exact) / 2)
+        return float(_polygon_area_exact(pts))
     except OverflowError:
         return float('inf')
 
@@ -248,8 +252,16 @@ def is_simple_polygon(points, *, min_area=0.5):
             and math.isfinite(x_min + bw) and math.isfinite(y_min + bh)
             and bw > 0.0 and bh > 0.0):
         return False
-    area = _polygon_area_floats(pts)
-    if not math.isfinite(area) or area <= 0.0 or area < min_area:
+    if _safe_finite_float(min_area) is None:
+        return False
+    exact_area = _polygon_area_exact(pts)
+    if exact_area <= 0 or exact_area < Fraction(min_area):
+        return False
+    try:
+        area = float(exact_area)
+    except OverflowError:
+        return False
+    if not math.isfinite(area):
         return False
     n = len(pts)
     if len(set(pts)) != n:

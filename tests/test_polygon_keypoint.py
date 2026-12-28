@@ -216,6 +216,8 @@ def test_is_simple_polygon_invariants():
     assert not is_simple_polygon([(0, 0), (1, 1), (2, 2)], min_area=0.0)
     # Mixed int/float orientation must remain exact (no float subtraction rounding)
     assert _orient((9007199254740992.0, 0), (9007199254740993, 1), (9007199254740994, 3)) == 1
+    # Exact Fraction area just below 0.5 (rounds up to 0.5 in float) must be rejected
+    assert not is_simple_polygon([(0, 0), (1, 2**-55), (1, 1)], min_area=0.5)
     # Oversized int
     assert not is_simple_polygon([(0, 0), (10**400, 0), (0, 10)])
 
@@ -508,6 +510,13 @@ def test_coco_writer_polygon_and_point_validation(tmp_path):
 
     writer = COCOWriter(str(tmp_path), 'a.png', (100, 100, 3), local_img_path=str(img_path))
     writer.add_polygon([(9007199254740993, 0), (9007199254740993 + 10, 0), (9007199254740993, 10)], 'person', 0)
+    with pytest.raises(ValueError):
+        writer.save(target_file=str(target), class_list=['person'])
+    assert not target.exists()
+
+    # Undersized triangle whose float-rounded area equals 0.5 rejected by COCOWriter
+    writer = COCOWriter(str(tmp_path), 'a.png', (100, 100, 3), local_img_path=str(img_path))
+    writer.add_polygon([(0, 0), (1, 2**-55), (1, 1)], 'person', 0)
     with pytest.raises(ValueError):
         writer.save(target_file=str(target), class_list=['person'])
     assert not target.exists()
@@ -827,6 +836,14 @@ def test_sam_prompt_overlay_seam_and_mainwindow_guards(dataset, open_session, mo
     assert not w.actions.create.isEnabled()
     assert not w.actions.createPolygon.isEnabled()
     assert not w.actions.createPoint.isEnabled()
+    # Saving mid-draft in beginner mode must keep creation actions disabled and draft intact
+    draft = canvas.current
+    w.set_dirty()
+    assert w.save_file()
+    assert canvas.current is draft
+    assert not w.actions.create.isEnabled()
+    assert not w.actions.createPolygon.isEnabled()
+    assert not w.actions.createPoint.isEnabled()
 
     # Entering SAM mid-polygon cancels draft, restores background visibility, re-enables actions
     canvas.set_prompt_mode(True)
@@ -922,6 +939,14 @@ def test_sam_prompt_overlay_seam_and_mainwindow_guards(dataset, open_session, mo
     w.toggle_advanced_mode(True)
     w.actions.createPolygon.trigger()
     canvas.mousePressEvent(_mouse_event(QEvent.MouseButtonPress, canvas, 20, 20))
+    assert not w.actions.createMode.isEnabled()
+    assert not w.actions.createPolygon.isEnabled()
+    assert not w.actions.createPoint.isEnabled()
+    # Saving mid-draft in advanced mode must keep creation actions disabled and draft intact
+    adv_draft = canvas.current
+    w.set_dirty()
+    assert w.save_file()
+    assert canvas.current is adv_draft
     assert not w.actions.createMode.isEnabled()
     assert not w.actions.createPolygon.isEnabled()
     assert not w.actions.createPoint.isEnabled()
