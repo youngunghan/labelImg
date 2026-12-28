@@ -1467,11 +1467,10 @@ class MainWindow(QMainWindow, WindowMixin):
     def create_shape(self, shape_type=Shape.RECT):
         self.canvas.set_create_shape_type(shape_type)
         self.canvas.set_editing(False)
+        self.actions.create.setEnabled(False)
         self.actions.createPolygon.setEnabled(False)
         self.actions.createPoint.setEnabled(False)
-        if self.beginner():
-            self.actions.create.setEnabled(False)
-        else:
+        if not self.beginner():
             self.actions.createMode.setEnabled(False)
             self.actions.editMode.setEnabled(True)
 
@@ -1479,11 +1478,10 @@ class MainWindow(QMainWindow, WindowMixin):
         """In the middle of drawing, toggling between modes should be disabled."""
         self.actions.editMode.setEnabled(not drawing)
         if drawing:
+            self.actions.create.setEnabled(False)
             self.actions.createPolygon.setEnabled(False)
             self.actions.createPoint.setEnabled(False)
-            if self.beginner():
-                self.actions.create.setEnabled(False)
-            else:
+            if not self.beginner():
                 self.actions.createMode.setEnabled(False)
         else:
             if self.beginner():
@@ -1491,9 +1489,9 @@ class MainWindow(QMainWindow, WindowMixin):
                 print('Cancel creation.')
                 self.canvas.set_editing(True)
                 self.canvas.restore_cursor()
-                self.actions.create.setEnabled(True)
             else:
                 self.actions.createMode.setEnabled(True)
+            self.actions.create.setEnabled(True)
             self.actions.createPolygon.setEnabled(True)
             self.actions.createPoint.setEnabled(True)
 
@@ -1501,6 +1499,10 @@ class MainWindow(QMainWindow, WindowMixin):
         self.canvas.set_editing(edit)
         self.actions.createMode.setEnabled(edit)
         self.actions.editMode.setEnabled(not edit)
+        if edit:
+            self.actions.create.setEnabled(True)
+            self.actions.createPolygon.setEnabled(True)
+            self.actions.createPoint.setEnabled(True)
 
     def set_create_mode(self):
         assert self.advanced()

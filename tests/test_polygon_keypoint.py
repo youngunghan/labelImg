@@ -326,6 +326,8 @@ def test_canvas_point_draw_and_status_dimensions(qt_app):  # noqa: F811
     canvas.set_editing(False)
     canvas.mousePressEvent(_mouse_event(QEvent.MouseButtonPress, canvas, 45, 55))
     canvas.mouseReleaseEvent(_mouse_event(QEvent.MouseButtonRelease, canvas, 45, 55))
+    # Double-click in point mode must not crash, fall through, or create an extra shape
+    canvas.mouseDoubleClickEvent(_mouse_event(QEvent.MouseButtonDblClick, canvas, 45, 55))
     assert len(canvas.shapes) == 1
     pt = canvas.shapes[0]
     assert pt.shape_type == Shape.POINT
@@ -884,16 +886,31 @@ def test_sam_prompt_overlay_seam_and_mainwindow_guards(dataset, open_session, mo
     assert [e[0] for e in events] == ['click', 'click', 'click', 'undo', 'accept', 'cancel']
     assert [e[3] for e in events[:3]] == [1, 0, 0]
 
-    # Overlay preview never enters canvas.shapes or label_list
+    # Overlay preview & prompt_points render cleanly and never enter canvas.shapes or label_list
     preview = _polygon_shape('preview', [(5, 5), (25, 5), (25, 25)])
+    canvas.set_prompt_points([(15.0, 15.0, 1), (25.0, 25.0, 0)])
     canvas.set_prompt_preview(preview)
+    render_img = QImage(120, 120, QImage.Format_ARGB32)
+    render_img.fill(Qt.transparent)
+    canvas.render(render_img)
     before_shapes = list(canvas.shapes)
     before_count = w.label_list.count()
     assert canvas.prompt_preview_shape is preview
     assert preview not in canvas.shapes
 
-    # Non-bypass guards while prompt_mode is True (each assertion kills its corresponding guard)
+    # Suppress mouse move, release, and double-click during prompt_mode
     orig_shape = canvas.shapes[0]
+    orig_pts = [(p.x(), p.y()) for p in orig_shape.points]
+    canvas.mouseMoveEvent(_mouse_event(QEvent.MouseMove, canvas, 20, 20, buttons=Qt.LeftButton))
+    canvas.mouseReleaseEvent(_mouse_event(QEvent.MouseButtonRelease, canvas, 20, 20, Qt.LeftButton))
+    canvas.mouseReleaseEvent(_mouse_event(QEvent.MouseButtonRelease, canvas, 20, 20, Qt.RightButton))
+    canvas.mouseDoubleClickEvent(_mouse_event(QEvent.MouseButtonDblClick, canvas, 20, 20, Qt.LeftButton))
+    assert canvas.h_shape is None
+    assert canvas.selected_shape is None
+    assert [(p.x(), p.y()) for p in orig_shape.points] == orig_pts
+    assert list(canvas.shapes) == before_shapes
+
+    # Non-bypass guards while prompt_mode is True (each assertion kills its corresponding guard)
     monkeypatch.setattr(w.label_dialog, 'pop_up', lambda *a, **kw: 'HACKED')
     w.label_list.setCurrentRow(0)
     w.diffc_button.setChecked(True)
@@ -935,10 +952,11 @@ def test_sam_prompt_overlay_seam_and_mainwindow_guards(dataset, open_session, mo
     assert canvas.prompt_preview_shape is None
     assert ('cancel',) in events
 
-    # Advanced mode: triggering createPolygon action disables createMode/createPolygon/createPoint during draft
+    # Advanced mode: triggering createPolygon action disables create/createMode/createPolygon/createPoint
     w.toggle_advanced_mode(True)
     w.actions.createPolygon.trigger()
     canvas.mousePressEvent(_mouse_event(QEvent.MouseButtonPress, canvas, 20, 20))
+    assert not w.actions.create.isEnabled()
     assert not w.actions.createMode.isEnabled()
     assert not w.actions.createPolygon.isEnabled()
     assert not w.actions.createPoint.isEnabled()
@@ -947,17 +965,24 @@ def test_sam_prompt_overlay_seam_and_mainwindow_guards(dataset, open_session, mo
     w.set_dirty()
     assert w.save_file()
     assert canvas.current is adv_draft
+    assert not w.actions.create.isEnabled()
     assert not w.actions.createMode.isEnabled()
     assert not w.actions.createPolygon.isEnabled()
     assert not w.actions.createPoint.isEnabled()
     canvas.set_prompt_mode(True)
+    assert w.actions.create.isEnabled()
     assert w.actions.createMode.isEnabled()
     assert w.actions.createPolygon.isEnabled()
     assert w.actions.createPoint.isEnabled()
-    # createPoint action trigger works in advanced mode
+    # createPoint action trigger works in advanced mode and set_edit_mode restores actions
     w.actions.createPoint.trigger()
     assert not canvas.prompt_mode
     assert canvas.create_shape_type == Shape.POINT
+    assert not w.actions.create.isEnabled()
+    w.set_edit_mode()
+    assert w.actions.create.isEnabled()
+    assert w.actions.createPolygon.isEnabled()
+    assert w.actions.createPoint.isEnabled()
     canvas.set_prompt_mode(True)
     events.clear()
     w.set_create_mode()
