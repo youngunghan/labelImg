@@ -318,12 +318,14 @@ def _lexically_within(path, root):
         return False
 
 
-def _validate_dir_binding(path, root):
+def _validate_dir_binding(path, root, *, forbid_root_link=False):
     """Return error string if root/path escape or traverse symlinks/reparse points, else None."""
     if not os.path.isabs(root) or not os.path.isabs(path):
         return 'Non-absolute path binding: %s / %s' % (path, root)
     if '..' in path.replace('\\', '/').split('/'):
         return 'Relative parent segment in path: %s' % path
+    if forbid_root_link and os.path.lexists(root) and _is_symlink_or_reparse(root):
+        return 'Symlink or reparse point at bound directory: %s' % root
     if not os.path.isdir(root):
         return 'Directory missing or not a directory: %s' % root
     if not _lexically_within(path, root):
@@ -553,7 +555,7 @@ def _validate_copied_dict_live(dict_info, dest_dir, move_paths=()):
     expected = os.path.join(os.path.abspath(dest_dir), 'classes.txt')
     if os.path.normcase(os.path.abspath(path)) != os.path.normcase(expected):
         return 'Copied dictionary path is not bound to "%s": %s' % (expected, path)
-    err = _validate_dir_binding(path, dest_dir)
+    err = _validate_dir_binding(path, dest_dir, forbid_root_link=True)
     if err is not None:
         return err
     expected_real = os.path.normcase(os.path.join(os.path.realpath(dest_dir), 'classes.txt'))
@@ -977,7 +979,8 @@ def _pair_eviction_blocker(entry, dst, src):
     if dst_state == 'ok' and src_state == 'ok':
         return True
     if dst_state == 'ok':
-        if _validate_dir_binding(dst, entry.dest_dir) is not None or _is_symlink_or_reparse_stat(dst_st):
+        if (_validate_dir_binding(dst, entry.dest_dir, forbid_root_link=True) is not None
+                or _is_symlink_or_reparse_stat(dst_st)):
             return True
     return False
 
@@ -988,7 +991,11 @@ def _recheck_occupied_unresolved(entry):
         return False
     src_dir_state, _ = _lstat_state(entry.source_dir)
     dst_dir_state, _ = _lstat_state(entry.dest_dir)
-    dirs_ok = os.path.isdir(entry.source_dir) and os.path.isdir(entry.dest_dir)
+    dirs_ok = (
+        os.path.isdir(entry.source_dir)
+        and os.path.isdir(entry.dest_dir)
+        and not _is_symlink_or_reparse(entry.dest_dir)
+    )
     move_pairs = {
         (os.path.normcase(os.path.abspath(d)), os.path.normcase(os.path.abspath(s))): (d, s)
         for d, s in entry
@@ -1014,7 +1021,7 @@ def _recheck_occupied_unresolved(entry):
             if dirs_ok:
                 fp = entry.fingerprints.get(dst)
                 bindings_ok = (
-                    _validate_dir_binding(dst, entry.dest_dir) is None
+                    _validate_dir_binding(dst, entry.dest_dir, forbid_root_link=True) is None
                     and _validate_dir_binding(src, entry.source_root_for(src)) is None
                     and _is_valid_fp(fp)
                 )
@@ -1064,7 +1071,9 @@ def _reconcile_classify_entry(entry):
     """
     notices = []
     dir_err = None
-    if not os.path.isdir(entry.source_dir) or not os.path.isdir(entry.dest_dir):
+    if os.path.lexists(entry.dest_dir) and _is_symlink_or_reparse(entry.dest_dir):
+        dir_err = 'symlink/reparse at dest_dir "%s"' % entry.dest_dir
+    elif not os.path.isdir(entry.source_dir) or not os.path.isdir(entry.dest_dir):
         if (os.path.isdir(entry.source_dir)
                 and not _path_maybe_exists(entry.dest_dir)
                 and not entry.unresolved
@@ -1103,7 +1112,7 @@ def _reconcile_classify_entry(entry):
         ) not in reconciled_pair_keys
     ]
     for dst, src in entry:
-        dst_bind_err = _validate_dir_binding(dst, entry.dest_dir)
+        dst_bind_err = _validate_dir_binding(dst, entry.dest_dir, forbid_root_link=True)
         src_bind_err = _validate_dir_binding(src, entry.source_root_for(src))
         if dst_bind_err or src_bind_err:
             kept_pairs.append((dst, src))
@@ -4186,8 +4195,9 @@ class MainWindow(QMainWindow, WindowMixin):
         if not entry:
             return (entry.dest_dir, entry.source_dir)
         src_dir_state, _ = _lstat_state(entry.source_dir)
-        dst_dir_state, _ = _lstat_state(entry.dest_dir)
-        if src_dir_state == 'error' or dst_dir_state == 'error':
+        dst_dir_state, dst_dir_st = _lstat_state(entry.dest_dir)
+        if (src_dir_state == 'error' or dst_dir_state == 'error'
+                or (dst_dir_state == 'ok' and _is_symlink_or_reparse_stat(dst_dir_st))):
             return entry[0]
         for dst, src in entry:
             if _pair_eviction_blocker(entry, dst, src):
@@ -4612,6 +4622,9 @@ class MainWindow(QMainWindow, WindowMixin):
         dest_dir = os.path.join(os.path.dirname(base), os.path.basename(base) + '_' + target)
         if _path_is_within(os.path.realpath(dest_dir), os.path.realpath(base)):
             report_refusal(escape('Destination "%s" is inside the opened image directory.' % dest_dir, quote=False))
+            return
+        if os.path.lexists(dest_dir) and _is_symlink_or_reparse(dest_dir):
+            report_refusal(escape('Destination "%s" is a symlink or reparse point.' % dest_dir, quote=False))
             return
 
         # 4. Re-collect sidecars after potential autosave and process confirmations.
@@ -5457,11 +5470,13 @@ class MainWindow(QMainWindow, WindowMixin):
             return
 
         def preflight():
+            if os.path.lexists(moves.dest_dir) and _is_symlink_or_reparse(moves.dest_dir):
+                raise OSError('Destination directory is a symlink or reparse point: %s' % moves.dest_dir)
             if not os.path.isdir(moves.source_dir) or not os.path.isdir(moves.dest_dir):
                 raise OSError('Recorded source or destination directory is missing.')
             pending = []
             for dest_path, original_path in moves:
-                dst_err = _validate_dir_binding(dest_path, moves.dest_dir)
+                dst_err = _validate_dir_binding(dest_path, moves.dest_dir, forbid_root_link=True)
                 if dst_err is not None:
                     raise OSError(dst_err)
                 bound_src_root = moves.source_root_for(original_path)

@@ -3965,6 +3965,16 @@ def test_classify_and_undo_allow_symlinked_ancestor_but_reject_interior_link(tmp
         escaped.write_bytes(b'x')
         assert limg._validate_dir_binding(str(escaped), str(alias_root)) is not None
 
+    dest_link = parent_link / 'photos_good'
+    if dest_link.exists():
+        dest_link.rmdir()
+    if _link_dir(dest_link, outside):
+        before_outside = list(outside.iterdir())
+        _select(win, alias_a)
+        win.classify_current_image('good')
+        assert alias_a.is_file() and list(outside.iterdir()) == before_outside and not win.classify_history
+        assert limg._validate_dir_binding(str(dest_link / 'a.png'), str(dest_link), forbid_root_link=True) is not None
+
 
 def test_undo_reloads_active_image_for_manually_restored_sidecar(tmp_path, open_session, monkeypatch):
     root = tmp_path / 'photos'
