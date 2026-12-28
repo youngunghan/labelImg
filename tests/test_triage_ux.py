@@ -1337,3 +1337,123 @@ def test_move_file_exclusive_refuses_to_delete_replaced_dest(tmp_path, monkeypat
         limg._move_file_exclusive(str(src), str(dst))
     assert dst.read_bytes() == b'competing'
     assert src.read_bytes() == b'orig'
+
+
+# ---------------------------------------------------------------------------
+# Regression tests for Codex L3 review round 8 (findings #1-#3)
+# ---------------------------------------------------------------------------
+
+def test_missing_dest_restored_later_clears_unresolved_and_undoes(tmp_path, monkeypatch):
+    root = tmp_path / 'photos'
+    dest = root.with_name('photos_good')
+    (src,) = _make_images(root, 'a.png')
+    payload = src.read_bytes()
+    fp = _fp(src)
+    src.unlink()
+    dest.mkdir()
+    dst = dest / 'a.png'
+
+    settings_file = tmp_path / '.labelImgSettings.pkl'
+    settings_file.write_bytes(pickle.dumps({
+        SETTING_CLASSIFY_HISTORY: [{
+            'state': 'in_progress',
+            'moves': [[str(dst), str(src)]],
+            'target': 'good',
+            'source_dir': str(root),
+            'dest_dir': str(dest),
+            'src_roots': {str(src): str(root)},
+            'image_count': 1,
+            'image_destinations': [str(dst)],
+            'fingerprints': {str(dst): fp},
+            'undo_attempted': [],
+            'unresolved': [],
+            'copied_dictionary': None,
+        }],
+    }))
+
+    win = _open_with_settings(tmp_path, root, monkeypatch)
+    try:
+        assert len(win.classify_history) == 1
+        assert len(win.classify_history[0]) == 1
+        assert win.classify_history[0].unresolved
+        # Restore missing destination with verified bytes -> immediate undo succeeds.
+        dst.write_bytes(payload)
+        win.undo_classify()
+        assert src.read_bytes() == payload
+        assert not win.classify_history
+    finally:
+        win.dirty = False
+        win.close()
+
+
+def test_move_file_exclusive_halts_before_unlink_when_dest_replaced(tmp_path, monkeypatch):
+    src = tmp_path / 'src.bin'
+    dst = tmp_path / 'dst.bin'
+    repl = tmp_path / 'repl.bin'
+    src.write_bytes(b'orig')
+    repl.write_bytes(b'competing')
+    real_link = os.link
+
+    def link_then_replace_dst(s, d):
+        real_link(s, d)
+        os.replace(repl, d)
+
+    monkeypatch.setattr(os, 'link', link_then_replace_dst)
+    with pytest.raises(limg._MoveHaltError):
+        limg._move_file_exclusive(str(src), str(dst))
+    assert src.read_bytes() == b'orig'
+    assert dst.read_bytes() == b'competing'
+
+
+def test_dict_write_file_exists_error_after_create_keeps_wal_ownership(tmp_path, monkeypatch):
+    import builtins
+
+    root = tmp_path / 'photos'
+    (a,) = _make_images(root, 'a.png')
+    (root / 'classes.txt').write_bytes(b'cat\n')
+    (root / 'a.txt').write_bytes(b'0 0.5 0.5 0.4 0.4\n')
+
+    win = _open_with_settings(tmp_path, root, monkeypatch)
+    try:
+        dest_dict = root.with_name('photos_good') / 'classes.txt'
+        real_open = builtins.open
+        real_remove = os.remove
+        monkeypatch.setattr(win, 'error_message', lambda *_a: None)
+
+        class _FileExistsOnWrite:
+            def __init__(self, real_fh):
+                self._fh = real_fh
+
+            def fileno(self):
+                return self._fh.fileno()
+
+            def write(self, _data):
+                raise FileExistsError('post-create error')
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return self._fh.__exit__(exc_type, exc, tb)
+
+        def patched_open(path, mode='r', *args, **kwargs):
+            if mode == 'xb' and os.path.normcase(os.path.abspath(str(path))) == os.path.normcase(os.path.abspath(str(dest_dict))):
+                return _FileExistsOnWrite(real_open(path, mode, *args, **kwargs))
+            return real_open(path, mode, *args, **kwargs)
+
+        def patched_remove(path, *args, **kwargs):
+            if os.path.normcase(os.path.abspath(str(path))) == os.path.normcase(os.path.abspath(str(dest_dict))):
+                raise PermissionError('locked')
+            return real_remove(path, *args, **kwargs)
+
+        monkeypatch.setattr(builtins, 'open', patched_open)
+        monkeypatch.setattr(os, 'remove', patched_remove)
+        win.classify_current_image('good')
+
+        assert a.is_file()
+        assert len(win.classify_history) == 1
+        assert win.classify_history[0].state == 'in_progress'
+        assert win.classify_history[0].copied_dictionary['dict_owned'] is True
+    finally:
+        win._settings_reset_in_progress = True
+        win.close()

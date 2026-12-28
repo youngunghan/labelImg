@@ -387,7 +387,23 @@ def _move_file_exclusive(src, dst, expected_fp=None):
                 os.close(src_fd)
             if not _matches_fingerprint(dst, src_fp):
                 raise OSError('Copied destination failed content verification: %s' % dst)
+        try:
+            cur_st = os.lstat(dst)
+        except OSError as verify_err:
+            raise _MoveHaltError(
+                'Destination "%s" became inaccessible before removing "%s": %s'
+                % (dst, src, verify_err)
+            ) from verify_err
+        if (created_dst_id is None or not created_dst_id[1]
+                or (os.name == 'nt' and not created_dst_id[0])
+                or (cur_st.st_dev, cur_st.st_ino) != created_dst_id):
+            raise _MoveHaltError(
+                'Destination "%s" was replaced before removing "%s"; refusing to unlink source or competing file.'
+                % (dst, src)
+            )
         os.unlink(src)
+    except _MoveHaltError:
+        raise
     except Exception:
         if created_dst:
             try:
@@ -764,16 +780,8 @@ def _classify_move_restored(destination, original, expected_fp=None):
     return _is_regular_non_symlink(original)
 
 
-_RECHECKABLE_UNRESOLVED_REASONS = (
-    'original path occupied while verified destination survives',
-    'both source and destination exist (non-destructive retention)',
-    'source present while destination remains unverified/partial',
-    'live validation failed before eviction',
-)
-
-
 def _recheck_occupied_unresolved(entry):
-    """Clear recheckable unresolved items once src is absent and dst matches fingerprint."""
+    """Clear unresolved items once live FS state resolves them back to a verified pair."""
     if not entry.unresolved:
         return False
     if (_chain_has_symlink_or_reparse(entry.source_dir) is not None
@@ -789,12 +797,11 @@ def _recheck_occupied_unresolved(entry):
     removed_dst_keys = set()
     cleared = False
     for u in entry.unresolved:
-        reason = u.get('reason', '')
         key = (
             os.path.normcase(os.path.abspath(u['dest'])),
             os.path.normcase(os.path.abspath(u['src'])),
         )
-        pair = move_pairs.get(key) if reason in _RECHECKABLE_UNRESOLVED_REASONS else None
+        pair = move_pairs.get(key)
         if pair is not None:
             dst, src = pair
             fp = entry.fingerprints.get(dst)
@@ -811,8 +818,6 @@ def _recheck_occupied_unresolved(entry):
                 cleared = True
                 continue
             if (bindings_ok
-                    and reason in ('both source and destination exist (non-destructive retention)',
-                                   'source present while destination remains unverified/partial')
                     and (entry.state == 'in_progress'
                          or (entry.state == 'undoing' and dst in entry.undo_attempted))
                     and not os.path.lexists(dst)
@@ -871,18 +876,16 @@ def _reconcile_classify_entry(entry):
     }
     unresolved = [
         u for u in entry.unresolved
-        if not (
-            (
-                os.path.normcase(os.path.abspath(u['dest'])),
-                os.path.normcase(os.path.abspath(u['src'])),
-            ) in reconciled_pair_keys
-            and u.get('reason', '') in _RECHECKABLE_UNRESOLVED_REASONS
-        )
+        if (
+            os.path.normcase(os.path.abspath(u['dest'])),
+            os.path.normcase(os.path.abspath(u['src'])),
+        ) not in reconciled_pair_keys
     ]
     for dst, src in entry:
         dst_bind_err = _validate_dir_binding(dst, entry.dest_dir)
         src_bind_err = _validate_dir_binding(src, entry.source_root_for(src))
         if dst_bind_err or src_bind_err:
+            kept_pairs.append((dst, src))
             unresolved.append({
                 'dest': dst,
                 'src': src,
@@ -898,19 +901,15 @@ def _reconcile_classify_entry(entry):
             if entry.state == 'in_progress' or (
                     entry.state == 'undoing' and dst in entry.undo_attempted):
                 continue
+            kept_pairs.append((dst, src))
             unresolved.append({
                 'dest': dst,
                 'src': src,
                 'reason': 'source matches fingerprint without undo_attempted mark',
             })
         else:
+            kept_pairs.append((dst, src))
             if dst_exists and src_exists:
-                if _matches_fingerprint(dst, fp) or (
-                    _matches_fingerprint(src, fp)
-                    and (entry.state == 'in_progress'
-                         or (entry.state == 'undoing' and dst in entry.undo_attempted))
-                ):
-                    kept_pairs.append((dst, src))
                 reason = 'both source and destination exist (non-destructive retention)'
             elif not dst_exists and not src_exists:
                 reason = 'both source and destination are missing'
@@ -4478,23 +4477,25 @@ class MainWindow(QMainWindow, WindowMixin):
             created_dict = False
             dict_identity = None
             try:
-                with open(dict_path, 'xb') as dictionary:
-                    created_dict = True
+                try:
+                    dictionary = open(dict_path, 'xb')
+                except FileExistsError:
+                    moves.copied_dictionary = None
+                    self.classify_history = [m for m in self.classify_history if m is not moves]
+                    try:
+                        self._persist_classify_history(self.classify_history)
+                    except Exception as wal_err:
+                        self.status('Could not clear unmoved classify journal: %s' % wal_err)
+                    report_refusal(escape('Destination dictionary "%s" already exists. Aborted with no moves.'
+                                          % dict_path, quote=False))
+                    return
+                created_dict = True
+                with dictionary:
                     st = os.fstat(dictionary.fileno())
                     dict_identity = (st.st_dev, st.st_ino)
                     dictionary.write(dict_data)
                     dictionary.flush()
                     os.fsync(dictionary.fileno())
-            except FileExistsError:
-                moves.copied_dictionary = None
-                self.classify_history = [m for m in self.classify_history if m is not moves]
-                try:
-                    self._persist_classify_history(self.classify_history)
-                except Exception as wal_err:
-                    self.status('Could not clear unmoved classify journal: %s' % wal_err)
-                report_refusal(escape('Destination dictionary "%s" already exists. Aborted with no moves.'
-                                      % dict_path, quote=False))
-                return
             except OSError as error:
                 if created_dict:
                     try:
