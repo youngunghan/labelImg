@@ -401,7 +401,13 @@ def _move_file_exclusive(src, dst, expected_fp=None):
                 raise _MoveHaltError(
                     'Copied destination failed content verification: %s; preserving both files.' % dst
                 )
-        if not _matches_fingerprint(dst, src_fp) or not _matches_fingerprint(src, src_fp):
+        try:
+            pre_src_st = os.lstat(src)
+        except OSError as verify_err:
+            raise _MoveHaltError(
+                'Source "%s" became inaccessible before removal: %s' % (src, verify_err)
+            ) from verify_err
+        if not _matches_fingerprint(src, src_fp) or not _matches_fingerprint(dst, src_fp):
             raise _MoveHaltError(
                 'File content for "%s" changed before removing "%s"; refusing to unlink source.'
                 % (dst, src)
@@ -416,7 +422,8 @@ def _move_file_exclusive(src, dst, expected_fp=None):
         if (not stat.S_ISREG(cur_st.st_mode)
                 or created_dst_id is None or not created_dst_id[1]
                 or (os.name == 'nt' and not created_dst_id[0])
-                or (cur_st.st_dev, cur_st.st_ino) != created_dst_id):
+                or (cur_st.st_dev, cur_st.st_ino) != created_dst_id
+                or cur_st.st_size != src_fp['size']):
             raise _MoveHaltError(
                 'Destination "%s" was replaced before removing "%s"; refusing to unlink source or competing file.'
                 % (dst, src)
@@ -430,9 +437,11 @@ def _move_file_exclusive(src, dst, expected_fp=None):
         if (not stat.S_ISREG(cur_src_st.st_mode)
                 or src_id is None or not src_id[1]
                 or (os.name == 'nt' and not src_id[0])
-                or (cur_src_st.st_dev, cur_src_st.st_ino) != src_id):
+                or (cur_src_st.st_dev, cur_src_st.st_ino) != src_id
+                or cur_src_st.st_size != pre_src_st.st_size
+                or cur_src_st.st_mtime_ns != pre_src_st.st_mtime_ns):
             raise _MoveHaltError(
-                'Source "%s" was replaced before removal; refusing to unlink competing file.' % src
+                'Source "%s" was replaced or modified before removal; refusing to unlink competing file.' % src
             )
         os.unlink(src)
     except _MoveHaltError:
@@ -4720,7 +4729,10 @@ class MainWindow(QMainWindow, WindowMixin):
                 dict_persist_err = None
                 with dictionary:
                     st = os.fstat(dictionary.fileno())
-                    dict_identity = (st.st_dev, st.st_ino)
+                    cand_id = (st.st_dev, st.st_ino)
+                    if not cand_id[1] or (os.name == 'nt' and not cand_id[0]):
+                        raise OSError('Could not obtain valid file identity for "%s"' % dict_path)
+                    dict_identity = cand_id
                     moves.copied_dictionary['dict_owned'] = True
                     moves.copied_dictionary.pop('dict_pending', None)
                     moves.copied_dictionary['_identity'] = dict_identity
@@ -4814,10 +4826,15 @@ class MainWindow(QMainWindow, WindowMixin):
                                         except OSError as del_err:
                                             rm_err = del_err
                     if rm_err is not None:
-                        moves.copied_dictionary['dict_owned'] = True
-                        moves.copied_dictionary.pop('dict_pending', None)
-                        if dict_identity is not None:
+                        if (dict_identity is not None and dict_identity[1]
+                                and (os.name != 'nt' or dict_identity[0])):
+                            moves.copied_dictionary['dict_owned'] = True
+                            moves.copied_dictionary.pop('dict_pending', None)
                             moves.copied_dictionary['_identity'] = dict_identity
+                        else:
+                            moves.copied_dictionary['dict_owned'] = False
+                            moves.copied_dictionary['dict_pending'] = True
+                            moves.copied_dictionary.pop('_identity', None)
                         moves.state = 'in_progress'
                         wal_note = ''
                         try:

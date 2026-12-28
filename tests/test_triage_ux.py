@@ -3450,3 +3450,67 @@ def test_clean_rollback_persists_before_rmdir_and_reconciles_missing_dest_dir(tm
     finally:
         win2._settings_reset_in_progress = True
         win2.close()
+
+
+# ---------------------------------------------------------------------------
+# Regression tests for Codex L3 review round 33
+# ---------------------------------------------------------------------------
+
+def test_dict_fstat_error_retains_pending_not_owned_when_cleanup_fails(tmp_path, open_session, monkeypatch):
+    root = tmp_path / 'photos'
+    (a,) = _make_images(root, 'a.png')
+    (root / 'classes.txt').write_bytes(b'cat\n')
+    (root / 'a.txt').write_bytes(b'0 0.5 0.5 0.4 0.4\n')
+    dest_dict = root.with_name('photos_good') / 'classes.txt'
+    session = open_session(root, root)
+    win = session.window
+    real_fstat, real_remove = os.fstat, os.remove
+    dkey = os.path.normcase(os.path.abspath(str(dest_dict)))
+
+    def fail_dict_fstat(fd):
+        if dest_dict.is_file():
+            dst_st = os.lstat(dest_dict)
+            st = real_fstat(fd)
+            if (st.st_dev, st.st_ino) == (dst_st.st_dev, dst_st.st_ino):
+                raise OSError('fstat failed')
+            return st
+        return real_fstat(fd)
+
+    def fail_dict_remove(path, *args, **kwargs):
+        if os.path.normcase(os.path.abspath(str(path))) == dkey:
+            raise PermissionError('locked')
+        return real_remove(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, 'fstat', fail_dict_fstat)
+    monkeypatch.setattr(os, 'remove', fail_dict_remove)
+    win.classify_current_image('good')
+    assert a.is_file() and len(win.classify_history) == 1
+    entry = win.classify_history[0]
+    assert entry.state == 'in_progress'
+    assert entry.copied_dictionary['dict_owned'] is False
+    assert entry.copied_dictionary.get('dict_pending') is True
+    assert '_identity' not in entry.copied_dictionary
+
+
+def test_move_file_exclusive_copy_halts_when_dst_edited_in_place_during_src_hash(tmp_path, monkeypatch):
+    import errno as errno_mod
+    src, dst = tmp_path / 'src.bin', tmp_path / 'dst.bin'
+    src.write_bytes(b'orig')
+    real_match = limg._matches_fingerprint
+    src_key = os.path.normcase(os.path.abspath(str(src)))
+    edited = {'done': False}
+
+    def edit_dst_on_src_hash(path, fp):
+        ok = real_match(path, fp)
+        if not edited['done'] and os.path.normcase(os.path.abspath(str(path))) == src_key:
+            edited['done'] = True
+            with open(dst, 'r+b') as fh:
+                fh.seek(0)
+                fh.write(b'edit')
+        return ok
+
+    monkeypatch.setattr(os, 'link', lambda _s, _d: (_ for _ in ()).throw(OSError(errno_mod.EXDEV, 'exdev')))
+    monkeypatch.setattr(limg, '_matches_fingerprint', edit_dst_on_src_hash)
+    with pytest.raises(limg._MoveHaltError):
+        limg._move_file_exclusive(str(src), str(dst))
+    assert edited['done'] and src.read_bytes() == b'orig' and dst.read_bytes() == b'edit'
