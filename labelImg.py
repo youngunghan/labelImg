@@ -5513,8 +5513,20 @@ class MainWindow(QMainWindow, WindowMixin):
                     preserve_current=preserve_active,
                     force_reload=active_affected,
                 )
+                if (restored_originals and self.file_path is not None
+                        and os.path.normcase(os.path.abspath(self.file_path)) not in {
+                            os.path.normcase(os.path.abspath(p)) for p in self.m_img_list
+                        }):
+                    _maybe_reload_active_for_restored()
             elif restored_originals:
                 _maybe_reload_active_for_restored()
+
+        if moves._triage_counted > 0 and moves._triage_epoch == self._triage_epoch and moves.target:
+            remaining_imgs = max(0, len(img_dest_keys) - len(restored_pairs))
+            decrement = max(0, moves._triage_counted - remaining_imgs)
+            if decrement > 0:
+                self._triage_counts[moves.target] = max(0, self._triage_counts.get(moves.target, 0) - decrement)
+                moves._triage_counted -= decrement
 
         if failure is not None:
             _sync_undo_list_views()
@@ -5529,9 +5541,6 @@ class MainWindow(QMainWindow, WindowMixin):
                 self.status(dictionary_note)
             self._update_triage_stats()
             return
-
-        if moves._triage_counted > 0 and moves._triage_epoch == self._triage_epoch and moves.target:
-            self._triage_counts[moves.target] = max(0, self._triage_counts.get(moves.target, 0) - moves._triage_counted)
 
         dictionary_note, dict_rm_failed = _cleanup_classify_dictionary_detailed(moves, restored=True)
         if dict_rm_failed:

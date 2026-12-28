@@ -3674,3 +3674,88 @@ def test_dict_write_failure_persists_dict_only_entry_so_label_edit_does_not_bloc
     dest_dict.unlink()
     win.undo_classify()
     assert not win.classify_history
+
+
+# ---------------------------------------------------------------------------
+# Regression tests for Codex L3 review round 37
+# ---------------------------------------------------------------------------
+
+def test_partial_batch_undo_decrements_triage_count_per_restored_image_without_double_count(tmp_path, open_session, monkeypatch):
+    root = tmp_path / 'photos'
+    a, b = _make_images(root, 'a.png', 'b.png')
+    session = open_session(root, root)
+    win = session.window
+    _select_rows(win, [a, b])
+    win.classify_current_image('good')
+    assert win._triage_counts['good'] == 2
+    real_move = limg._move_file_exclusive
+
+    def fail_b(src, dst, expected_fp=None):
+        if Path(src).name == 'b.png':
+            raise OSError('b locked')
+        return real_move(src, dst, expected_fp=expected_fp)
+
+    monkeypatch.setattr(limg, '_move_file_exclusive', fail_b)
+    win.undo_classify()
+    assert a.is_file() and win._triage_counts['good'] == 1
+    assert win.classify_history[0]._triage_counted == 1
+    win.undo_classify()
+    assert win._triage_counts['good'] == 1
+    monkeypatch.setattr(limg, '_move_file_exclusive', real_move)
+    win.undo_classify()
+    assert b.is_file() and win._triage_counts['good'] == 0 and not win.classify_history
+
+
+def test_partial_batch_undo_reloads_external_active_image_when_last_open_dir_is_dest(tmp_path, monkeypatch):
+    root = tmp_path / 'photos'
+    a, b = _make_images(root, 'a.png', 'b.png')
+    a_xml, b_xml = a.with_suffix('.xml'), b.with_suffix('.xml')
+    _voc_file(a_xml, a, 'car', provenance=str(a))
+    _voc_file(b_xml, b, 'bus', provenance=str(b))
+    dest = root.with_name('photos_good')
+    dest.mkdir()
+    dst_a, dst_a_xml = dest / 'a.png', dest / 'a.xml'
+    dst_b, dst_b_xml = dest / 'b.png', dest / 'b.xml'
+    a_fp, a_xml_fp, b_fp, b_xml_fp = _fp(a), _fp(a_xml), _fp(b), _fp(b_xml)
+    dst_a_xml.write_bytes(a_xml.read_bytes())
+    a_xml.unlink()
+    dst_b.write_bytes(b.read_bytes())
+    b.unlink()
+    dst_b_xml.write_bytes(b_xml.read_bytes())
+    b_xml.unlink()
+    settings_file = tmp_path / '.labelImgSettings.pkl'
+    settings_file.write_bytes(pickle.dumps({
+        SETTING_CLASSIFY_HISTORY: [{
+            'state': 'undoing',
+            'is_batch': True,
+            'moves': [
+                [str(dst_a), str(a)],
+                [str(dst_a_xml), str(a_xml)],
+                [str(dst_b), str(b)],
+                [str(dst_b_xml), str(b_xml)],
+            ],
+            'target': 'good',
+            'source_dir': str(root),
+            'dest_dir': str(dest),
+            'src_roots': {str(a): str(root), str(a_xml): str(root), str(b): str(root), str(b_xml): str(root)},
+            'image_count': 2,
+            'image_destinations': [str(dst_a), str(dst_b)],
+            'fingerprints': {
+                str(dst_a): a_fp, str(dst_a_xml): a_xml_fp, str(dst_b): b_fp, str(dst_b_xml): b_xml_fp,
+            },
+            'undo_attempted': [str(dst_a)],
+            'unresolved': [],
+            'copied_dictionary': None,
+        }],
+    }))
+    win = _open_with_settings(tmp_path, dest, monkeypatch)
+    try:
+        win.default_save_dir = None
+        win.load_file(str(a))
+        assert win.file_path == str(a) and _canvas_labels(win) == []
+        win.undo_classify()
+        assert a_xml.is_file() and b.is_file()
+        assert win.file_path == str(a) and _canvas_labels(win) == ['car']
+    finally:
+        win._settings_reset_in_progress = True
+        win.close()
