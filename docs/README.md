@@ -1,6 +1,6 @@
 # labelImg — 개발자 문서
 
-**labelImg**(1.8.6+fork.13)는 Python + Qt(PyQt5)로 만든 그래픽 이미지 바운딩박스 주석 도구다. 이미지 위에 사각형(bounding box)을 그려 객체에 라벨을 붙이고, 그 결과를 **PASCAL VOC XML · YOLO txt · CreateML JSON · COCO JSON** 네 포맷으로 저장한다. 원래 ImageNet 작업용으로 만들어졌고 객체 검출 학습 데이터 라벨링에 널리 쓰인다. (COCO는 이미지별 사이드카가 아니라 **데이터셋 레인**이다 — [explanation/ml-assist-architecture.md](explanation/ml-assist-architecture.md) §리스크 7.)
+**labelImg**(1.8.6+fork.14)는 Python + Qt(PyQt5)로 만든 그래픽 이미지 바운딩박스 주석 도구다. 이미지 위에 사각형(bounding box)을 그려 객체에 라벨을 붙이고, 그 결과를 **PASCAL VOC XML · YOLO txt · CreateML JSON · COCO JSON** 네 포맷으로 저장한다. 원래 ImageNet 작업용으로 만들어졌고 객체 검출 학습 데이터 라벨링에 널리 쓰인다. (COCO는 이미지별 사이드카가 아니라 **데이터셋 레인**이다 — [explanation/ml-assist-architecture.md](explanation/ml-assist-architecture.md) §리스크 7.)
 
 이 폴더는 labelImg를 **이해·확장·디버깅**하려는 개발자용 문서다. 사용자 빠른 시작과 핫키 요약은 프로젝트 루트 [../README.rst](../README.rst) 에도 있다. 에이전트(LLM)용 라우팅 지도는 [llms.txt](llms.txt).
 
@@ -47,7 +47,7 @@
 | [explanation/architecture.md](explanation/architecture.md) | 컴포넌트 구성, MainWindow ↔ Canvas ↔ Shape ↔ I/O, Qt 시그널/슬롯 |
 | [explanation/annotation-formats.md](explanation/annotation-formats.md) | 4 포맷(VOC/YOLO/CreateML/COCO) 설계, 포맷 전환, reader/writer 대칭, difficult/verified 의미 |
 | [explanation/canvas-interaction-model.md](explanation/canvas-interaction-model.md) | CREATE/EDIT 모드, 마우스·정점·도형 이동, 정사각형 제약, 줌/패닝 |
-| [explanation/ml-assist-architecture.md](explanation/ml-assist-architecture.md) | ML 어시스트 스파인의 설계 근거 + 구현 현황 — `InferenceService`·`AssistController`·`ModelBackend`, provisional 도형, 스레딩, COCO 레인, 리스크. **Phase 1(COCO I/O·추론 코어·어시스트 수직 슬라이스, `a32acd3`)·2(실제 ONNX 백엔드)·3(개별 수락/거절+안전 Auto-label Folder, `v1.8.6-fork.13`)·4(능동학습 폴더 채점·불확실성 정렬)·5(폴리곤/키포인트 일반화)·6(MobileSAM 대화형 분할) 모두 구현 완료** |
+| [explanation/ml-assist-architecture.md](explanation/ml-assist-architecture.md) | ML 어시스트 스파인의 설계 근거 + 구현 현황 — `InferenceService`·`AssistController`·`ModelBackend`, provisional 도형, 스레딩, COCO 레인, 리스크. **Phase 1(COCO I/O·추론 코어·어시스트 수직 슬라이스, `a32acd3`)·2(실제 ONNX 백엔드)·3(개별 수락/거절+안전 Auto-label Folder, `v1.8.6-fork.13`)·4(능동학습 폴더 채점·불확실성 정렬)·5(폴리곤/키포인트 일반화)·6(MobileSAM 대화형 분할) 모두 구현 완료 (`v1.8.6-fork.14`)** |
 
 ## 코드 조감도 (한 줄)
 

@@ -1,6 +1,6 @@
 # ML 어시스트 아키텍처 (설계 + 구현 현황)
 
-> ✅ **Phase 1~6 구현 완료 (Phase 1 머지 `a32acd3`, Phase 3 릴리스 `v1.8.6-fork.13`, Phase 5 폴리곤/키포인트 · Phase 6 MobileSAM 완료).** 이 페이지가 서술하는 `libs/coco_io.py`·`libs/inference/`(types·backend·stub·registry·service·**yolo_onnx**·**mobile_sam**·**mask_utils**)·`libs/assist/`(controller·suggestion·**batch_label**·settings_dialog)·`Shape`/`Canvas`의 `RECT`/`POLYGON`/`POINT` 일반화와 SAM `prompt_mode` 오버레이는 **저장소에 모두 구현돼 있다.** 단계별 현황은 [§단계별 순서](#단계별-순서)를 참조.
+> ✅ **Phase 1~6 구현 완료 (Phase 1 머지 `a32acd3`, Phase 3 릴리스 `v1.8.6-fork.13`, Phase 5 폴리곤/키포인트 · Phase 6 MobileSAM 완료, 릴리스 `v1.8.6-fork.14`).** 이 페이지가 서술하는 `libs/coco_io.py`·`libs/inference/`(types·backend·stub·registry·service·**yolo_onnx**·**mobile_sam**·**mask_utils**)·`libs/assist/`(controller·suggestion·**batch_label**·settings_dialog)·`Shape`/`Canvas`의 `RECT`/`POLYGON`/`POINT` 일반화와 SAM `prompt_mode` 오버레이는 **저장소에 모두 구현돼 있다.** 단계별 현황은 [§단계별 순서](#단계별-순서)를 참조.
 >
 > 이 문서는 여전히 **explanation**이다 — "무엇을 왜 그렇게 지었는가"(설계 근거·트레이드오프)가 본체이고, 구현이 끝난 지금도 그 근거는 그대로다. 인용 규약: 모든 `file.py:line` 인용은 실제 저장소 파일에서 확인한 줄 번호를 가리킨다.
 
@@ -257,8 +257,8 @@ canvas_shapes = [shape for shape in self.canvas.shapes if not shape.provisional]
 | **2** | `YoloOnnxBackend` + `[ai]` extra + `test-ai` CI 잡 | M | ✅ **완료** |
 | **3** | 개별 수락/거부 + 안전 Auto-label Folder (`libs/assist/batch_label.py`) | M | ✅ **완료** (`v1.8.6-fork.13`, 신뢰도 슬라이더는 1c에서 앞당겨 들어옴) |
 | **4** | 능동학습 (uncertainty 정렬) | S/M | ✅ **완료** |
-| **5** | 폴리곤/키포인트 (**사각형 결합 해체**) | L | ✅ **완료** |
-| **6** | MobileSAM | L | ✅ **완료** |
+| **5** | 폴리곤/키포인트 (**사각형 결합 해체**) | L | ✅ **완료** (`v1.8.6-fork.14`) |
+| **6** | MobileSAM | L | ✅ **완료** (`v1.8.6-fork.14`) |
 
 1b가 **Qt 없이** 끝나는 게 중요했다 — 심이 실제로 Qt와 분리돼 있는지를 이 단계에서 강제로 증명한다. 실제로 그렇게 끝났다: `libs/inference/`의 코어 4모듈은 PyQt5를 import하지 않고, Qt를 아는 `service.py`는 패키지 `__init__`의 지연 export 밖에 있다(`libs/inference/__init__.py:47-62`).
 
