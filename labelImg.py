@@ -415,6 +415,8 @@ def _move_file_exclusive(src, dst, expected_fp=None):
                         written = 0
                         while written < len(view):
                             n = os.write(dst_fd, view[written:])
+                            if n <= 0:
+                                raise OSError('No progress writing copy: %s' % dst)
                             dst_hasher.update(view[written:written + n])
                             dst_written += n
                             written += n

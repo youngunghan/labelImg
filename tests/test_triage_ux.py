@@ -4348,3 +4348,14 @@ def test_batch_refuses_unreadable_image_size_and_undo_checks_dict_mtime(tmp_path
     os.utime(dest_dict, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
     win.undo_classify()
     assert a.is_file() and dest_dict.is_file() and not win.classify_history
+
+
+def test_move_file_exclusive_zero_write_aborts_and_cleans_dst(tmp_path, monkeypatch):
+    import errno as _errno
+    src, dst = tmp_path / 's.bin', tmp_path / 'd.bin'
+    src.write_bytes(b'orig')
+    monkeypatch.setattr(os, 'link', lambda _s, _d: (_ for _ in ()).throw(OSError(_errno.EXDEV, 'x')))
+    monkeypatch.setattr(os, 'write', lambda _fd, _buf: 0)
+    with pytest.raises(OSError, match='No progress'):
+        limg._move_file_exclusive(str(src), str(dst))
+    assert src.read_bytes() == b'orig' and not dst.exists()
