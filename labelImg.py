@@ -4233,6 +4233,14 @@ class MainWindow(QMainWindow, WindowMixin):
             for i, entry in enumerate(items):
                 if entry.state == 'committed' and entry.unresolved:
                     _recheck_occupied_unresolved(entry)
+                if not entry and not entry.unresolved:
+                    dict_info = entry.copied_dictionary or {}
+                    dict_path = dict_info.get('path', '')
+                    if (dict_path
+                            and (dict_info.get('dict_owned', False) or dict_info.get('dict_pending', False))
+                            and _path_maybe_exists(dict_path)):
+                        entry.state = 'in_progress'
+                        continue
                 if entry.is_protected:
                     continue
                 blocker = self._find_eviction_blocker(entry)
@@ -5211,13 +5219,8 @@ class MainWindow(QMainWindow, WindowMixin):
 
                 moves[:] = recoverable
                 moves.unresolved = unresolved
-                moves.state = 'in_progress' if any(
-                    u.get('reason') in (
-                        'source present while destination remains unverified/partial',
-                        'destination missing/unverified or partial file remains',
-                    )
-                    for u in unresolved
-                ) else 'committed'
+                moves.partial_recovery = True
+                moves.state = 'in_progress'
                 moves.image_destinations = [d for d in image_destinations if any(r[0] == d for r in recoverable)]
                 moves.image_count = len(moves.image_destinations)
                 try:
@@ -5296,6 +5299,7 @@ class MainWindow(QMainWindow, WindowMixin):
         moves = self.classify_history[-1]
         active_norm = os.path.normcase(os.path.abspath(self.file_path)) if self.file_path else None
         active_real = os.path.normcase(os.path.realpath(self.file_path)) if self.file_path else None
+        active_keys = set(_path_match_keys(self.file_path)) if self.file_path else set()
         active_dir = os.path.normcase(os.path.dirname(os.path.abspath(self.file_path))) if self.file_path else None
         active_real_dir = os.path.normcase(os.path.dirname(os.path.realpath(self.file_path))) if self.file_path else None
         active_stem = (
@@ -5340,16 +5344,16 @@ class MainWindow(QMainWindow, WindowMixin):
         reconciled_active_confirmed = False
         if self.dirty and self.file_path and (moves.state == 'in_progress' or moves.unresolved):
             reconciled_dest_keys = {
-                os.path.normcase(os.path.abspath(d))
-                for d, s in prev_img_pairs
+                k for d, s in prev_img_pairs
                 if _classify_move_restored(d, s, moves.fingerprints.get(d))
+                for k in _path_match_keys(d)
             }
             reconciled_sidecar_touches_active = any(
                 (_path_touches_active(d) or _path_touches_active(s))
                 and _classify_move_restored(d, s, moves.fingerprints.get(d))
                 for d, s in prev_sidecar_pairs
             )
-            if active_norm in reconciled_dest_keys or reconciled_sidecar_touches_active:
+            if (active_keys & reconciled_dest_keys) or reconciled_sidecar_touches_active:
                 if not self.may_continue():
                     return
                 reconciled_active_confirmed = True
@@ -5369,20 +5373,20 @@ class MainWindow(QMainWindow, WindowMixin):
             )
             if not reconciled_pairs and not sidecar_touches_active:
                 return
-            removed_norm = {os.path.normcase(os.path.abspath(d)) for d, _s in reconciled_pairs}
+            removed_norm = {k for d, _s in reconciled_pairs for k in _path_match_keys(d)}
             reload_active = sidecar_touches_active
-            if ((active_norm in removed_norm or reload_active)
+            if ((bool(active_keys & removed_norm) or reload_active)
                     and self.dirty and not reconciled_active_confirmed):
                 if not self.may_continue():
-                    removed_norm = removed_norm - {active_norm}
+                    removed_norm = removed_norm - active_keys
                     reload_active = False
             listed_removed = [
                 p for p in self.m_img_list
-                if os.path.normcase(os.path.abspath(p)) in removed_norm
+                if any(k in removed_norm for k in _path_match_keys(p))
             ]
             if self.last_open_dir and listed_removed:
                 self._remove_images_from_list(listed_removed)
-            elif self.file_path and active_norm in removed_norm:
+            elif self.file_path and (active_keys & removed_norm):
                 self.set_clean()
                 self.close_file()
             restored_srcs = [s for _d, s in reconciled_pairs]
@@ -5548,16 +5552,16 @@ class MainWindow(QMainWindow, WindowMixin):
                 and os.path.normcase(os.path.abspath(orig)) not in moves._undo_synced_originals
             ]
             already_removed_dests = {
-                os.path.normcase(os.path.abspath(dst))
-                for dst, _orig in already_restored
+                k for dst, _orig in already_restored
                 if os.path.normcase(os.path.abspath(dst)) in current_img_dest_keys
+                for k in _path_match_keys(dst)
             }
             already_restored_sidecar_touches_active = any(
                 _path_touches_active(dst) or _path_touches_active(orig)
                 for dst, orig in newly_observed_sidecars
             )
             undo_touches_active = (
-                (active_norm in already_removed_dests)
+                bool(active_keys & already_removed_dests)
                 or already_restored_sidecar_touches_active
                 or any(
                     _path_touches_active(dst) or _path_touches_active(orig)
@@ -5651,14 +5655,14 @@ class MainWindow(QMainWindow, WindowMixin):
                 self.load_file(self.file_path)
 
         def _sync_undo_list_views():
-            removed_set_norm = {os.path.normcase(os.path.abspath(d)) for d in removed_dests}
+            removed_set_norm = {k for d in removed_dests for k in _path_match_keys(d)}
             listed_removed = [
                 p for p in self.m_img_list
-                if os.path.normcase(os.path.abspath(p)) in removed_set_norm
+                if any(k in removed_set_norm for k in _path_match_keys(p))
             ]
             if self.last_open_dir and listed_removed:
                 self._remove_images_from_list(listed_removed)
-            elif self.file_path and os.path.normcase(os.path.abspath(self.file_path)) in removed_set_norm:
+            elif self.file_path and (active_keys & removed_set_norm):
                 self.set_clean()
                 self.close_file()
             if self.last_open_dir and restored_images:

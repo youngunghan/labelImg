@@ -881,7 +881,7 @@ def test_classify_dictionary_copy_and_moves_roll_back_as_a_group(yolo_move, monk
         assert m.dest_dict.read_bytes() == b'car\n' and (m.dest / m.image.name).is_file()
         assert not m.image.exists()
         assert len(m.window.classify_history) == 1
-        assert m.window.classify_history[0].state == 'committed'
+        assert m.window.classify_history[0].state == 'in_progress' and m.window.classify_history[0].partial_recovery is True
         assert any(dst == str(m.dest / m.image.name) for dst, _src in m.window.classify_history[0])
     else:
         assert not m.window.classify_history and m.window.file_path == str(m.image)

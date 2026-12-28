@@ -230,7 +230,7 @@ def test_classify_rollback_preserves_occupied_src_as_recoverable(tmp_path, open_
     assert dest_a.read_bytes() == a_bytes
     assert a.read_bytes() == b'new-occupant'
     assert len(win.classify_history) == 1
-    assert win.classify_history[0].state == 'committed'
+    assert win.classify_history[0].state == 'in_progress' and win.classify_history[0].partial_recovery is True
     assert win.classify_history[0].unresolved
     assert any(dst == str(dest_a) for dst, _src in win.classify_history[0])
 
@@ -4270,3 +4270,59 @@ def test_committed_rollback_conflict_clears_when_dest_restored_to_original(tmp_p
     finally:
         win._settings_reset_in_progress = True
         win.close()
+
+
+def test_partial_rollback_dict_eviction_and_undo_alias_dest_sync(tmp_path, open_session, monkeypatch):
+    real_parent = tmp_path / 'rp'
+    root = real_parent / 'photos'
+    dest = real_parent / 'photos_good'
+    (a,) = _make_images(root, 'a.png')
+    a_xml = a.with_suffix('.xml')
+    _voc_file(a_xml, a, 'cat', provenance=str(a))
+    a_fp = _fp(a)
+    win = open_session(root, root).window
+    real_move = limg._move_file_exclusive
+
+    def split_fail(src, dst, expected_fp=None):
+        if Path(src) == a_xml or Path(dst) == a:
+            raise OSError('locked')
+        return real_move(src, dst, expected_fp=expected_fp)
+
+    monkeypatch.setattr(limg, '_move_file_exclusive', split_fail)
+    _select(win, a)
+    win.classify_current_image('good')
+    rec = win.classify_history[0]
+    assert rec.state == 'in_progress' and rec.partial_recovery is True
+    monkeypatch.setattr(limg, '_move_file_exclusive', real_move)
+    d_path = dest / 'classes.txt'
+    d_path.write_bytes(b'cat\n')
+    d_st = os.lstat(d_path)
+    dst_a = dest / 'a.png'
+    dict_entry = limg._ClassifyMoves(
+        [(str(dst_a), str(a))], state='committed', target='good',
+        source_dir=str(root), dest_dir=str(dest), src_roots={str(a): str(root)},
+        image_count=1, image_destinations=[str(dst_a)], fingerprints={str(dst_a): a_fp},
+        unresolved=[{'dest': str(dst_a), 'src': str(a), 'reason': 'original path occupied while verified destination survives'}],
+        copied_dictionary={'path': str(d_path), 'size': 4, 'sha256': hashlib.sha256(b'cat\n').hexdigest(), 'dict_owned': True, '_identity': (d_st.st_dev, d_st.st_ino)},
+    )
+    a.write_bytes(dst_a.read_bytes())
+    dst_a.unlink()
+    cap = limg.MAX_PERSISTED_CLASSIFY_HISTORY
+    pad = [limg._ClassifyMoves([(str(dest / ('x%d.png' % i)), str(root / ('x%d.png' % i)))], state='in_progress', target='good', source_dir=str(root), dest_dir=str(dest), image_count=0, image_destinations=[]) for i in range(cap)]
+    trimmed, _ = win._enforce_classify_history_limit([dict_entry, *pad], incoming_protected=True)
+    assert dict_entry in trimmed and dict_entry.state == 'in_progress' and not dict_entry.unresolved
+    assert limg._ClassifyMoves.from_record(dict_entry.to_record()) is not None
+    link = tmp_path / 'lk'
+    try:
+        link.symlink_to(real_parent, target_is_directory=True)
+    except (NotImplementedError, OSError):
+        if os.name != 'nt' or subprocess.run(['cmd.exe', '/d', '/c', 'mklink', '/J', str(link), str(real_parent)], capture_output=True).returncode != 0:
+            pytest.skip('dir link unavailable')
+    win.classify_history = []
+    _select(win, a)
+    win.classify_current_image('good')
+    alias_dest = link / 'photos_good'
+    win.open_dir_dialog(dir_path=str(alias_dest), silent=True)
+    win.load_file(str(alias_dest / 'a.png'))
+    win.undo_classify()
+    assert str(alias_dest / 'a.png') not in win.m_img_list and win.file_path != str(alias_dest / 'a.png')
