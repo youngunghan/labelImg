@@ -390,7 +390,9 @@ def _move_file_exclusive(src, dst, expected_fp=None):
             finally:
                 os.close(src_fd)
             if not _matches_fingerprint(dst, src_fp):
-                raise OSError('Copied destination failed content verification: %s' % dst)
+                raise _MoveHaltError(
+                    'Copied destination failed content verification: %s; preserving both files.' % dst
+                )
         try:
             cur_st = os.lstat(dst)
         except OSError as verify_err:
@@ -4110,19 +4112,24 @@ class MainWindow(QMainWindow, WindowMixin):
                 item.setSelected(True)
 
     def _remove_images_from_list(self, removed_paths, next_index=None):
-        removed = set(removed_paths)
-        if not removed:
+        removed_keys = {os.path.normcase(os.path.abspath(p)) for p in removed_paths}
+        if not removed_keys:
             return
-        rows_to_remove = [i for i, p in enumerate(self.m_img_list) if p in removed]
+        rows_to_remove = [
+            i for i, p in enumerate(self.m_img_list)
+            if os.path.normcase(os.path.abspath(p)) in removed_keys
+        ]
         if not rows_to_remove:
             self._update_triage_stats()
             return
-        removed_active = self.file_path in removed if self.file_path is not None else True
-        remaining = [p for p in self.m_img_list if p not in removed]
+        removed_listed = [self.m_img_list[i] for i in rows_to_remove]
+        active_key = os.path.normcase(os.path.abspath(self.file_path)) if self.file_path is not None else None
+        removed_active = (active_key in removed_keys) if active_key is not None else True
+        remaining = [p for i, p in enumerate(self.m_img_list) if i not in set(rows_to_remove)]
         self.m_img_list = remaining
         self.img_count = len(remaining)
         self._annotation_scan_cache = None
-        self.assist.on_images_removed(removed)
+        self.assist.on_images_removed(set(removed_listed))
 
         if self.assist._uncertainty:
             self.assist.refresh_file_list()
@@ -4131,10 +4138,12 @@ class MainWindow(QMainWindow, WindowMixin):
                 self.file_list_widget.takeItem(row)
 
         if not removed_active and self.file_path is not None:
-            if self.file_path in self.m_img_list:
-                self.cur_img_idx = self.m_img_list.index(self.file_path)
+            listed_keys = {os.path.normcase(os.path.abspath(p)): p for p in self.m_img_list}
+            if active_key in listed_keys:
+                listed_active = listed_keys[active_key]
+                self.cur_img_idx = self.m_img_list.index(listed_active)
                 self._update_window_title_counter()
-                self._select_file_list_path(self.file_path)
+                self._select_file_list_path(listed_active)
             self._update_triage_stats()
             return
 
@@ -4161,9 +4170,9 @@ class MainWindow(QMainWindow, WindowMixin):
         if not self.last_open_dir or not restored_paths:
             self._update_triage_stats()
             return
-        existing = set(self.m_img_list)
+        existing_keys = {os.path.normcase(os.path.abspath(p)): p for p in self.m_img_list}
         real_root = os.path.realpath(self.last_open_dir)
-        valid_paths = []
+        valid_keys = {}
         inserted = []
         for raw in restored_paths:
             path = os.path.abspath(raw)
@@ -4171,18 +4180,21 @@ class MainWindow(QMainWindow, WindowMixin):
                 continue
             if not _path_is_within(os.path.realpath(path), real_root):
                 continue
-            valid_paths.append(path)
-            if path in existing:
+            pkey = os.path.normcase(path)
+            valid_keys[pkey] = path
+            if pkey in existing_keys:
                 continue
             inserted.append(path)
-            existing.add(path)
+            existing_keys[pkey] = path
         if not inserted:
+            active_key = os.path.normcase(os.path.abspath(self.file_path)) if self.file_path else None
             if (force_reload and not preserve_current
-                    and self.file_path in valid_paths
-                    and self.file_path in self.m_img_list):
-                self.cur_img_idx = self.m_img_list.index(self.file_path)
-                self.load_file(self.file_path)
-                self._select_file_list_path(self.file_path)
+                    and active_key in valid_keys
+                    and active_key in existing_keys):
+                listed_active = existing_keys[active_key]
+                self.cur_img_idx = self.m_img_list.index(listed_active)
+                self.load_file(listed_active)
+                self._select_file_list_path(listed_active)
             self._update_triage_stats()
             return
 
@@ -4201,15 +4213,19 @@ class MainWindow(QMainWindow, WindowMixin):
                 if p in inserted_set:
                     self.file_list_widget.insertItem(row, p)
 
+        listed_keys = {os.path.normcase(os.path.abspath(p)): p for p in self.m_img_list}
         if preserve_current and self.file_path is not None:
-            if self.file_path in self.m_img_list:
-                self.cur_img_idx = self.m_img_list.index(self.file_path)
+            active_key = os.path.normcase(os.path.abspath(self.file_path))
+            if active_key in listed_keys:
+                listed_active = listed_keys[active_key]
+                self.cur_img_idx = self.m_img_list.index(listed_active)
                 self._update_window_title_counter()
-                self._select_file_list_path(self.file_path)
+                self._select_file_list_path(listed_active)
             self._update_triage_stats()
             return
 
-        chosen = preferred_path if preferred_path in self.m_img_list else inserted[0]
+        pref_key = os.path.normcase(os.path.abspath(preferred_path)) if preferred_path else None
+        chosen = listed_keys[pref_key] if pref_key in listed_keys else inserted[0]
         self.cur_img_idx = self.m_img_list.index(chosen)
         self.load_file(chosen)
         self._select_file_list_path(chosen)

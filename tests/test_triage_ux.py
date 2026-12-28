@@ -2037,3 +2037,43 @@ def test_clean_rollback_with_locked_owned_dict_retains_wal_ownership(tmp_path, m
     finally:
         win._settings_reset_in_progress = True
         win.close()
+
+
+# ---------------------------------------------------------------------------
+# Regression tests for Codex L3 review round 17 (findings #1-#2)
+# ---------------------------------------------------------------------------
+
+def test_move_file_exclusive_copy_preserves_competing_dst_edit_after_fsync(tmp_path, monkeypatch):
+    import errno as errno_mod
+    src = tmp_path / 'src.bin'
+    dst = tmp_path / 'dst.bin'
+    src.write_bytes(b'orig')
+    real_fsync = os.fsync
+
+    def exdev_link(_s, _d):
+        raise OSError(errno_mod.EXDEV, 'cross-device link')
+
+    def edit_dst_on_fsync(fd):
+        real_fsync(fd)
+        dst.write_bytes(b'competing-dst')
+
+    monkeypatch.setattr(os, 'link', exdev_link)
+    monkeypatch.setattr(os, 'fsync', edit_dst_on_fsync)
+    with pytest.raises(limg._MoveHaltError):
+        limg._move_file_exclusive(str(src), str(dst))
+    assert src.read_bytes() == b'orig'
+    assert dst.read_bytes() == b'competing-dst'
+
+
+def test_insert_images_deduplicates_normalized_paths(tmp_path, open_session):
+    root = tmp_path / 'photos'
+    (a,) = _make_images(root, 'a.png')
+    win = open_session(root, root).window
+    assert win.m_img_list == [str(a)]
+
+    candidates = [os.path.join(str(root), '.', 'a.png')]
+    if os.path.normcase('A') == os.path.normcase('a'):
+        candidates.append(str(a).upper())
+    win._insert_images_into_list(candidates, preserve_current=True)
+    assert len(win.m_img_list) == 1
+    assert win.file_list_widget.count() == 1
