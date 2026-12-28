@@ -863,6 +863,26 @@ def test_cross_format_and_non_coco_fail_closed(dataset, open_session, monkeypatc
     assert w.save_file_as()
     assert len(_read_json(target_coco)['annotations']) == 1
 
+    # Boundary box (30, 0)-(70, 1) saved in YOLO must still be rejected after switching to PascalVOC
+    edge_shape = Shape(label='person', shape_type=Shape.RECT)
+    for x, y in ((30, 0), (70, 0), (70, 1), (30, 1)):
+        edge_shape.add_point(QPointF(x, y))
+    edge_shape.close()
+    w.canvas.load_shapes([edge_shape])
+    w.label_list.clear()
+    w.items_to_shapes.clear()
+    w.shapes_to_items.clear()
+    w.add_label(edge_shape)
+    w._loaded_box_bounds = {}
+    w.set_format(FORMAT_YOLO)
+    yolo_out = output / 'edge.txt'
+    assert w.save_labels(str(yolo_out))
+    assert yolo_out.exists()
+    w.set_format(FORMAT_PASCALVOC)
+    voc_out = output / 'edge.xml'
+    assert not w.save_labels(str(voc_out))
+    assert not voc_out.exists()
+
 
 # ---------------------------------------------------------------------------
 # Milestone A SAM overlay seam & MainWindow non-bypass guards

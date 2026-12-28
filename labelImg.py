@@ -2169,7 +2169,6 @@ class MainWindow(QMainWindow, WindowMixin):
             self._install_coco_write(annotation_file_path, observed, result, canvas_shapes, edits, crowd, request.bound)
         else:
             self._record_annotation_write(annotation_file_path, first_save)
-            self._loaded_box_bounds = {shape: self._shape_geometry_key(shape) for shape in canvas_shapes}
         self.label_file = label_file
         message = 'Saved to  %s' % annotation_file_path
         self.statusBar().showMessage(' '.join(filter(None, (message, self._coco_save_notice))))
