@@ -620,6 +620,23 @@ class _ClassifyMoves(list):
             paths.append(item['src'])
         return paths
 
+    def clone(self):
+        copy = _ClassifyMoves(
+            list(self), state=self.state, target=self.target,
+            source_dir=self.source_dir, dest_dir=self.dest_dir,
+            src_roots=dict(self.src_roots), image_count=self.image_count,
+            image_destinations=list(self.image_destinations),
+            fingerprints={k: dict(v) for k, v in self.fingerprints.items()},
+            undo_attempted=set(self.undo_attempted),
+            unresolved=[dict(u) for u in self.unresolved],
+            copied_dictionary=dict(self.copied_dictionary) if self.copied_dictionary is not None else None,
+            is_batch=self.is_batch, partial_recovery=self.partial_recovery,
+        )
+        copy._triage_counted = self._triage_counted
+        copy._triage_epoch = self._triage_epoch
+        copy._undo_synced_originals = set(self._undo_synced_originals)
+        return copy
+
     def to_record(self):
         dict_rec = None
         if self.copied_dictionary is not None:
@@ -4829,8 +4846,9 @@ class MainWindow(QMainWindow, WindowMixin):
             is_batch=is_batch,
         )
         prior_history = list(self.classify_history)
+        staged_prior = [m.clone() for m in prior_history]
         candidate_history, limit_err = self._enforce_classify_history_limit(
-            [*self.classify_history, moves], incoming_protected=True)
+            [*staged_prior, moves], incoming_protected=True)
         if limit_err is not None:
             _cleanup_dest_dir()
             report_refusal(escape(limit_err, quote=False))
@@ -5627,6 +5645,7 @@ class MainWindow(QMainWindow, WindowMixin):
 
         failure = None
         restored_originals = []
+        restored_moved = []
         for dest_path, original_path in pending:
             was_attempted = dest_path in moves.undo_attempted
             moves.undo_attempted.add(dest_path)
@@ -5643,6 +5662,7 @@ class MainWindow(QMainWindow, WindowMixin):
                 if not _classify_move_restored(dest_path, original_path, moves.fingerprints[dest_path]):
                     raise OSError('File was not fully restored: %s' % original_path)
                 restored_originals.append(original_path)
+                restored_moved.append((dest_path, original_path))
             except Exception as error:
                 failure = str(error)
                 break
@@ -5657,10 +5677,11 @@ class MainWindow(QMainWindow, WindowMixin):
         removed_dests = [dst for dst, _src in restored_pairs]
         restored_images = [src for _dst, src in restored_pairs]
 
-        restored_for_active = list(restored_originals) + [
-            orig for _dst, orig in newly_observed_sidecars
-        ]
-        active_affected = any(_path_touches_active(p) for p in restored_for_active)
+        restored_for_active_pairs = list(restored_moved) + list(newly_observed_sidecars)
+        active_affected = any(
+            _path_touches_active(d) or _path_touches_active(o)
+            for d, o in restored_for_active_pairs
+        )
 
         def _maybe_reload_active_for_restored():
             if not preserve_active and active_affected and self.file_path and os.path.isfile(self.file_path):
@@ -5684,9 +5705,9 @@ class MainWindow(QMainWindow, WindowMixin):
                     preserve_current=preserve_active,
                     force_reload=active_affected,
                 )
-            elif restored_for_active:
+            elif restored_for_active_pairs:
                 _maybe_reload_active_for_restored()
-            for orig in restored_for_active:
+            for _d, orig in restored_for_active_pairs:
                 moves._undo_synced_originals.add(os.path.normcase(os.path.abspath(orig)))
 
         if moves._triage_counted > 0 and moves._triage_epoch == self._triage_epoch and moves.target:

@@ -510,10 +510,6 @@ def test_failed_wal_checkpoint_leaves_prior_wal_intact(tmp_path, monkeypatch):
         win.close()
 
 
-# ---------------------------------------------------------------------------
-# Regression tests for Codex L3 review findings (#1, #2, #4, #5, #6)
-# ---------------------------------------------------------------------------
-
 def test_startup_recovery_keeps_owned_dict_when_all_pairs_reverted(tmp_path, monkeypatch):
     root = tmp_path / 'photos'
     dest = root.with_name('photos_good')
@@ -715,10 +711,6 @@ def test_dict_write_error_with_failed_cleanup_retains_wal_ownership(tmp_path, mo
         win.close()
 
 
-# ---------------------------------------------------------------------------
-# Regression tests for Codex L3 review round 2 (findings #1-#5)
-# ---------------------------------------------------------------------------
-
 def test_batch_classify_preserves_dirty_active_image_opened_outside_list(tmp_path, open_session, monkeypatch):
     root = tmp_path / 'photos'
     other_dir = tmp_path / 'external'
@@ -903,10 +895,6 @@ def test_batch_classify_exclusive_create_collision_rolls_back_cleanly(tmp_path, 
     assert not win.classify_history
 
 
-# ---------------------------------------------------------------------------
-# Regression tests for Codex L3 review round 3 (findings #1-#3)
-# ---------------------------------------------------------------------------
-
 def test_occupied_original_unresolved_clears_on_undo_and_restart(tmp_path, monkeypatch):
     root = tmp_path / 'photos'
     a, b = _make_images(root, 'a.png', 'b.png')
@@ -1009,10 +997,6 @@ def test_undo_discard_keeps_dirty_when_wal_checkpoint_fails(tmp_path, open_sessi
     assert _canvas_labels(win) == ['unsaved_edit']
     assert session.errors and 'undo journal' in session.errors[-1][1].lower()
 
-
-# ---------------------------------------------------------------------------
-# Regression tests for Codex L3 review round 4 (findings #1-#2)
-# ---------------------------------------------------------------------------
 
 def test_eviction_blocker_records_actual_failing_pair_and_recovers(tmp_path, open_session):
     root = tmp_path / 'photos'
@@ -1129,10 +1113,6 @@ def test_startup_reconciliation_deduplicates_and_clears_stale_collision(tmp_path
         win3.close()
 
 
-# ---------------------------------------------------------------------------
-# Regression tests for Codex L3 review round 5 (findings #1-#3)
-# ---------------------------------------------------------------------------
-
 def test_partial_dest_with_verified_src_clears_on_undo_and_restart(tmp_path, monkeypatch):
     root = tmp_path / 'photos'
     dest = root.with_name('photos_good')
@@ -1235,10 +1215,6 @@ def test_partial_batch_halt_reloads_discarded_still_present_active_image(tmp_pat
     assert _canvas_labels(win) == ['keep']
 
 
-# ---------------------------------------------------------------------------
-# Regression tests for Codex L3 review round 6 (findings #1-#3)
-# ---------------------------------------------------------------------------
-
 def test_batch_classify_refuses_dict_install_when_dest_has_orphan_yolo_label(tmp_path, open_session, monkeypatch):
     root = tmp_path / 'photos'
     dest = root.with_name('photos_good')
@@ -1301,10 +1277,6 @@ def test_undo_failed_per_pair_checkpoint_discards_undo_attempted(tmp_path, open_
     assert dst_a not in moves.undo_attempted
 
 
-# ---------------------------------------------------------------------------
-# Regression tests for Codex L3 review round 7 (findings #1-#2)
-# ---------------------------------------------------------------------------
-
 def test_failed_rollback_partial_dest_clears_after_removal(tmp_path, open_session, monkeypatch):
     root = tmp_path / 'photos'
     a, b = _make_images(root, 'a.png', 'b.png')
@@ -1358,10 +1330,6 @@ def test_move_file_exclusive_refuses_to_delete_replaced_dest(tmp_path, monkeypat
     assert dst.read_bytes() == b'competing'
     assert src.read_bytes() == b'orig'
 
-
-# ---------------------------------------------------------------------------
-# Regression tests for Codex L3 review round 8 (findings #1-#3)
-# ---------------------------------------------------------------------------
 
 def test_missing_dest_restored_later_clears_unresolved_and_undoes(tmp_path, monkeypatch):
     root = tmp_path / 'photos'
@@ -1481,10 +1449,6 @@ def test_dict_write_file_exists_error_after_create_keeps_wal_ownership(tmp_path,
 
 
 
-# ---------------------------------------------------------------------------
-# Regression tests for Codex L3 review round 9 (findings #1-#3)
-# ---------------------------------------------------------------------------
-
 def test_failed_rollback_absent_src_missing_dst_recovers_when_restored(tmp_path, open_session, monkeypatch):
     root = tmp_path / 'photos'
     a, b = _make_images(root, 'a.png', 'b.png')
@@ -1591,10 +1555,6 @@ def test_move_file_exclusive_halts_before_unlink_when_src_replaced(tmp_path, mon
     assert dst.read_bytes() == b'orig'
 
 
-# ---------------------------------------------------------------------------
-# Regression tests for Codex L3 review round 10 (findings #1-#2)
-# ---------------------------------------------------------------------------
-
 def test_failed_rollback_both_missing_clears_when_src_restored(tmp_path, open_session, monkeypatch):
     root = tmp_path / 'photos'
     a, b = _make_images(root, 'a.png', 'b.png')
@@ -1658,10 +1618,6 @@ def test_partial_undo_retry_keeps_other_active_image_open(tmp_path, open_session
     assert not win.classify_history
 
 
-# ---------------------------------------------------------------------------
-# Regression tests for Codex L3 review round 11 (findings #2-#3)
-# ---------------------------------------------------------------------------
-
 def test_move_file_exclusive_copy_detects_in_place_src_edit(tmp_path, monkeypatch):
     import errno as errno_mod
     src = tmp_path / 'src.bin'
@@ -1721,10 +1677,6 @@ def test_clean_abort_at_history_cap_restores_evicted_entry(tmp_path, open_sessio
     assert a.is_file()
 
 
-# ---------------------------------------------------------------------------
-# Regression tests for Codex L3 review round 12 (findings #1-#2)
-# ---------------------------------------------------------------------------
-
 def test_undo_from_destination_folder_removes_moved_out_image(tmp_path, open_session):
     root = tmp_path / 'photos'
     dest = root.with_name('photos_good')
@@ -1772,10 +1724,6 @@ def test_batch_undo_same_stem_different_subdir_keeps_dirty_active_image(tmp_path
     assert s2_frame.is_file() and s2_other.is_file()
     assert not win.classify_history
 
-
-# ---------------------------------------------------------------------------
-# Regression tests for Codex L3 review round 13 (findings #1-#3)
-# ---------------------------------------------------------------------------
 
 def test_move_file_exclusive_hardlink_detects_replacement_before_lstat(tmp_path, monkeypatch):
     src = tmp_path / 'src.bin'
@@ -1891,10 +1839,6 @@ def test_reconciled_batch_preserves_excluded_dirty_active_image_on_undo(tmp_path
         win._settings_reset_in_progress = True
         win.close()
 
-
-# ---------------------------------------------------------------------------
-# Regression tests for Codex L3 review round 15 (findings #1-#3)
-# ---------------------------------------------------------------------------
 
 def test_move_file_exclusive_preserves_dst_when_src_vanishes_on_unlink(tmp_path, monkeypatch):
     src = tmp_path / 'src.bin'
@@ -2054,10 +1998,6 @@ def test_clean_rollback_with_locked_owned_dict_retains_wal_ownership(tmp_path, m
         win.close()
 
 
-# ---------------------------------------------------------------------------
-# Regression tests for Codex L3 review round 17 (findings #1-#2)
-# ---------------------------------------------------------------------------
-
 def test_move_file_exclusive_copy_preserves_competing_dst_edit_after_fsync(tmp_path, monkeypatch):
     import errno as errno_mod
     src = tmp_path / 'src.bin'
@@ -2093,10 +2033,6 @@ def test_insert_images_deduplicates_normalized_paths(tmp_path, open_session):
     assert len(win.m_img_list) == 1
     assert win.file_list_widget.count() == 1
 
-
-# ---------------------------------------------------------------------------
-# Regression tests for Codex L3 review round 18 (findings #1-#2)
-# ---------------------------------------------------------------------------
 
 def test_move_file_exclusive_copy_cleanup_preserves_dst_edited_on_unlink_fail(tmp_path, monkeypatch):
     import errno as errno_mod
@@ -2151,10 +2087,6 @@ def test_undo_retains_owned_dict_entry_when_lstat_raises_permission_error(tmp_pa
         win.close()
 
 
-
-# ---------------------------------------------------------------------------
-# Regression tests for Codex L3 review round 19 (findings #1-#2)
-# ---------------------------------------------------------------------------
 
 def test_owned_dict_lstat_permission_error_survives_restart_and_undo(tmp_path, monkeypatch):
     root = tmp_path / 'photos'
@@ -2255,10 +2187,6 @@ def test_reconciled_undo_from_destination_folder_removes_deleted_dest(tmp_path, 
         win._settings_reset_in_progress = True
         win.close()
 
-
-# ---------------------------------------------------------------------------
-# Regression tests for Codex L3 review round 20 (findings #1-#3)
-# ---------------------------------------------------------------------------
 
 def test_reconciled_undo_prompts_before_removing_dirty_active_dest(tmp_path, monkeypatch):
     root = tmp_path / 'photos'
@@ -2419,10 +2347,6 @@ def test_undo_retains_owned_dict_when_read_raises_permission_error(tmp_path, mon
         win2.close()
 
 
-# ---------------------------------------------------------------------------
-# Regression test for Codex L3 review round 21
-# ---------------------------------------------------------------------------
-
 def test_reconciled_batch_undo_from_dest_removes_cleared_and_restored_dests(tmp_path, monkeypatch):
     root = tmp_path / 'photos'
     dest = root.with_name('photos_good')
@@ -2476,10 +2400,6 @@ def test_reconciled_batch_undo_from_dest_removes_cleared_and_restored_dests(tmp_
         win.close()
 
 
-# ---------------------------------------------------------------------------
-# Regression test for Codex L3 review round 24
-# ---------------------------------------------------------------------------
-
 def test_classify_aborts_when_dest_child_lstat_raises_permission_error(tmp_path, open_session, monkeypatch):
     root = tmp_path / 'photos'
     (a,) = _make_images(root, 'a.png')
@@ -2511,10 +2431,6 @@ def test_classify_aborts_when_dest_child_lstat_raises_permission_error(tmp_path,
     reported = ' '.join(msg for _title, msg in session.errors) + ' ' + win.statusBar().currentMessage()
     assert 'child inspect denied' in reported
 
-
-# ---------------------------------------------------------------------------
-# Regression test for Codex L3 review round 25
-# ---------------------------------------------------------------------------
 
 def test_partial_batch_undo_retry_preserves_dirty_already_restored_active_image(tmp_path, open_session, monkeypatch):
     root = tmp_path / 'photos'
@@ -2563,10 +2479,6 @@ def test_partial_batch_undo_retry_preserves_dirty_already_restored_active_image(
     assert win.file_path == str(a) and win.dirty is True and 'edited_a' in _canvas_labels(win)
     assert not win.classify_history
 
-
-# ---------------------------------------------------------------------------
-# Regression tests for Codex L3 review round 26
-# ---------------------------------------------------------------------------
 
 def test_classify_halts_when_copied_dictionary_edited_during_creation(tmp_path, open_session, monkeypatch):
     root = tmp_path / 'photos'
@@ -2661,10 +2573,6 @@ def test_move_file_exclusive_halts_when_both_src_and_dst_vanish_during_failure_c
     with pytest.raises(limg._MoveHaltError):
         limg._move_file_exclusive(str(src), str(dst))
 
-
-# ---------------------------------------------------------------------------
-# Regression tests for Codex L3 review round 27
-# ---------------------------------------------------------------------------
 
 def test_partial_single_undo_retry_preserves_dirty_other_active_image(tmp_path, open_session, monkeypatch):
     root = tmp_path / 'photos'
@@ -2830,10 +2738,6 @@ def test_batch_undo_retry_reloads_second_active_image_when_sidecar_and_first_ima
         win.close()
 
 
-# ---------------------------------------------------------------------------
-# Regression tests for Codex L3 review round 28
-# ---------------------------------------------------------------------------
-
 def test_classify_retains_owned_dict_when_post_write_lstat_raises_permission_error(tmp_path, open_session, monkeypatch):
     root = tmp_path / 'photos'
     (a,) = _make_images(root, 'a.png')
@@ -2929,10 +2833,6 @@ def test_reopen_dir_resets_prior_history_triage_counted_so_undo_does_not_subtrac
     assert a.is_file()
     assert win._triage_counts['good'] == 1
 
-
-# ---------------------------------------------------------------------------
-# Regression tests for Codex L3 review round 29
-# ---------------------------------------------------------------------------
 
 def test_undo_in_progress_persist_failure_preserves_pairs_for_retry_list_sync(tmp_path, open_session, monkeypatch):
     root = tmp_path / 'photos'
@@ -3077,10 +2977,6 @@ def test_dict_write_cleanup_and_post_persist_failure_retains_durable_ownership_o
         win2.close()
 
 
-# ---------------------------------------------------------------------------
-# Regression tests for Codex L3 review round 30
-# ---------------------------------------------------------------------------
-
 def test_dict_create_checkpoint_remove_and_retry_persist_all_fail_retains_ownership_on_restart(tmp_path, monkeypatch):
     root = tmp_path / 'photos'
     (a,) = _make_images(root, 'a.png')
@@ -3165,10 +3061,6 @@ def test_batch_yolo_dict_validation_uses_copy_snapshot_not_reread(tmp_path, open
     assert not root.with_name('photos_good').exists()
     assert session.errors and 'Incompatible YOLO class dictionaries' in session.errors[0][1]
 
-
-# ---------------------------------------------------------------------------
-# Regression tests for Codex L3 review round 31
-# ---------------------------------------------------------------------------
 
 def test_startup_drops_pending_dict_entry_when_competing_nonempty_dict_exists(tmp_path, monkeypatch):
     root = tmp_path / 'photos'
@@ -3272,10 +3164,6 @@ def test_cleanup_classify_dictionary_refuses_delete_when_replaced_during_orphan_
     assert failed is False
     assert dict_path.read_bytes() == b'competing\n'
 
-
-# ---------------------------------------------------------------------------
-# Regression tests for Codex L3 review round 32
-# ---------------------------------------------------------------------------
 
 def test_move_file_exclusive_cleanup_halts_when_dst_replaced_during_dst_hash(tmp_path, monkeypatch):
     import errno as errno_mod
@@ -3453,10 +3341,6 @@ def test_clean_rollback_persists_before_rmdir_and_reconciles_missing_dest_dir(tm
         win2.close()
 
 
-# ---------------------------------------------------------------------------
-# Regression tests for Codex L3 review round 33
-# ---------------------------------------------------------------------------
-
 def test_dict_fstat_error_retains_pending_not_owned_when_cleanup_fails(tmp_path, open_session, monkeypatch):
     root = tmp_path / 'photos'
     (a,) = _make_images(root, 'a.png')
@@ -3517,10 +3401,6 @@ def test_move_file_exclusive_copy_halts_when_dst_edited_in_place_during_src_hash
     assert edited['done'] and src.read_bytes() == b'orig' and dst.read_bytes() == b'edit'
 
 
-# ---------------------------------------------------------------------------
-# Regression tests for Codex L3 review round 34
-# ---------------------------------------------------------------------------
-
 def test_batch_classify_prompts_for_dirty_active_image_with_differing_case_path(tmp_path, open_session, monkeypatch):
     if os.name != 'nt':
         monkeypatch.setattr(os.path, 'normcase', str.lower)
@@ -3577,10 +3457,6 @@ def test_move_file_exclusive_cleanup_halts_when_src_vanishes_during_dst_hash(tmp
     assert state['dst_checks'] >= 3 and dst.read_bytes() == b'orig'
 
 
-# ---------------------------------------------------------------------------
-# Regression test for Codex L3 review round 35
-# ---------------------------------------------------------------------------
-
 def test_from_record_and_cleanup_reject_contradictory_dict_pending_and_owned(tmp_path):
     root = tmp_path / 'photos'
     dest = root.with_name('photos_good')
@@ -3629,10 +3505,6 @@ def test_from_record_and_cleanup_reject_contradictory_dict_pending_and_owned(tmp
     assert failed is False and dict_path.read_bytes() == dict_data
 
 
-# ---------------------------------------------------------------------------
-# Regression test for Codex L3 review round 36
-# ---------------------------------------------------------------------------
-
 def test_dict_write_failure_persists_dict_only_entry_so_label_edit_does_not_block_undo(tmp_path, open_session, monkeypatch):
     import builtins
     root = tmp_path / 'photos'
@@ -3676,10 +3548,6 @@ def test_dict_write_failure_persists_dict_only_entry_so_label_edit_does_not_bloc
     win.undo_classify()
     assert not win.classify_history
 
-
-# ---------------------------------------------------------------------------
-# Regression tests for Codex L3 review round 37
-# ---------------------------------------------------------------------------
 
 def test_partial_batch_undo_decrements_triage_count_per_restored_image_without_double_count(tmp_path, open_session, monkeypatch):
     root = tmp_path / 'photos'
@@ -3762,10 +3630,6 @@ def test_partial_batch_undo_reloads_external_active_image_when_last_open_dir_is_
         win.close()
 
 
-# ---------------------------------------------------------------------------
-# Regression test for Codex L3 review round 38
-# ---------------------------------------------------------------------------
-
 def test_halted_batch_does_not_block_undo_while_active_image_remains_in_place(tmp_path, open_session, monkeypatch):
     root = tmp_path / 'photos'
     a, b = _make_images(root, 'a.png', 'b.png')
@@ -3790,10 +3654,6 @@ def test_halted_batch_does_not_block_undo_while_active_image_remains_in_place(tm
     win.undo_classify()
     assert a.is_file() and b.is_file() and not win.classify_history
 
-
-# ---------------------------------------------------------------------------
-# Regression test for Codex L3 review round 40
-# ---------------------------------------------------------------------------
 
 def test_batch_undo_reloads_external_active_image_even_when_other_image_inserted(tmp_path, monkeypatch):
     root = tmp_path / 'photos'
@@ -3844,10 +3704,6 @@ def test_batch_undo_reloads_external_active_image_even_when_other_image_inserted
         win._settings_reset_in_progress = True
         win.close()
 
-
-# ---------------------------------------------------------------------------
-# Regression tests for Claude L3 second_review findings (reparse & eviction)
-# ---------------------------------------------------------------------------
 
 def test_eviction_allows_committed_entries_after_dest_deleted_or_edited(tmp_path, open_session):
     root = tmp_path / 'photos'
@@ -4368,3 +4224,61 @@ def test_partial_rollback_reloads_clean_active_image_when_sidecar_missing(tmp_pa
     _select_rows(win, [a, b])
     win.classify_current_image('good')
     assert a.is_file() and not a_xml.exists() and win.file_path == str(a) and _canvas_labels(win) == []
+
+
+def test_undo_reloads_active_dest_image_sharing_moved_sidecar(tmp_path, open_session):
+    root = tmp_path / 'photos'
+    dest = root.with_name('photos_good')
+    (a,) = _make_images(root, 'a.png')
+    _voc_file(a.with_suffix('.xml'), a, 'cat')
+    win = open_session(root, root).window
+    win.default_save_dir = None
+    _select(win, a)
+    win.classify_current_image('good')
+    (dest_jpg,) = _make_images(dest, 'a.jpg')
+    win.open_dir_dialog(dir_path=str(dest), silent=True)
+    win.default_save_dir = None
+    _select(win, dest_jpg)
+    from libs.shape import Shape
+    win.canvas.load_shapes([Shape(label='cat')])
+    assert _canvas_labels(win) == ['cat']
+    win.undo_classify()
+    assert win.file_path == str(dest_jpg) and _canvas_labels(win) == []
+
+
+def test_clean_abort_at_cap_does_not_reinstate_empty_mutated_committed_conflict(tmp_path, open_session, monkeypatch):
+    root = tmp_path / 'photos'
+    dest = root.with_name('photos_good')
+    dest.mkdir()
+    (a,) = _make_images(root, 'a.png')
+    a_fp = _fp(a)
+    dst_a = dest / 'a.png'
+    (new_img,) = _make_images(root, 'new.png')
+    win = open_session(root, root).window
+    cap = limg.MAX_PERSISTED_CLASSIFY_HISTORY
+    resolved = limg._ClassifyMoves(
+        [(str(dst_a), str(a))], state='committed', target='good',
+        source_dir=str(root), dest_dir=str(dest), src_roots={str(a): str(root)},
+        image_count=1, image_destinations=[str(dst_a)], fingerprints={str(dst_a): a_fp},
+        unresolved=[{'dest': str(dst_a), 'src': str(a), 'reason': 'original path occupied while verified destination survives'}],
+    )
+    others = []
+    for i in range(cap - 1):
+        s, d = root / ('o%d.png' % i), dest / ('o%d.png' % i)
+        d.write_bytes(b'ok')
+        others.append(limg._ClassifyMoves(
+            [(str(d), str(s))], state='committed', target='good',
+            source_dir=str(root), dest_dir=str(dest), src_roots={str(s): str(root)},
+            image_count=1, image_destinations=[str(d)],
+            fingerprints={str(d): {'size': 2, 'sha256': hashlib.sha256(b'ok').hexdigest()}},
+        ))
+    win.classify_history = [*others, resolved]
+    real_move = limg._move_file_exclusive
+    monkeypatch.setattr(limg, '_move_file_exclusive', lambda *_a, **_k: (_ for _ in ()).throw(OSError('boom')))
+    _select(win, new_img)
+    win.classify_current_image('good')
+    assert len(win.classify_history) == cap and bool(win.classify_history[-1])
+    monkeypatch.setattr(limg, '_move_file_exclusive', real_move)
+    win.file_path = None
+    win.undo_classify()
+    assert len(win.classify_history) == cap - 1
