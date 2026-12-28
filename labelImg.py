@@ -5076,18 +5076,35 @@ class MainWindow(QMainWindow, WindowMixin):
                 and p_dir in (active_dir, save_dir_norm)
             )
 
-        undo_touches_active = any(
-            _path_touches_active(dst) or _path_touches_active(orig)
-            for dst, orig in moves
-        )
-        preserve_active = bool(
-            self.file_path is not None
-            and (moves.is_batch or len(moves.image_destinations) > 1 or moves.image_count > 1)
-            and not undo_touches_active
-        )
-
         try:
             pending = preflight()
+            current_img_dest_keys = {
+                os.path.normcase(os.path.abspath(p)) for p in moves.image_destinations
+            }
+            already_removed_dests = {
+                os.path.normcase(os.path.abspath(dst))
+                for dst, orig in moves
+                if os.path.normcase(os.path.abspath(dst)) in current_img_dest_keys
+                and dst in moves.undo_attempted
+                and _classify_move_restored(dst, orig, moves.fingerprints.get(dst))
+            }
+            undo_touches_active = (
+                (active_norm in already_removed_dests)
+                or any(
+                    _path_touches_active(dst) or _path_touches_active(orig)
+                    for dst, orig in pending
+                )
+            )
+            preserve_active = bool(
+                self.file_path is not None
+                and not undo_touches_active
+                and (
+                    not pending
+                    or moves.is_batch
+                    or len(moves.image_destinations) > 1
+                    or moves.image_count > 1
+                )
+            )
             if self.dirty and not preserve_active:
                 if not self.may_continue():
                     return

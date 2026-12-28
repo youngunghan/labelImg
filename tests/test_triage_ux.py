@@ -2509,3 +2509,55 @@ def test_classify_aborts_when_dest_child_lstat_raises_permission_error(tmp_path,
     assert not win.classify_history
     reported = ' '.join(msg for _title, msg in session.errors) + ' ' + win.statusBar().currentMessage()
     assert 'child inspect denied' in reported
+
+
+# ---------------------------------------------------------------------------
+# Regression test for Codex L3 review round 25
+# ---------------------------------------------------------------------------
+
+def test_partial_batch_undo_retry_preserves_dirty_already_restored_active_image(tmp_path, open_session, monkeypatch):
+    root = tmp_path / 'photos'
+    a, b = _make_images(root, 'a.png', 'b.png')
+    _voc_file(a.with_suffix('.xml'), a, 'orig_a', provenance=str(a))
+    _voc_file(b.with_suffix('.xml'), b, 'orig_b', provenance=str(b))
+    dest = root.with_name('photos_good')
+
+    session = open_session(root, root)
+    win = session.window
+    _select_rows(win, [a, b])
+    win.classify_current_image('good')
+    assert (dest / 'a.png').is_file() and (dest / 'b.png').is_file()
+
+    real_move = limg._move_file_exclusive
+
+    def fail_b(src, dst, *args, **kwargs):
+        if os.path.basename(src).lower() == 'b.png':
+            raise OSError('b locked')
+        return real_move(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(limg, '_move_file_exclusive', fail_b)
+    win.undo_classify()
+    assert session.errors
+    assert a.is_file() and a.with_suffix('.xml').is_file()
+    assert (dest / 'b.png').is_file()
+    assert win.file_path == str(a)
+
+    from libs.shape import Shape
+    from PyQt5.QtCore import QPointF
+    s = Shape(label='edited_a')
+    for x, y in ((2, 2), (10, 2), (10, 10), (2, 10)):
+        s.add_point(QPointF(x, y))
+    s.close()
+    win.add_label(s)
+    win.canvas.load_shapes([*win.canvas.shapes, s])
+    win.set_dirty()
+
+    monkeypatch.setattr(limg, '_move_file_exclusive', real_move)
+    prompts = []
+    _answer_prompt(monkeypatch, prompts, QMessageBox.Cancel)
+    win.undo_classify()
+
+    assert prompts == []
+    assert b.is_file() and b.with_suffix('.xml').is_file() and str(b) in win.m_img_list
+    assert win.file_path == str(a) and win.dirty is True and 'edited_a' in _canvas_labels(win)
+    assert not win.classify_history
