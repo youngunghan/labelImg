@@ -841,6 +841,7 @@ class Canvas(QWidget):
                 self.cancel_drawing()
             else:
                 self.current.pop_point()
+                self.current.highlight_clear()
                 self.line.points = [self.current[-1], self.current[-1]]
                 self.update()
         elif key == Qt.Key_Escape and self.current:

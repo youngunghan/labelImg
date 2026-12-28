@@ -1335,6 +1335,7 @@ class MainWindow(QMainWindow, WindowMixin):
 
     def toggle_advanced_mode(self, value=True):
         self._beginner = not value
+        self.canvas.cancel_drawing()
         self.canvas.set_editing(True)
         self.populate_mode_actions()
         self.edit_button.setVisible(not value)

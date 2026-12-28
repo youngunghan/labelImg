@@ -258,6 +258,14 @@ def test_canvas_polygon_draw_snap_undo_cancel_return(qt_app):  # noqa: F811
     canvas.mouseMoveEvent(_mouse_event(QEvent.MouseMove, canvas, 21, 21, buttons=Qt.NoButton))
     assert canvas.current._highlight_index == 0
 
+    # Backspace from 3 -> 2 vertices clears snap highlight immediately
+    canvas.keyPressEvent(_key_event(Qt.Key_Backspace))
+    assert len(canvas.current) == 2
+    assert canvas.current._highlight_index is None
+    canvas.mousePressEvent(_mouse_event(QEvent.MouseButtonPress, canvas, 80, 80))
+    canvas.mouseReleaseEvent(_mouse_event(QEvent.MouseButtonRelease, canvas, 80, 80))
+    assert len(canvas.current) == 3
+
     # Clicking near vertex 0 snap-closes triangle
     canvas.mousePressEvent(_mouse_event(QEvent.MouseButtonPress, canvas, 21, 21))
     assert canvas.current is None
@@ -1235,8 +1243,18 @@ def test_mainwindow_ui_create_label_save_and_rect_draft_lockout(dataset, open_se
     assert w.actions.createPolygon.isEnabled()
     assert w.actions.createPoint.isEnabled()
 
-    # Rectangle draft lockout in advanced mode (including saving mid-draft)
+    # Switching beginner -> advanced mode mid-draft cancels draft and enables all 4 creation actions
+    w.actions.createPolygon.trigger()
+    canvas.mousePressEvent(_mouse_event(QEvent.MouseButtonPress, canvas, 15, 15))
+    assert canvas.current is not None
     w.toggle_advanced_mode(True)
+    assert canvas.current is None
+    assert w.actions.create.isEnabled()
+    assert w.actions.createMode.isEnabled()
+    assert w.actions.createPolygon.isEnabled()
+    assert w.actions.createPoint.isEnabled()
+
+    # Rectangle draft lockout in advanced mode (including saving mid-draft)
     w.actions.createMode.trigger()
     canvas.mousePressEvent(_mouse_event(QEvent.MouseButtonPress, canvas, 20, 20))
     draft_adv = canvas.current
