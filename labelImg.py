@@ -4347,11 +4347,14 @@ class MainWindow(QMainWindow, WindowMixin):
             existing_keys[pkey] = path
         if not inserted:
             active_key = os.path.normcase(os.path.abspath(self.file_path)) if self.file_path else None
-            if force_reload and not preserve_current and active_key in existing_keys:
-                listed_active = existing_keys[active_key]
-                self.cur_img_idx = self.m_img_list.index(listed_active)
-                self.load_file(listed_active)
-                self._select_file_list_path(listed_active)
+            if force_reload and not preserve_current and self.file_path is not None:
+                if active_key in existing_keys:
+                    listed_active = existing_keys[active_key]
+                    self.cur_img_idx = self.m_img_list.index(listed_active)
+                    self.load_file(listed_active)
+                    self._select_file_list_path(listed_active)
+                elif os.path.isfile(self.file_path):
+                    self.load_file(self.file_path)
             self._update_triage_stats()
             return
 
@@ -4388,6 +4391,10 @@ class MainWindow(QMainWindow, WindowMixin):
                 self.cur_img_idx = self.m_img_list.index(listed_active)
                 self.load_file(listed_active)
                 self._select_file_list_path(listed_active)
+                self._update_triage_stats()
+                return
+            if os.path.isfile(self.file_path):
+                self.load_file(self.file_path)
                 self._update_triage_stats()
                 return
 
@@ -5516,11 +5523,6 @@ class MainWindow(QMainWindow, WindowMixin):
                     preserve_current=preserve_active,
                     force_reload=active_affected,
                 )
-                if (restored_originals and self.file_path is not None
-                        and os.path.normcase(os.path.abspath(self.file_path)) not in {
-                            os.path.normcase(os.path.abspath(p)) for p in self.m_img_list
-                        }):
-                    _maybe_reload_active_for_restored()
             elif restored_originals:
                 _maybe_reload_active_for_restored()
 

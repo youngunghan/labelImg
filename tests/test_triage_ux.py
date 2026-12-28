@@ -3788,3 +3788,57 @@ def test_halted_batch_does_not_block_undo_while_active_image_remains_in_place(tm
     monkeypatch.setattr(limg, '_move_file_exclusive', real_move)
     win.undo_classify()
     assert a.is_file() and b.is_file() and not win.classify_history
+
+
+# ---------------------------------------------------------------------------
+# Regression test for Codex L3 review round 40
+# ---------------------------------------------------------------------------
+
+def test_batch_undo_reloads_external_active_image_even_when_other_image_inserted(tmp_path, monkeypatch):
+    root = tmp_path / 'photos'
+    ext = tmp_path / 'ext'
+    (a,) = _make_images(root, 'a.png')
+    (c,) = _make_images(ext, 'c.png')
+    c_xml = c.with_suffix('.xml')
+    _voc_file(c_xml, c, 'truck', provenance=str(c))
+    dest = root.with_name('photos_good')
+    dest.mkdir()
+    dst_a, dst_c, dst_c_xml = dest / 'a.png', dest / 'c.png', dest / 'c.xml'
+    a_fp, c_fp, c_xml_fp = _fp(a), _fp(c), _fp(c_xml)
+    dst_a.write_bytes(a.read_bytes())
+    a.unlink()
+    dst_c_xml.write_bytes(c_xml.read_bytes())
+    c_xml.unlink()
+    settings_file = tmp_path / '.labelImgSettings.pkl'
+    settings_file.write_bytes(pickle.dumps({
+        SETTING_CLASSIFY_HISTORY: [{
+            'state': 'undoing',
+            'is_batch': True,
+            'moves': [
+                [str(dst_a), str(a)],
+                [str(dst_c), str(c)],
+                [str(dst_c_xml), str(c_xml)],
+            ],
+            'target': 'good',
+            'source_dir': str(root),
+            'dest_dir': str(dest),
+            'src_roots': {str(a): str(root), str(c): str(ext), str(c_xml): str(ext)},
+            'image_count': 2,
+            'image_destinations': [str(dst_a), str(dst_c)],
+            'fingerprints': {str(dst_a): a_fp, str(dst_c): c_fp, str(dst_c_xml): c_xml_fp},
+            'undo_attempted': [str(dst_c)],
+            'unresolved': [],
+            'copied_dictionary': None,
+        }],
+    }))
+    win = _open_with_settings(tmp_path, root, monkeypatch)
+    try:
+        win.default_save_dir = None
+        win.load_file(str(c))
+        assert win.file_path == str(c) and _canvas_labels(win) == []
+        win.undo_classify()
+        assert a.is_file() and c_xml.is_file()
+        assert win.file_path == str(c) and _canvas_labels(win) == ['truck']
+    finally:
+        win._settings_reset_in_progress = True
+        win.close()
