@@ -1037,6 +1037,8 @@ def _recheck_occupied_unresolved(entry):
                     continue
         remaining.append(u)
     if removed_dst_keys:
+        if entry.state != 'committed':
+            entry.partial_recovery = True
         entry[:] = [
             (d, s) for d, s in entry
             if os.path.normcase(os.path.abspath(d)) not in removed_dst_keys
@@ -1138,6 +1140,8 @@ def _reconcile_classify_entry(entry):
 
     kept_dst_keys = {os.path.normcase(os.path.abspath(d)) for d, _ in kept_pairs}
     entry[:] = kept_pairs
+    if len(kept_pairs) < original_pair_count:
+        entry.partial_recovery = True
     entry.image_destinations = [
         d for d in entry.image_destinations
         if os.path.normcase(os.path.abspath(d)) in kept_dst_keys
@@ -1166,8 +1170,6 @@ def _reconcile_classify_entry(entry):
                            % (u['dest'], u['src'], u['reason']))
         return True, notices
     if kept_pairs:
-        if len(kept_pairs) < original_pair_count:
-            entry.partial_recovery = True
         if entry.state != 'undoing' and not entry.partial_recovery:
             entry.state = 'committed'
         return True, notices

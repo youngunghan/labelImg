@@ -4119,8 +4119,7 @@ def test_partial_in_progress_batch_retains_protection_across_two_restarts(tmp_pa
     dest.mkdir()
     dst_a, dst_b = dest / 'a.png', dest / 'b.png'
     a_fp, b_fp = _fp(a), _fp(b)
-    dst_a.write_bytes(a.read_bytes())
-    a.unlink()
+    dst_a.write_bytes(a.read_bytes())  # Both a and dst_a exist on Restart 1 (conflict); b is source-only.
     settings_file = tmp_path / '.labelImgSettings.pkl'
     settings_file.write_bytes(pickle.dumps({
         SETTING_CLASSIFY_HISTORY: [{
@@ -4143,15 +4142,17 @@ def test_partial_in_progress_batch_retains_protection_across_two_restarts(tmp_pa
     try:
         assert win1.classify_history[0].state == 'in_progress'
         assert win1.classify_history[0].partial_recovery is True
+        assert win1.classify_history[0].unresolved
     finally:
         win1._settings_reset_in_progress = True
         win1.close()
 
+    a.unlink()  # Resolve conflict before Restart 2.
     win2 = _open_with_settings(tmp_path, root, monkeypatch)
     try:
         entry = win2.classify_history[0]
         assert entry.state == 'in_progress' and entry.partial_recovery is True
-        assert entry.is_protected is True
+        assert not entry.unresolved and entry.is_protected is True
         cap = limg.MAX_PERSISTED_CLASSIFY_HISTORY
         padding = [
             limg._ClassifyMoves(
