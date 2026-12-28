@@ -3964,3 +3964,41 @@ def test_classify_and_undo_allow_symlinked_ancestor_but_reject_interior_link(tmp
         escaped = alias_root / 'sub' / 'x.png'
         escaped.write_bytes(b'x')
         assert limg._validate_dir_binding(str(escaped), str(alias_root)) is not None
+
+
+def test_undo_reloads_active_image_for_manually_restored_sidecar(tmp_path, open_session, monkeypatch):
+    root = tmp_path / 'photos'
+    (a,) = _make_images(root, 'a.png')
+    a_xml = a.with_suffix('.xml')
+    _voc_file(a_xml, a, 'truck', provenance=str(a))
+    dest = root.with_name('photos_good')
+    dst_xml = dest / 'a.xml'
+    win = open_session(root, root).window
+    win.default_save_dir = None
+    _select(win, a)
+    win.classify_current_image('good')
+    real_move = limg._move_file_exclusive
+
+    def fail_xml(src, dst, expected_fp=None):
+        if os.path.normcase(os.path.abspath(src)) == os.path.normcase(os.path.abspath(str(dst_xml))):
+            raise OSError('sidecar temporarily locked')
+        return real_move(src, dst, expected_fp=expected_fp)
+
+    monkeypatch.setattr(limg, '_move_file_exclusive', fail_xml)
+    win.undo_classify()
+    assert a.is_file() and not a_xml.exists() and dst_xml.is_file()
+    assert _canvas_labels(win) == []
+
+    # User moves sidecar back manually between undo attempts.
+    a_xml.write_bytes(dst_xml.read_bytes())
+    dst_xml.unlink()
+    prompts = []
+    win.set_dirty()
+    monkeypatch.setattr(win, 'may_continue', lambda: (prompts.append('cancel'), False)[1])
+    win.undo_classify()
+    assert prompts == ['cancel'] and win.classify_history and win.dirty
+
+    monkeypatch.setattr(win, 'may_continue', lambda: (prompts.append('discard'), True)[1])
+    win.undo_classify()
+    assert prompts == ['cancel', 'discard']
+    assert not win.classify_history and _canvas_labels(win) == ['truck']

@@ -589,6 +589,7 @@ class _ClassifyMoves(list):
         self.is_batch = bool(is_batch)
         self._triage_counted = 0
         self._triage_epoch = None
+        self._undo_synced_originals = set()
 
     def source_root_for(self, src):
         return self.src_roots.get(src, self.source_dir)
@@ -5447,15 +5448,30 @@ class MainWindow(QMainWindow, WindowMixin):
             current_img_dest_keys = {
                 os.path.normcase(os.path.abspath(p)) for p in moves.image_destinations
             }
+            already_restored = [
+                (dst, orig)
+                for dst, orig in moves
+                if dst in moves.undo_attempted
+                and _classify_move_restored(dst, orig, moves.fingerprints.get(dst))
+            ]
+            newly_observed_sidecars = [
+                (dst, orig)
+                for dst, orig in already_restored
+                if os.path.normcase(os.path.abspath(dst)) not in current_img_dest_keys
+                and os.path.normcase(os.path.abspath(orig)) not in moves._undo_synced_originals
+            ]
             already_removed_dests = {
                 os.path.normcase(os.path.abspath(dst))
-                for dst, orig in moves
+                for dst, _orig in already_restored
                 if os.path.normcase(os.path.abspath(dst)) in current_img_dest_keys
-                and dst in moves.undo_attempted
-                and _classify_move_restored(dst, orig, moves.fingerprints.get(dst))
             }
+            already_restored_sidecar_touches_active = any(
+                _path_touches_active(dst) or _path_touches_active(orig)
+                for dst, orig in newly_observed_sidecars
+            )
             undo_touches_active = (
                 (active_norm in already_removed_dests)
+                or already_restored_sidecar_touches_active
                 or any(
                     _path_touches_active(dst) or _path_touches_active(orig)
                     for dst, orig in pending
@@ -5479,6 +5495,18 @@ class MainWindow(QMainWindow, WindowMixin):
                 if not self.may_continue():
                     return
                 pending = preflight()
+                already_restored = [
+                    (dst, orig)
+                    for dst, orig in moves
+                    if dst in moves.undo_attempted
+                    and _classify_move_restored(dst, orig, moves.fingerprints.get(dst))
+                ]
+                newly_observed_sidecars = [
+                    (dst, orig)
+                    for dst, orig in already_restored
+                    if os.path.normcase(os.path.abspath(dst)) not in current_img_dest_keys
+                    and os.path.normcase(os.path.abspath(orig)) not in moves._undo_synced_originals
+                ]
         except OSError as error:
             self.error_message('Undo failed', escape('Could not restore files: %s' % error, quote=False))
             return
@@ -5526,7 +5554,10 @@ class MainWindow(QMainWindow, WindowMixin):
         removed_dests = [dst for dst, _src in restored_pairs]
         restored_images = [src for _dst, src in restored_pairs]
 
-        active_affected = any(_path_touches_active(p) for p in restored_originals)
+        restored_for_active = list(restored_originals) + [
+            orig for _dst, orig in newly_observed_sidecars
+        ]
+        active_affected = any(_path_touches_active(p) for p in restored_for_active)
 
         def _maybe_reload_active_for_restored():
             if not preserve_active and active_affected and self.file_path and os.path.isfile(self.file_path):
@@ -5550,8 +5581,10 @@ class MainWindow(QMainWindow, WindowMixin):
                     preserve_current=preserve_active,
                     force_reload=active_affected,
                 )
-            elif restored_originals:
+            elif restored_for_active:
                 _maybe_reload_active_for_restored()
+            for orig in restored_for_active:
+                moves._undo_synced_originals.add(os.path.normcase(os.path.abspath(orig)))
 
         if moves._triage_counted > 0 and moves._triage_epoch == self._triage_epoch and moves.target:
             remaining_imgs = max(0, len(img_dest_keys) - len(restored_pairs))
