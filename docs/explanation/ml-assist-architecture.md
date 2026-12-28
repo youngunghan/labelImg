@@ -1,8 +1,8 @@
 # ML 어시스트 아키텍처 (설계 + 구현 현황)
 
-> ⚠️ **Phase 1~4 구현 완료 (Phase 1 머지 `a32acd3`, Phase 3 릴리스 `v1.8.6-fork.13`) · Phase 5~6 미완료.** 이 페이지가 서술하는 `libs/coco_io.py`·`libs/inference/`(types·backend·stub·registry·service·**yolo_onnx**)·`libs/assist/`(controller·suggestion·**batch_label**, 개별 수락/거부·안전 폴더 자동 라벨링·능동학습 포함)·`Shape`의 provisional 필드는 **저장소에 실제로 존재한다.** 아직 끝나지 않은 것은 폴리곤/키포인트, SAM이다. 단계별 현황은 [§단계별 순서](#단계별-순서)를 참조.
+> ✅ **Phase 1~6 구현 완료 (Phase 1 머지 `a32acd3`, Phase 3 릴리스 `v1.8.6-fork.13`, Phase 5 폴리곤/키포인트 · Phase 6 MobileSAM 완료).** 이 페이지가 서술하는 `libs/coco_io.py`·`libs/inference/`(types·backend·stub·registry·service·**yolo_onnx**·**mobile_sam**·**mask_utils**)·`libs/assist/`(controller·suggestion·**batch_label**·settings_dialog)·`Shape`/`Canvas`의 `RECT`/`POLYGON`/`POINT` 일반화와 SAM `prompt_mode` 오버레이는 **저장소에 모두 구현돼 있다.** 단계별 현황은 [§단계별 순서](#단계별-순서)를 참조.
 >
-> 이 문서는 여전히 **explanation**이다 — "무엇을 왜 그렇게 지었는가"(설계 근거·트레이드오프)가 본체이고, 구현이 끝난 지금도 그 근거는 그대로다. 인용 규약: **구현된 코드만 `file.py:line`으로 인용**하고(모든 줄 번호는 실제 파일에서 확인함), **Phase 5~6에서 아직 없는 모듈은 이름으로만 지칭**한다(줄 번호 없음).
+> 이 문서는 여전히 **explanation**이다 — "무엇을 왜 그렇게 지었는가"(설계 근거·트레이드오프)가 본체이고, 구현이 끝난 지금도 그 근거는 그대로다. 인용 규약: 모든 `file.py:line` 인용은 실제 저장소 파일에서 확인한 줄 번호를 가리킨다.
 
 현재 저장소는 [architecture.md](architecture.md)가 서술한 대로 **MainWindow(God-object) ↔ Canvas ↔ Shape ↔ Reader/Writer** 구조의 수동 박스 도구다. 이 설계의 목표는 그 포크를 **AI 보조 주석 도구**로 진화시키되, **`MainWindow`의 God-object 문제를 더 악화시키지 않는 것**이다.
 
@@ -43,7 +43,7 @@
 
 `libs/inference/`의 코어(`types`·`backend`·`stub`·`registry`)는 PyQt5를 import하지 않는다 — 패키지 `__init__`의 지연 export 테이블 `_LAZY_EXPORTS`(`libs/inference/__init__.py:50-62`)에는 애초에 `service` 항목이 없다: Qt를 아는 유일한 모듈(`service.py`)은 그 테이블에도, `__getattr__`(`libs/inference/__init__.py:65-74`)이 처리하는 이름에도 없어서 `import libs.inference`는 그 모듈을 아예 import하지 않는다 — "지연 re-export"가 아니라 **"목록에서 처음부터 빠져 있음"**이다. `InferenceService`가 필요한 호출자는 `from libs.inference.service import InferenceService`(`labelImg.py:64`)처럼 **직접** import한다. 모델·백엔드·스레드는 순수 데이터(dataclass, numpy 배열 또는 `RawImage`)만 주고받는다. **UI 경계에서만** 얇은 어댑터(`detection_to_shape` — `libs/assist/suggestion.py:44-60`)가 `Detection → Shape`로 변환한다.
 
-이 심이 있어야 나중에 SAM·폴리곤이 **Phase 1 코드를 다시 쓰지 않고** 접붙는다. 심이 없으면 백엔드가 `Shape`를 알게 되고, `Shape`가 사각형에 묶여 있으므로(→ [§리스크 6](#6-사각형-결합의-벽--가장-비싼-미래-리워크)) 백엔드까지 사각형에 묶인다.
+이 심이 있어야 나중에 SAM·폴리곤이 **Phase 1 코드를 다시 쓰지 않고** 접붙는다. 심이 없으면 백엔드가 `Shape`를 알게 되고, `Shape`가 사각형에 묶여 있으므로(→ [§리스크 6](#6-사각형-결합의-벽--가장-비쌌던-리워크)) 백엔드까지 사각형에 묶인다.
 
 ## 컴포넌트 구성
 
@@ -66,13 +66,11 @@ graph TD
 
     BE --> STUB["StubBackend — 구현됨<br/>결정론적·의존성 0"]
     BE --> YOLO["YoloOnnxBackend.predict() — 구현됨 (Phase 2)<br/>letterbox → decode/필터 → NMS → 역-letterbox"]
-    BE -.-> SAM["MobileSamBackend.segment()/embed() — Phase 6"]
+    BE --> SAM["MobileSamBackend.embed()/segment() — 구현됨 (Phase 6)<br/>mask_utils.mask_to_polygon → mask_to_shape"]
 
-    LF["LabelFile (libs/labelFile.py:30)"] --> RW["PascalVoc / YOLO / CreateML<br/>Reader·Writer (기존)"]
-    LF --> COCO["COCOReader / COCOWriter<br/>libs/coco_io.py:1087,821"]
+    LF["LabelFile (libs/labelFile.py:30)"] --> RW["PascalVoc / YOLO / CreateML<br/>Reader·Writer (RECT 전용, fail-closed)"]
+    LF --> COCO["COCOReader / COCOWriter<br/>libs/coco_io.py:1087,821 (RECT/POLYGON/POINT)"]
 ```
-
-(점선 = 아직 없는 백엔드.)
 
 읽는 법:
 
@@ -85,17 +83,17 @@ graph TD
 
 | 모듈 | 책임 (한 줄) | 현황 |
 |---|---|---|
-| `libs/coco_io.py` | `COCOWriter`(`:821`)/`COCOReader`(`:1087`). 이미지 항목은 데이터셋 상대경로로 식별한다(`dataset_relative_name` `libs/coco_io.py:63-79`). 저장은 변경하지 않은 행의 ID·필드와 crowd/숨김 행을 보존하고, 편집한 ordinary box만 패치하거나 새로 쓴다(`_merge` `:970`, `save` `:1046`) | **완료** (1a) |
+| `libs/coco_io.py` | `COCOWriter`(`:821`)/`COCOReader`(`:1087`). 이미지 항목은 데이터셋 상대경로로 식별한다(`dataset_relative_name` `libs/coco_io.py:63-79`). 저장은 변경하지 않은 행의 ID·필드와 crowd/숨김 행을 보존하고, 편집한 일반 도형(사각형·단일 링 폴리곤·단일 키포인트)만 패치하거나 새로 쓴다(`_merge` `:970`, `save` `:1046`) | **완료** (1a · Phase 5) |
 | `libs/inference/types.py` | `Detection`(`:55`)·`Mask`(`:76`)·`SegPrompt`(`:90`)·`Prediction`(`:103`) 데이터클래스 — AI 심의 어휘. 능동학습 채점 함수 `least_confidence`(`:118`)도 여기 있다(순수 함수, `AssistController`의 Phase 4 배치 채점에서 호출) | **완료** (1b) |
 | `libs/inference/backend.py` | `ModelBackend` ABC(`:36`) — `predict`(추상, `:57`)/`segment`(`:66`)/`embed`(`:79`) + capability 플래그. 선택 의존성 부재는 `MissingDependency`(`:26`)로 신호 | **완료** (1b) |
 | `libs/inference/stub.py` | `StubBackend`(`:62`) — 결정론적·의존성 0. **테스트를 구동하는 주체**이며, Phase 1 시점의 유일한 백엔드 | **완료** (1b) |
-| `libs/inference/registry.py` | `build_backend(config)` → 백엔드, 의존성이 없으면 예외가 아니라 **`None`**. `DEFAULT_BACKEND`는 `'stub'`가 아니라 **`None`**이다 — 설정에 `model/backend`가 없으면 아무 백엔드도 자동 선택하지 않는다(기본 설치는 백엔드 미설정 상태이고 Model Settings 외의 AI 액션은 비활성이다). `'stub'`는 레지스트리에 계속 등록돼 있지만 명시적으로 골라야 쓰인다. ⚠️ 이 파일은 Phase 2에서 `yolo_onnx` 팩토리가 추가되며 이미 한 번 바뀌었고 Phase 6의 `mobile_sam` 팩토리 추가로 다시 바뀔 것이라 **줄 번호를 달지 않는다** | **완료** (1b) · Phase 2에서 `yolo_onnx` 팩토리 추가 완료 |
-| `libs/inference/service.py` | `InferenceService`(`:211`): 단일 워커 `QThreadPool`(`:147-162`), 비동기 `predict_async`(`:473`), 결과 시그널(`:215-217`), 이미지별 임베딩 캐시(`:248-255`) | **완료** (1c) |
-| `libs/assist/controller.py` | `AssistController`(`:183`): AI 액션(`:519-592`), provisional 수명주기, 신뢰도 임계값(`:887-920`) | **완료** (1c · Phase 3 · Phase 4) |
-| `libs/assist/suggestion.py` | `Detection → Shape` 어댑터(`:44-60`) (UI 경계의 **유일한** 변환 지점) + 수락 시 스타일 전환(`:88-100`) | **완료** (1c) |
+| `libs/inference/registry.py` | `build_backend(config)` → 백엔드, 의존성이 없으면 예외가 아니라 **`None`**. `DEFAULT_BACKEND`는 `'stub'`가 아니라 **`None`**이다 — 설정에 `model/backend`가 없으면 아무 백엔드도 자동 선택하지 않는다(기본 설치는 백엔드 미설정 상태이고 Model Settings 외의 AI 액션은 비활성이다). `'stub'`는 레지스트리에 계속 등록돼 있지만 명시적으로 골라야 쓰인다. Phase 2에서 `yolo_onnx`, Phase 6에서 `mobile_sam` 팩토리가 추가되었다(상세 줄 번호는 [modules.md](../reference/modules.md) 참조). | **완료** (1b · Phase 2 · Phase 6) |
+| `libs/inference/service.py` | `InferenceService`(`:211`): 단일 워커 `QThreadPool`(`:170-187`), `_BackendLease` 참조 카운트 수명주기(`:146-157`), 비동기 `predict_async`(`:473`)·`segment_async`(`:529-629`), 결과 시그널(`:215-223`), 내용 해시 리비전 기반 LRU 임베딩 캐시(기본 `max_cached_embeddings=4`, `:227, 251, 372-392`), 32비트 안전 요청 ID(`MAX_SEG_REQUEST_ID`, `:64, 396-403`) | **완료** (1c · Phase 6) |
+| `libs/assist/controller.py` | `AssistController`(`:183`): AI 액션(`:668-745`), provisional 수명주기, 신뢰도 임계값(`:888-920`), Smart Segment SAM 제어(`Ctrl+M`, `:1338-1535`), 캐퍼빌리티 게이팅(`refresh_actions`, `:801-883`), persist-then-swap 롤백(`apply_model_settings`, `:470-608`) | **완료** (1c · Phase 3 · Phase 4 · Phase 6) |
+| `libs/assist/suggestion.py` | `Detection → Shape` 어댑터(`:44-60`) + `Mask → Shape.POLYGON` 어댑터(`mask_to_shape`, `:67-85`) (UI 경계의 **유일한** 변환 지점) + 수락 시 스타일 전환(`:88-100`) | **완료** (1c · Phase 6) |
 | `libs/assist/batch_label.py` | 안전 폴더 자동 라벨링 순수 헬퍼 — 기존 사이드카·COCO 비덮어쓰기, 임계값/1px 필터링, `COCOSaveRequest` TOCTOU 가드(최상위 Qt·ML import 없음) | **완료** (Phase 3) |
 | `libs/inference/yolo_onnx.py` | ONNX YOLO 백엔드. 파이프라인은 letterbox → 추론 → **decode(`decode_output` `:440`) → 신뢰도 필터 → NMS(`nms` `:235`) → 역-letterbox(`inverse_letterbox` `:182`, 원본 픽셀 복원)** 순서로 `postprocess`(`:535`)가 묶는다 — **NMS가 역변환보다 먼저** 도는 것은 의도적이다: 모델 자체의 IoU 통계가 모델-입력 좌표 공간에 있고, 스케일이 축마다 하나뿐이라 IoU가 어느 좌표계에서 재도 불변이기 때문이다(근거는 `postprocess` docstring `:548-552`). letterbox 자체의 단일 진실원은 `_letterbox_geometry`(`:129`)이고 `letterbox_params`(`:167`)가 그걸 감싼다. 레이아웃(v8/v5) 자동판별은 `detect_layout`(`:362`), 백엔드 클래스는 `YoloOnnxBackend`(`:690`, `predict` `:1031`). `onnxruntime`은 **메서드 안에서 지연 import** | **완료** (Phase 2) |
-| `libs/inference/mobile_sam.py` · `mask_utils.py` | MobileSAM 백엔드와 마스크→폴리곤 유틸 | **Phase 6 — 계획** |
+| `libs/inference/mobile_sam.py` · `libs/inference/mask_utils.py` | `MobileSamBackend`(`libs/inference/mobile_sam.py:360-578`, 이중 ONNX 인코더/디코더·엄격 I/O 검증·형제 디코더 자동 탐색·NumPy 쌍선형 리사이즈)와 순수 Python+NumPy 마스크→단순 폴리곤 유틸(`mask_to_polygon`, `libs/inference/mask_utils.py:343-449`). 개발자용 독립 ONNX 내보내기 도구는 `tools/export_mobile_sam_onnx.py`(런타임 의존성 0) | **완료** (Phase 6) |
 
 ## 바뀐 기존 파일 (Phase 1)
 
@@ -230,7 +228,7 @@ canvas_shapes = [shape for shape in self.canvas.shapes if not shape.provisional]
 
 ## 확장성 증명 — 심이 진짜인지
 
-설계의 심(seam)이 진짜인지는 "**나중 기능이 이 심 위에서 몇 줄로 되는가**"로만 증명된다. 아래 중 능동학습(Phase 4)은 **구현 완료**됐다 — 아래 서술은 그 as-built 요약이다. SAM(Phase 6)은 **아직 구현되지 않았다** — 심의 설계 근거로 남긴다.
+설계의 심(seam)이 진짜인지는 "**나중 기능이 이 심 위에서 몇 줄로 되는가**"로만 증명된다. 아래 능동학습(Phase 4)과 MobileSAM(Phase 6) 모두 **구현 완료**됐으며, 아래 서술은 각각의 as-built 요약이다.
 
 ### 능동학습 (uncertainty 우선 정렬) — Phase 4 (구현 완료)
 
@@ -241,14 +239,13 @@ canvas_shapes = [shape for shape in self.canvas.shapes if not shape.provisional]
 
 탐색 코드는 `m_img_list`를 **인덱스로만** 읽으므로(`self.m_img_list[self.cur_img_idx]` — `open_prev_image` `labelImg.py:2963-2986`, `open_next_image` `labelImg.py:2988-3011`) **변경이 0줄**이다. 포크의 기존 `g`/`b` 분류 트리아지(`classify_current_image` `labelImg.py:3193`)도 **그대로** 재사용되며, 이제 불확실성 순으로 정렬된 스트림 위에서 돈다. 유일한 함정은 `classify_current_image`/`delete_image`/`undo_classify`가 같은 폴더를 다시 스캔할 때(`import_dir_images`, `labelImg.py:2869`)마다 `scan_all_images`가 파일시스템 순서로 `m_img_list`를 **무조건 재생성**한다는 것 — 정렬이 걸려 있으면 매번 g/b 한 번에 정렬이 풀렸을 것이다. `reapply_sort_if_active`(`libs/assist/controller.py:2062-2072`)가 같은 정렬 키로 다시 정렬해 이 재스캔을 흡수한다(`reset_active_learning=False` 경로에서만; 진짜 새 폴더를 열 때는 `on_directory_scanned`(`:2094-2122`)가 정상적으로 초기화한다).
 
-### SAM (프롬프트 기반 분할) — Phase 6
+### SAM (프롬프트 기반 분할) — Phase 6 (구현 완료)
 
-- `MobileSamBackend`가 **같은 `ModelBackend` ABC** 위에서 `segment()`/`embed()`를 구현한다 — 둘 다 ABC에 **이미 선언돼 있다**(`libs/inference/backend.py:66`·`:79`).
-- 캔버스 클릭이 `SegPrompt`(`libs/inference/types.py:90`)가 된다.
-- **캐시된 임베딩**(`libs/inference/service.py:372-392` — 슬롯은 이미 있고 비어 있다) 덕분에 클릭마다 가벼운 디코더만 돈다(무거운 인코더는 이미지당 1회).
-- 결과 마스크는 폴리곤 `Shape`가 되어 **동일한 수락/거부 수명주기**를 탄다.
+- `MobileSamBackend`(`libs/inference/mobile_sam.py:360-578`)가 **같은 `ModelBackend` ABC** 위에서 `embed()`(`:464-478`)·`segment()`(`:480-571`)를 구현한다(`supports_detection = False`, `supports_segmentation = True`). ONNX 인코더/디코더 I/O 메타데이터를 엄격히 검증하고(`_validate_encoder_session`, `_validate_decoder_session`), 디코더 경로가 비어 있으면 형제 디코더를 자동 탐색하며(`_discover_decoder_path`, `:84-125`), 순수 NumPy 쌍선형 리사이즈(`_bilinear_resize_rgb`, `_bilinear_resize_2d`)로 전처리한 뒤 최고 IoU 마스크를 `mask_to_polygon`(`libs/inference/mask_utils.py:343-449`, 최대 4연결 성분 외곽선 + 반복적 RDP 단순화 + 6불변식 단순 폴리곤 보정)으로 변환한다.
+- `InferenceService`(`libs/inference/service.py:211-699`)는 참조 카운트 `_BackendLease`(`:146-157`)로 비행 중인 워커가 끝난 뒤에만 구 백엔드 `close()`를 호출하며, 내용 해시 `_compute_image_revision`(`:126-143`) 기반 LRU 임베딩 캐시(기본 4슬롯, `max_cached_embeddings=4`, `:227, 251, 372-392`), 32비트 안전 요청 ID `allocate_seg_request_id`(`MAX_SEG_REQUEST_ID = 2_147_483_647`, `:64, 396-403`), 비동기 `segment_async`(`:529-629`)를 제공한다.
+- `AssistController`가 `Canvas`의 `prompt_mode` 오버레이 시그널(`libs/canvas.py:37-40, 118-142`) 위에 Smart Segment(`Ctrl+M`, `SHORTCUT_SMART_SEGMENT`, `libs/assist/controller.py:81`) 흐름(`toggle_smart_segment` `:1338-1369`, `cancel_sam_mode` `:1371-1392`, `on_sam_prompt_click` `:1416-1424`, `on_sam_prompt_undo` `:1427-1437`, `on_segmentation_ready` `:1440-1460`, `accept_sam_preview` `:1477-1535`)을 연결하고, 확정된 마스크를 `mask_to_shape`(`libs/assist/suggestion.py:67-85`)로 provisional `Shape.POLYGON`에 담아 **기존 수락/거절 및 단일 저장 초크포인트**(`labelImg.py:2092`)를 그대로 태운다.
 
-**새 컨트롤러 없음, 새 스레딩 없음, 새 저장 경로 없음.** 이게 심이 진짜라는 뜻이다. (단, 폴리곤 자체는 공짜가 아니다 — [§리스크 6](#6-사각형-결합의-벽--가장-비싼-미래-리워크).)
+**새 컨트롤러 없음, 새 스레딩 없음, 새 저장 경로 없음.** (폴리곤/키포인트 일반화 자체는 [§리스크 6](#6-사각형-결합의-벽--가장-비쌌던-리워크)의 Phase 5에서 해결했다.)
 
 ## 단계별 순서
 
@@ -260,8 +257,8 @@ canvas_shapes = [shape for shape in self.canvas.shapes if not shape.provisional]
 | **2** | `YoloOnnxBackend` + `[ai]` extra + `test-ai` CI 잡 | M | ✅ **완료** |
 | **3** | 개별 수락/거부 + 안전 Auto-label Folder (`libs/assist/batch_label.py`) | M | ✅ **완료** (`v1.8.6-fork.13`, 신뢰도 슬라이더는 1c에서 앞당겨 들어옴) |
 | **4** | 능동학습 (uncertainty 정렬) | S/M | ✅ **완료** |
-| **5** | 폴리곤/키포인트 (**사각형 결합 해체**) | L | 계획 |
-| **6** | MobileSAM | L | 계획 |
+| **5** | 폴리곤/키포인트 (**사각형 결합 해체**) | L | ✅ **완료** |
+| **6** | MobileSAM | L | ✅ **완료** |
 
 1b가 **Qt 없이** 끝나는 게 중요했다 — 심이 실제로 Qt와 분리돼 있는지를 이 단계에서 강제로 증명한다. 실제로 그렇게 끝났다: `libs/inference/`의 코어 4모듈은 PyQt5를 import하지 않고, Qt를 아는 `service.py`는 패키지 `__init__`의 지연 export 밖에 있다(`libs/inference/__init__.py:47-62`).
 
@@ -275,7 +272,7 @@ canvas_shapes = [shape for shape in self.canvas.shapes if not shape.provisional]
 
 컨트롤러 2개로 완화하지만, **진짜 리스크는 규율이다.** "여기 한 줄만"이라며 AI 분기를 `MainWindow` 메서드 안에 넣기 시작하면 분류 기능(`classify_current_image`부터 `rebuild_classify_actions`까지, `labelImg.py:3193-3587`)이 그랬듯 몇 백 줄이 다시 쌓인다. `MainWindow`가 만져도 되는 것: 컨트롤러 **생성·소유·배선**, 액션을 메뉴와 `onLoadActive`(`labelImg.py:943-946`)에 등록, 저장 초크포인트의 **필터 1줄**. 그 이상은 컨트롤러 안이다.
 
-Phase 1은 이 선을 지켰다(위 §왜 새 클래스인가의 배선 목록). Phase 2~4에서도 지켰고, 남은 Phase 5~6에서도 지켜야 한다.
+Phase 1~6 모두 이 선을 지켰다(위 §왜 새 클래스인가의 배선 목록).
 
 ### 2. 좌표계 매핑
 
@@ -316,13 +313,11 @@ Ultralytics YOLOv5/v8 **가중치는 AGPL-3.0**이고, 이 앱의 MIT 라이선�
 
 셋 다 됐다: **지연 import와 스텁 기반 코어 테스트는 Phase 1**부터(기본 의존성은 여전히 `pyqt5`+`lxml`뿐이다), **`[ai]` extra(`onnxruntime`·`numpy`)는 Phase 2**에서 추가됐다(`setup.py:27-29`).
 
-### 6. 사각형 결합의 벽 — 가장 비싼 미래 리워크
+### 6. 사각형 결합의 벽 — 가장 비쌌던 리워크
 
-> **⬜ 열림 — 이 로드맵에서 가장 비싼 리워크이고, Phase 1은 이 벽을 전혀 건드리지 않았다.**
->
-> ⚠️ **"`shape_type` 필드만 추가하면 마스크→폴리곤이 된다"는 말은 거짓이다.** 폴리곤·키포인트·마스크는 필드 하나로 해금되지 않는다.
+> **✅ 닫힘** (Phase 5) — `Shape`는 `RECT`/`POLYGON`/`POINT`를 지원하고, `Canvas`는 4점 산술에서 해방됐으며, `COCOReader`/`COCOWriter`가 단일 링 폴리곤과 단일 키포인트를 네이티브로 왕복한다(비-COCO 포맷은 `labelImg.py:2098-2102`에서 fail-closed로 거부한다). 아래 표는 Phase 1 시점에 실제로 한 필드 추가만으로 해결되지 않았던 이유(설계 교훈)의 기록이다.
 
-Phase 1이 `Shape.shape_type`(`libs/shape.py:65`)과 기하 종류 상수(`libs/shape.py:28-34`)를 넣었지만, **그건 이름표일 뿐 아무것도 해금하지 않았다.** 사각형 가정은 여전히 코드 전반에 **퍼져 있다**:
+Phase 1이 `Shape.shape_type`(`libs/shape.py:65`)과 기하 종류 상수(`libs/shape.py:28-34`)를 넣었지만, **당시에는 이름표일 뿐 아무것도 해금하지 않았다.** Phase 1~4 동안 사각형 가정은 아래처럼 코드 전반에 퍼져 있었다(현재는 Phase 5에서 일반화 완료):
 
 | 위치 | 사각형 가정 |
 |---|---|
@@ -335,7 +330,7 @@ Phase 1이 `Shape.shape_type`(`libs/shape.py:65`)과 기하 종류 상수(`libs/
 | 모든 박스 writer | 점들을 bbox로 **환원** — `LabelFile.convert_points_to_bnd_box`(`libs/labelFile.py:228`), CreateML은 `points[0][0]`/`points[1][0]`/`points[2][1]`을 직접 인덱싱(`libs/create_ml_io.py:129-132`) |
 | COCO writer (신규) | 같은 환원을 거친다 — `save_coco_format`(`libs/labelFile.py:100`)도 `convert_points_to_bnd_box`를 호출한다 |
 
-`detection_to_shape`(`libs/assist/suggestion.py:44-60`)도 네 모서리를 만들어 `Shape.RECT`로 닫는다. 따라서 **Phase 1~4는 사각형 전용으로 남는다.** 이 일반화는 **Phase 5/6의 몫**이며, 그 자체로 큰 작업이다. 이걸 "필드 하나"로 착각하고 일정을 잡는 것이 이 로드맵에서 가장 비싼 실수다 — 그리고 Phase 1이 끝난 지금도 **그 벽은 한 뼘도 낮아지지 않았다.**
+`detection_to_shape`(`libs/assist/suggestion.py:44-60`)는 여전히 네 모서리를 만들어 `Shape.RECT`로 닫고, Phase 6의 `mask_to_shape`(`libs/assist/suggestion.py:67-85`)는 `Shape.POLYGON`을 반환한다. Phase 5에서 `Canvas`·`Shape`·COCO I/O·비-COCO fail-closed 검증을 함께 일반화해 이 벽을 닫았다.
 
 ### 7. COCO 저장 경로가 다르다 — 데이터셋 레인
 
@@ -410,7 +405,7 @@ VOC/YOLO/CreateML은 **이미지별 사이드카 경로를 유도해서 현재 �
 | **COCO는 이미지별 저장 경로에 맞지 않는다** | [§리스크 7](#7-coco-저장-경로가-다르다--데이터셋-레인) |
 | `CreateMLReader` **앞에서 내용 스니핑이 필요하다** (`TypeError`는 안 잡힌다) | [§리스크 8](#8-coco--createml의-json-충돌) |
 | **`get_format_meta`가 다음 실행 때 크래시**시킨다 (pickle된 enum) | [§리스크 9](#9-pickle된-enum--기본값-없는-get_format_meta--다음-실행-때-죽는다) |
-| "`shape_type`만 있으면 폴리곤이 열린다"는 **과장** | [§리스크 6](#6-사각형-결합의-벽--가장-비싼-미래-리워크) |
+| "`shape_type`만 있으면 폴리곤이 열린다"는 **과장** | [§리스크 6](#6-사각형-결합의-벽--가장-비쌌던-리워크) |
 
 ### 구현 단계 (Phase 1 교차엔진 리뷰)
 

@@ -29,7 +29,9 @@
 | 키 | 동작 |
 |---|---|
 | `w` | 사각형 박스 생성(Create RectBox) |
-| `Ctrl+E` | 선택 박스의 라벨 편집 |
+| `Ctrl+P` | 폴리곤 생성(Create Polygon, Phase 5, `labelImg.py:802-803`) — 클릭으로 정점 추가, 첫 정점 근처 클릭(스냅-클로즈)·더블클릭·`Return`으로 닫기(≥3정점, 단순 폴리곤), `Backspace`로 직전 정점 취소 |
+| `Ctrl+K` | 키포인트 생성(Create Point, Phase 5, `labelImg.py:804-805`) — 단일 클릭으로 점 배치 |
+| `Ctrl+E` | 선택 도형의 라벨 편집 |
 | `Ctrl+D` | 현재 라벨·박스 복사 |
 | `Ctrl+V` | **이전 이미지의 박스 복사**(현재 이미지에 올리고 저장) → [../how-to/more-features.md](../how-to/more-features.md) |
 | `Delete` | 선택한 박스 삭제 |
@@ -74,10 +76,11 @@
 | 키 | 동작 |
 |---|---|
 | `Ctrl+I` | **Auto-label Image** — 현재 이미지에 모델을 실행해 결과를 점선·반투명 박스(제안)로 표시(`SHORTCUT_AUTO_LABEL`, `controller.py:66, 686-689`) |
-| `Ctrl+Shift+Return` | **Accept Selected Suggestion** (Phase 3) — 선택한 제안 1개만 실제 박스로 확정(`SHORTCUT_ACCEPT_SELECTED`; `AI` 메뉴·캔버스/라벨 목록 컨텍스트 메뉴) |
+| `Ctrl+M` | **Smart Segment (SAM)** (Phase 6) — MobileSAM 프롬프트 기반 대화형 분할 모드 토글(`SHORTCUT_SMART_SEGMENT`, `controller.py:81`). 모드 진입 후(`libs/canvas.py:357-364, 830-838`): 좌클릭 = 전경(`+`), 우클릭 또는 `Shift+좌클릭` = 배경(`-`), `Backspace` = 직전 프롬프트 취소, `Return` = 미리보기를 provisional 폴리곤으로 확정, `Esc` = 모드 취소 |
+| `Ctrl+Shift+Return` | **Accept Selected Suggestion** (Phase 3) — 선택한 제안 1개만 원래 도형 종류(박스·폴리곤 등)를 유지한 채 확정 도형으로 승격(`SHORTCUT_ACCEPT_SELECTED`; `AI` 메뉴·캔버스/라벨 목록 컨텍스트 메뉴) |
 | `Ctrl+Shift+Backspace` | **Reject Selected Suggestion** (Phase 3) — 선택한 제안 1개만 폐기하고 임계값 이동 시 복원되지 않게 은퇴(`SHORTCUT_REJECT_SELECTED`; `AI` 메뉴·캔버스/라벨 목록 컨텍스트 메뉴) |
-| `Ctrl+Return` | **Accept All Suggestions** — 이 이미지의 모든 제안을 실제 박스로 확정(`SHORTCUT_ACCEPT_ALL`, `controller.py:69, 703-706`) |
-| `Ctrl+Backspace` | **Reject All Suggestions** — 이 이미지의 모든 제안을 폐기(`SHORTCUT_REJECT_ALL`, `controller.py:70, 707-710`) |
+| `Ctrl+Return` | **Accept All Suggestions** — 이 이미지의 모든 제안을 각각의 도형 종류(박스·폴리곤 등) 그대로 확정 도형으로 승격(`SHORTCUT_ACCEPT_ALL`, `controller.py:69, 704-707`) |
+| `Ctrl+Backspace` | **Reject All Suggestions** — 이 이미지의 모든 제안을 폐기(`SHORTCUT_REJECT_ALL`, `controller.py:70, 708-711`) |
 | (메뉴 전용, 슬라이더) | **Confidence Threshold** — 이 값 미만의 제안은 화면에서 숨김(재추론 없이 필터만 재적용, `controller.py:751-783, 903-920`) |
 | (메뉴 전용) | **Auto-label Folder** (Phase 3) — 기존 어노테이션을 덮어쓰지 않고 라벨 없는 이미지에만 배치 자동 라벨링을 수행. 두 번째 트리거는 **취소** |
 | `Ctrl+Shift+U` | **Sort by Uncertainty** (Phase 4) — 폴더 전체 배치 채점 결과로 `m_img_list`를 불확실성 내림차순 재정렬(`SHORTCUT_SORT_BY_UNCERTAINTY`, `controller.py:80`; `sort_by_uncertainty`, `:1998-2021`). 현재 열린 이미지는 그대로 선택 유지 |

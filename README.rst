@@ -42,23 +42,33 @@ About this fork
 
 What this fork adds on top of upstream ``b33f965``:
 
-- **AI-assisted auto-labeling** (``Ctrl+I`` / ``Ctrl+Return`` / ``Ctrl+Backspace``,
+- **AI-assisted auto-labeling** (``Ctrl+I`` / ``Ctrl+M`` / ``Ctrl+Return`` /
+  ``Ctrl+Backspace`` / ``Ctrl+Shift+Return`` / ``Ctrl+Shift+Backspace``,
   new **AI** menu) — run an ONNX YOLOv5/v8 detector on the current image and get
-  provisional (dashed) suggestion boxes back; reject any suggestion individually
-  (``Delete``), or accept or reject all of them at once (per-box accept is not yet
-  implemented — see the roadmap), with a confidence-threshold slider that re-filters
-  suggestions on screen without re-running the model. Inference runs on a
+  provisional (dashed) suggestion boxes back; accept or reject suggestions
+  individually or all at once, with a confidence-threshold slider that re-filters
+  suggestions without re-running the model. Also includes safe **Auto-label Folder**
+  (skips existing annotations by default), active-learning scoring and uncertainty
+  sorting (``Ctrl+Shift+U``), and **MobileSAM interactive Smart Segment**
+  (``Ctrl+M``) that turns foreground/background clicks into provisional polygon
+  suggestions. Inference runs on a
   background thread, so it never blocks the UI, and a suggestion is never written
   to disk until you accept it. Requires the optional ``ai`` extra, installed from
   this checkout (``pip install -e ".[ai]"`` — see *Build from source* below; this
   fork is not published to PyPI, so ``pip install labelImg[ai]`` would fetch the
-  unrelated upstream package instead; adds ``onnxruntime`` + ``numpy``) and a model file
-  you supply yourself — see `data/models/README.md <data/models/README.md>`__ for
+  unrelated upstream package instead; adds ``onnxruntime`` + ``numpy``) and model
+  files you supply yourself — see `data/models/README.md <data/models/README.md>`__ for
   why no weights ship with this MIT-licensed app (Ultralytics YOLOv5/v8 weights are
   AGPL-3.0) and for permissively-licensed alternatives. Without the extra and a
   configured model, AI actions other than **Model Settings...** stay disabled;
-  the rest of the app is unaffected. Choose ``YOLO (ONNX)`` and an ``.onnx``
-  file there. Other AI actions become available when the extra and model are ready.
+  the rest of the app is unaffected. Choose ``YOLO (ONNX)`` or ``MobileSAM (ONNX)``
+  and select your ``.onnx`` file(s) there. Other AI actions become available when
+  the extra and model are ready.
+- **Polygon & keypoint annotation (COCO)** (``Ctrl+P`` / ``Ctrl+K``) — draw
+  single-ring simple polygons (snap-close, double-click/``Return``, ``Backspace``
+  undo, free vertex dragging) and single keypoints with native COCO
+  ``segmentation``/``keypoints`` round-trip (non-COCO formats reject polygons and
+  points fail-closed instead of silently downcasting to bounding boxes).
 - **COCO import/export** (*File > Import COCO...* / *Export COCO...*) — a fourth
   annotation format alongside PASCAL VOC/YOLO/CreateML, selectable through the
   format button or ``Ctrl+Y``. COCO is dataset-level (one JSON describes many

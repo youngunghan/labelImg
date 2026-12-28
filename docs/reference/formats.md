@@ -201,7 +201,15 @@ COCO 데이터셋 JSON은 여러 이미지의 `images`, `annotations`, `categori
 
 캔버스 박스는 원본 이미지의 어노테이션 행 순서로 식별한다. 이 순서에는 숨겨진 행도 포함된다. 기하가 같거나 어노테이션 ID가 중복 또는 누락되어도 별개 레코드로 취급한다. 이미지와 카테고리 참조는 문자열, 정수, 유한 실수 ID를 사용한다. 정수와 실수의 값은 같으면 매칭되며 문자열 숫자는 문자열로 매칭한다. 불리언, null, 비유한 수, 배열, 객체는 참조 매칭에서 제외한다.
 
-### 좌표와 메타데이터
+### 좌표와 메타데이터 (Phase 5 `RECT`/`POLYGON`/`POINT` 포함)
+
+COCO는 기본 사각형(`RECT`) 외에 단일 링 단순 폴리곤(`POLYGON`, `Ctrl+P`)과 단일 키포인트(`POINT`, `Ctrl+K`)의 네이티브 왕복 저장을 지원한다(`labelImg.py:2014-2036`, `libs/coco_io.py:194-302`). 비-COCO 포맷(VOC·YOLO·CreateML)은 저장 직전 `provisional` 제안을 먼저 걸러낸 뒤(`labelImg.py:2092`), 확정된 `POLYGON`/`POINT` 도형이 남아 있으면 조용한 바운딩박스 축소 없이 저장을 거부한다(`labelImg.py:2098-2102`). 따라서 아직 수락하지 않은 Smart Segment 미리보기/제안은 비-COCO 저장을 막지 않는다.
+
+| 도형 종류 | 검증 및 직렬화 규칙 |
+|---|---|
+| `RECT` | 정수 변환 후 `[x, y, width, height]`의 `bbox`, `width * height`의 `area`, `iscrowd: 0`. |
+| `POLYGON` | `is_simple_polygon(points, min_area=0.5)`로 6가지 불변식(≥3정점, 유한 좌표, 양의 면적, 중복/자기교차 변 없음, 180° 스파이크 없음) 검증. `segmentation: [[x1, y1, ...]]`, 파생 `bbox`·신발끈 면적 `area`, `iscrowd: 0` 기록. 다중 링·RLE 폴리곤은 기존 항목으로 로드 시 보호·보존된다. |
+| `POINT` | 단일 유한 좌표 `(x, y)` 검증. `keypoints: [x, y, v]`(기본 `v=2`, 라운드트립 시 `v=1` 보존), `num_keypoints: 1`, `bbox: [x, y, 0, 0]`, `area: 0`. 다중 키포인트 항목은 기존 항목으로 보존된다. |
 
 | 작업 | 대상 레코드 |
 |---|---|

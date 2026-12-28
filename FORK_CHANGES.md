@@ -3,6 +3,12 @@
 - **Upstream**: [HumanSignal/labelImg](https://github.com/HumanSignal/labelImg) @ `b33f965` — archived February 2024 (read-only), so these changes cannot be merged back.
 - **This fork**: [youngunghan/labelImg](https://github.com/youngunghan/labelImg) — maintained independently. Releases are listed on the [Releases page](https://github.com/youngunghan/labelImg/releases). Master is versioned `1.8.6+fork.13`, whose release tag is `v1.8.6-fork.13`. AI-assist work first shipped in [`v1.8.6-fork.3`](https://github.com/youngunghan/labelImg/releases/tag/v1.8.6-fork.3) (Phase 1–4 + COCO).
 
+## Unreleased — Phase 5 & Phase 6 (Polygon/Keypoint & MobileSAM)
+
+- **Phase 5 — Polygon & Keypoint Generalization.** Decoupled `Shape`, `Canvas`, and COCO I/O from the 4-point rectangle assumption. Added `Create Polygon` (`Ctrl+P`) and `Create Point` (`Ctrl+K`) with snap-close, double-click/`Return` completion, `Backspace` vertex undo, free N-vertex dragging, and full 5-locale i18n strings. `COCOReader`/`COCOWriter` round-trip single-ring simple polygons (`segmentation` + derived `bbox`/`area`, 6-invariant `is_simple_polygon`) and single keypoints (`keypoints: [x, y, v]`, preserving `v=1`); non-COCO formats (VOC/YOLO/CreateML) fail closed cleanly without silent bbox downcasting (`labelImg.py:2098-2102`).
+- **Phase 6 — MobileSAM Interactive Segmentation.** Added `MobileSamBackend` (`libs/inference/mobile_sam.py`, dual-ONNX encoder/decoder with strict I/O metadata validation, sibling decoder auto-discovery, pure NumPy bilinear resize) and pure Python+NumPy `mask_to_polygon` (`libs/inference/mask_utils.py`, largest 4-connected exterior contour + iterative RDP + 6-invariant repair). Extended `InferenceService` with ref-counted `_BackendLease` close safety, content-hashed LRU embedding cache (`max_cached_embeddings=4`), and 32-bit safe segmentation request IDs (`MAX_SEG_REQUEST_ID`). Added `Canvas` `prompt_mode` overlay seam, `AssistController` Smart Segment (`Ctrl+M`), capability-gated UI actions, persist-then-swap rollback with optional `SETTING_DECODER_MODEL_PATH`, standalone `tools/export_mobile_sam_onnx.py` (Git blob SHA-1 checkpoint verification), `LABELIMG_REQUIRE_AI_TESTS=1` on CI `test-ai`, and full 5-locale i18n strings. Zero new runtime/test dependencies and zero bundled weights.
+- **Disclosures.** Real MobileSAM `.pt` checkpoint end-to-end verification (Tier 2) requires a user-supplied `LABELIMG_TEST_SAM_CHECKPOINT`; synthetic Exporter-to-Backend parity (Tier 1b) runs cleanly in isolation. Non-COCO formats intentionally reject `POLYGON`/`POINT` shapes fail-closed. Multi-ring/RLE COCO polygons and multi-keypoint entries stay preserved as read-only/box-backed entries on load unless edited.
+
 ## 2026-12-28 — v1.8.6-fork.13
 
 - Version `1.8.6+fork.13`.
@@ -493,13 +499,17 @@ Effort: **S** small / **M** medium / **L** large.
     reordered stream (`libs/assist/controller.py:1998-2021`); `Restore Filesystem Order`
     undoes it. File-list rows show a live rank/score suffix and heat-map tint
     (`refresh_file_list`, `:2139-2186`).
-24. **[L] Polygon / keypoint annotation modes** — `Shape.shape_type` exists as a label
-    but the rectangle assumption is still load-bearing throughout `Canvas`
-    (4-point vertex arithmetic, bbox-reducing writers); this is the most expensive
-    remaining rework, not a one-field change.
-25. **[L] MobileSAM prompt-based segmentation** — `ModelBackend.segment()`/`embed()` are
-    already declared on the ABC and `InferenceService` already has a per-image embedding
-    cache slot; no segmentation backend implements them yet.
+24. ~~**[L] Polygon / keypoint annotation modes**~~ — **done (Phase 5)**:
+    `Shape`/`Canvas`/`COCOReader`/`COCOWriter` now support `RECT`, single-ring
+    `POLYGON` (`Ctrl+P`), and single-keypoint `POINT` (`Ctrl+K`) with
+    `is_simple_polygon` validation, `v=1` preservation, and fail-closed rejection on
+    non-COCO formats (`labelImg.py:2098-2102`).
+25. ~~**[L] MobileSAM prompt-based segmentation**~~ — **done (Phase 6)**:
+    `MobileSamBackend` (`libs/inference/mobile_sam.py`), pure Python+NumPy
+    `mask_to_polygon` (`libs/inference/mask_utils.py`), `InferenceService`
+    lease/LRU/32-bit request-ID lifecycle, `Canvas` `prompt_mode` overlay,
+    `AssistController` Smart Segment (`Ctrl+M`), and standalone
+    `tools/export_mobile_sam_onnx.py` (zero new runtime deps, zero bundled weights).
 26. **[S] In-app AI Model Settings dialog** — **done**: **AI menu > Model Settings...**
     (`ModelSettingsDialog`, `libs/assist/settings_dialog.py`) lets a user pick a backend
     (`Disabled` / `YOLO (ONNX)` -- `stub` deliberately not offered, it is a test double

@@ -47,7 +47,7 @@
 | [explanation/architecture.md](explanation/architecture.md) | 컴포넌트 구성, MainWindow ↔ Canvas ↔ Shape ↔ I/O, Qt 시그널/슬롯 |
 | [explanation/annotation-formats.md](explanation/annotation-formats.md) | 4 포맷(VOC/YOLO/CreateML/COCO) 설계, 포맷 전환, reader/writer 대칭, difficult/verified 의미 |
 | [explanation/canvas-interaction-model.md](explanation/canvas-interaction-model.md) | CREATE/EDIT 모드, 마우스·정점·도형 이동, 정사각형 제약, 줌/패닝 |
-| [explanation/ml-assist-architecture.md](explanation/ml-assist-architecture.md) | ML 어시스트 스파인의 설계 근거 + 구현 현황 — `InferenceService`·`AssistController`·`ModelBackend`, provisional 도형, 스레딩, COCO 레인, 리스크. **Phase 1(COCO I/O·추론 코어·어시스트 수직 슬라이스, `a32acd3`)·2(실제 ONNX 백엔드)·3(개별 수락/거절+안전 Auto-label Folder, `v1.8.6-fork.13`)·4(능동학습 폴더 채점·불확실성 정렬) 구현 완료, Phase 5(폴리곤/키포인트)·6(SAM) 미완료** |
+| [explanation/ml-assist-architecture.md](explanation/ml-assist-architecture.md) | ML 어시스트 스파인의 설계 근거 + 구현 현황 — `InferenceService`·`AssistController`·`ModelBackend`, provisional 도형, 스레딩, COCO 레인, 리스크. **Phase 1(COCO I/O·추론 코어·어시스트 수직 슬라이스, `a32acd3`)·2(실제 ONNX 백엔드)·3(개별 수락/거절+안전 Auto-label Folder, `v1.8.6-fork.13`)·4(능동학습 폴더 채점·불확실성 정렬)·5(폴리곤/키포인트 일반화)·6(MobileSAM 대화형 분할) 모두 구현 완료** |
 
 ## 코드 조감도 (한 줄)
 

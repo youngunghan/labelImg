@@ -6,9 +6,11 @@
 
 labelImg는 같은 화면 작업 결과를 **네 가지 포맷**으로 저장할 수 있다: PASCAL VOC(XML), YOLO(txt), CreateML(JSON), COCO(JSON, 데이터셋 단위). 이 글은 "왜 네 포맷인지, 어떻게 전환되는지, reader/writer가 어떻게 대칭을 이루는지"를 설명한다. 바이트 단위 정확한 구조는 [../reference/formats.md](../reference/formats.md)에 있다.
 
-## 공통 데이터 모델: 축 정렬 박스
+## 공통 데이터 모델: 축 정렬 박스 (COCO는 폴리곤/키포인트 네이티브 지원)
 
-화면의 한 박스는 `Shape`로, 내부적으로는 **4개 꼭짓점**(`points`)을 가진 (사실상) 사각형이다. 저장 직전 PASCAL VOC·YOLO·**COCO** 경로는 `LabelFile.convert_points_to_bnd_box`(`libs/labelFile.py:228-260`)로 이 꼭짓점들을 **축 정렬 바운딩 박스** `(x_min, y_min, x_max, y_max)`(절대 픽셀, 정수)로 환원한다(호출: `save_coco_format`(`libs/labelFile.py:100`), `save_pascal_voc_format`(`:133`), `save_yolo_format`(`:168`)). **CreateML은 예외다**: `save_create_ml_format`(`libs/labelFile.py:41`)은 shapes를 `CreateMLWriter`에 그대로 넘기고, writer가 꼭짓점 0/1/2를 직접 읽어(`libs/create_ml_io.py:129-132`) `calculate_coordinates`(`libs/create_ml_io.py:179-199`)로 자체적으로 min/max를 계산한다 — 정수 변환 없이 부동소수점 좌표가 그대로 기록된다. 즉 네 포맷 중 **셋(VOC/YOLO/COCO)은 같은 축소 함수를 공유**하고, CreateML만 독자 경로를 쓴다.
+Phase 5부터 `Shape`는 `RECT`/`POLYGON`/`POINT`를 지원한다(`Ctrl+P` 폴리곤, `Ctrl+K` 키포인트). 다만 PASCAL VOC·YOLO·CreateML은 사각형 전용 포맷이므로 저장 직전 `provisional` 제안을 먼저 걸러낸 뒤(`labelImg.py:2092`), 확정된 `POLYGON`/`POINT` 도형이 남아 있으면 조용히 bbox로 축소하지 않고 `labelImg.py:2098-2102`에서 fail-closed 오류로 저장을 거부한다(미수락 Smart Segment 제안은 저장을 막지 않는다). COCO는 단일 링 단순 폴리곤(`segmentation` + 파생 `bbox`/`area`, `is_simple_polygon` 6불변식 검증)과 단일 키포인트(`keypoints: [x, y, v]`, `v=1` 보존)를 네이티브로 왕복 저장한다(`labelImg.py:2014-2036`, `libs/coco_io.py:194-302`).
+
+사각형 저장 직전 PASCAL VOC·YOLO·**COCO** 경로는 `LabelFile.convert_points_to_bnd_box`(`libs/labelFile.py:228-260`)로 이 꼭짓점들을 **축 정렬 바운딩 박스** `(x_min, y_min, x_max, y_max)`(절대 픽셀, 정수)로 환원한다(호출: `save_coco_format`(`libs/labelFile.py:100`), `save_pascal_voc_format`(`:133`), `save_yolo_format`(`:168`)). **CreateML은 예외다**: `save_create_ml_format`(`libs/labelFile.py:41`)은 shapes를 `CreateMLWriter`에 그대로 넘기고, writer가 꼭짓점 0/1/2를 직접 읽어(`libs/create_ml_io.py:129-132`) `calculate_coordinates`(`libs/create_ml_io.py:179-199`)로 자체적으로 min/max를 계산한다 — 정수 변환 없이 부동소수점 좌표가 그대로 기록된다. 즉 네 포맷 중 **셋(VOC/YOLO/COCO)은 같은 축소 함수를 공유**하고, CreateML만 독자 경로를 쓴다.
 
 > 세부: `convert_points_to_bnd_box`는 `x_min`/`y_min`이 1 미만이면 기본적으로 **1로 클램프**하되, 전체 박스가 `0×0`으로 붕괴하는 경계 박스나 YOLO 저장의 `preserve_positive_edge=True`가 개별 양의 0-경계 축(예: `(0,10)-(1,20)`)을 보존할 때는 0을 보존한다(`libs/labelFile.py:250-258`). 0값 좌표가 Faster R-CNN 학습에서 오류를 내던 문제를 피하기 위한 의도적 처리다(코드 주석). 이 규칙은 VOC/YOLO/COCO 경로에 공통 적용되며, CreateML 좌표에는 적용되지 않는다(0에 붙은 좌표도 그대로 기록됨).
 

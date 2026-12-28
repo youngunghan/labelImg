@@ -42,9 +42,17 @@ CREATE, EDIT = list(range(2))   # canvas.py:42
   - 둘 다 아니면 → **패닝**(`scrollRequest` 두 방향 emit).
 - **우클릭 드래그**(`canvas.py:264-275`): 선택 도형의 **그림자 복사본**(`selected_shape_copy`)을 만들어 이동한다. 마우스를 떼면 컨텍스트 메뉴로 "여기에 복사/이동"을 확정하거나 취소한다(`mouseReleaseEvent`, `canvas.py:383-393`). 비파괴 편집 UX다.
 
-정점 이동은 경계 클리핑되고, 인접 두 정점이 축별로 동반 이동해 어느 모드에서든 직사각형이 유지된다(`bounded_move_vertex`, `canvas.py:552-594`; 클리핑 `canvas.py:557-561`, 인접 정점 동반 이동 `canvas.py:583-594`). `draw_square` 모드에선 추가로 대각 반대 정점을 고정점으로 목표 위치가 정사각형 좌표로 강제된다(`canvas.py:567-573`). 방향키는 선택 도형을 1픽셀씩 이동한다(`move_one_pixel`, `canvas.py:863-876`).
+`RECT` 도형의 정점 이동은 경계 클리핑되고, 인접 두 정점이 축별로 동반 이동해 직사각형이 유지된다(`bounded_move_vertex`, `canvas.py:552-594`; 클리핑 `canvas.py:557-561`, 인접 정점 동반 이동 `canvas.py:583-594`). `draw_square` 모드에서는 `RECT` 도형에 한해 대각 반대 정점을 고정점으로 목표 위치가 정사각형 좌표로 강제된다(`canvas.py:567-573`). 방향키는 선택 도형을 1픽셀씩 이동한다(`move_one_pixel`, `canvas.py:863-876`).
 
-> **사각형 가정**: 이동·정점 로직은 `shape[1]`/`shape[3]` 같은 인덱스로 대각 꼭짓점에 접근하고 `(index+2)%4` 산술을 쓴다 — 모두 4꼭짓점 박스를 전제한다. `drawingPolygon`·`finalise`·`set_open/close` 같은 polygon 용어는 과거 다각형 도구의 흔적이며 현재는 사실상 rectangle 전용으로 동작한다. `close_enough` 흡인 분기(`canvas.py:233-239`, `epsilon=24.0`)는 `len(current) > 1`을 요구하는데, 사각형 플로우에선 그리는 동안 `current`가 항상 점 1개(나머지 3점은 두 번째 `handle_drawing` 호출이 추가한 즉시 `finalise`되어 `current`가 비워짐, `canvas.py:432-480, 770`)라 실행되지 않는다 — `drawingPolygon` 등과 마찬가지로 과거 다각형 도구의 흔적이다.
+> **Phase 5 일반화 완료**: `Canvas`는 `set_create_shape_type`(`canvas.py:115-116`)로 `Shape.RECT`·`Shape.POLYGON`(`Ctrl+P`)·`Shape.POINT`(`Ctrl+K`) 생성을 지원한다. 폴리곤은 클릭으로 정점을 쌓고 시작점 근처 클릭(스냅-클로즈 `close_enough`, `canvas.py:777-781`)·더블클릭(`mouseDoubleClickEvent`, `canvas.py:484-502`)·`Return`으로 `is_simple_polygon` 검증을 거쳐 닫으며, `Backspace`로 직전 정점을 취소한다(`canvas.py:839-845`). EDIT 모드에서 폴리곤 정점은 사각형 직교 제약 없이 자유 이동하며(`bounded_move_vertex`, `canvas.py:552-594`), `bounded_move_shape`(`canvas.py:596-616`)는 N개 정점의 외접 경계를 이미지 범위로 클램핑한다.
+
+## SAM 프롬프트 오버레이 모드 (`prompt_mode`, Phase 6)
+
+`set_prompt_mode(enabled)`(`canvas.py:118-134`)는 일반 CREATE/EDIT와 상호 배타적인 MobileSAM 입력 오버레이를 켠다. 진입 시 진행 중인 그리기를 취소하고 선택/하이라이트를 비우며, 우클릭 컨텍스트 메뉴를 억제해 배경 프롬프트로 해석한다.
+
+- **마우스 입력**(`mousePressEvent`, `canvas.py:357-364`): 좌클릭 = 전경(`label=1`), 우클릭 또는 `Shift+좌클릭` = 배경(`label=0`) → `samPromptClicked(x, y, label)` emit.
+- **키 입력**(`keyPressEvent`, `canvas.py:830-838`): `Backspace` → `samPromptUndo`, `Return` → `samPromptAccepted`, `Esc` → `samPromptCancelled`.
+- **시각 피드백**: `set_prompt_points`(`canvas.py:136-138`)와 `set_prompt_preview`(`canvas.py:140-142`)가 전경/배경 마커와 실시간 예측 폴리곤 미리보기를 렌더링한다.
 
 ## 렌더링(paintEvent)
 

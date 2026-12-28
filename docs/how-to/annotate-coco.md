@@ -17,6 +17,8 @@ COCO는 이 포크가 지원하는 4번째 포맷이며, 나머지 셋(PascalVOC
 3. `Open`/`Open Dir`로 이미지를 열고 박스를 그린다.
 4. `Ctrl+S`로 저장한다.
 
+> **Phase 5/6 확장:** COCO 포맷에서는 사각형(`w`)뿐 아니라 **폴리곤(`Ctrl+P`)**·**키포인트(`Ctrl+K`)**·**MobileSAM Smart Segment(`Ctrl+M`)** 로 생성한 폴리곤도 네이티브 `segmentation`/`keypoints` 필드로 저장·재로드할 수 있다(`labelImg.py:2014-2036`). 비-COCO 포맷(VOC·YOLO·CreateML)은 미수락(`provisional`) 제안을 제외한 뒤(`labelImg.py:2092`) 확정된 폴리곤/키포인트가 있으면 저장을 오류로 거부한다(`labelImg.py:2098-2102`).
+
 ## 데이터셋 json은 어디에 쓰이나
 
 - **기본 대상**: `<저장 폴더>/annotations.json` — `Change Save Dir`로 지정한 저장 폴더(없으면 이미지가 있는

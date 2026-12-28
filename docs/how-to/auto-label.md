@@ -42,14 +42,18 @@ MIT 사용자가 기대하지 않는 라이선스 의무가 딸려온다. 그래
 
 **AI 메뉴 > Model Settings...** 에서 앱을 껐다 켤 필요 없이 바로 설정한다. 다이얼로그는
 (`libs/assist/settings_dialog.py`의 `ModelSettingsDialog`, `AssistController.open_model_settings_dialog`가
-연다) 딱 두 가지만 물어본다:
+연다) 기본적으로 두 항목(Backend, Model path)을 입력받으며, `MobileSAM (ONNX)` 선택 시 선택 항목인 Decoder path가 추가로 표시된다:
 
-- **Backend**: `Disabled`(AI 끄기) 또는 `YOLO (ONNX)`. `stub`(가짜 검출기, 테스트 전용)은 **의도적으로
+- **Backend**: `Disabled`(AI 끄기), `YOLO (ONNX)`, 또는 `MobileSAM (ONNX)`. `stub`(가짜 검출기, 테스트 전용)은 **의도적으로
   선택지에 없다** — 골라도 다음 실행에서 미설정으로 취급되는 값이라 UI로 노출하면 사용자가 고른 게
   조용히 무효화되는 모순이 생긴다(`_LEGACY_IMPLICIT_DEFAULT_BACKEND`, 아래
   [§기본 상태](#기본-상태-미설정-시-모델-관련-ai-액션은-비활성화된다)의 `StubBackend` 설명 참고).
 - **Model path (.onnx)**: 직접 입력하거나 **Browse...** 버튼(`QFileDialog.getOpenFileName`, `*.onnx`로
-  필터링)으로 고른다. 이 앱에는 모델 가중치가 들어있지 않다는 안내와
+  필터링)으로 고른다. `MobileSAM (ONNX)` 선택 시에는 **인코더** `.onnx` 경로를 지정한다.
+- **Decoder path (.onnx)** (`MobileSAM (ONNX)` 선택 시 표시, 선택 사항): 비워 두면 인코더 옆의
+  `<base>_decoder.onnx` 또는 유일한 `*decoder*.onnx`를 자동 탐색한다(`_discover_decoder_path`,
+  `libs/inference/mobile_sam.py:84-125`).
+  이 앱에는 모델 가중치가 들어있지 않다는 안내와
   [`data/models/README.md`](../../data/models/README.md) 링크가 다이얼로그 안에 함께 있다.
 
 **OK**를 누르면 즉시 검증하고 — 경로가 비었거나 없거나 `.onnx`가 아니거나, onnxruntime이 이 설치에
@@ -97,7 +101,7 @@ settings[SETTING_MODEL_PATH] = '/path/to/your/model.onnx'
 settings.save()
 ```
 
-키는 `model/backend` / `model/path` / `model/confThreshold`(`libs/constants.py:24-27`)다. 이후 앱을
+키는 `model/backend` / `model/path` / `model/decoder_path` / `model/confThreshold`(`libs/constants.py:24-27`)다. 이후 앱을
 실행하면 `AssistController`가 시작할 때 이 설정을 읽어 백엔드를 구성한다
 (`AssistController.__init__`, `libs/assist/controller.py:185-359`). 신뢰도 임계값은 메뉴의 슬라이더로도
 바로 조절되고, 앱 종료 시 그 값이 같은 설정에 다시 저장된다(`labelImg.py:2733`).
@@ -185,6 +189,19 @@ BOM은 허용되고 내부 빈 줄은 클래스 ID 위치로 남으며 이름의
    - 실행 중 **Auto-label Folder**를 다시 누르면 취소되며, 이미 저장된 파일은 유지되고 완료/취소 시
      `labeled / skipped / empty / failed` 요약을 상태 표시줄에 표시한다. 현재 열린 깨끗한 이미지가
      자동 라벨링되었다면 완료 시 자동으로 화면에 다시 로드된다.
+
+## Smart Segment (MobileSAM, Phase 6)
+
+- **모델 준비**: 가중치는 앱에 포함되지 않는다. 공식 MobileSAM 체크포인트를 검증해 동적 프롬프트
+  인코더/디코더 ONNX 쌍으로 내보내려면 개발자용 스크립트 `tools/export_mobile_sam_onnx.py`를 사용한다
+  (자세한 라이선스 및 내보내기 안내는 [`data/models/README.md`](../../data/models/README.md) 참고).
+- **캐퍼빌리티 게이팅**: 백엔드별 추론 액션은 분리된다 — `YOLO (ONNX)`는 검출 추론 액션(`Ctrl+I`, `Auto-label Folder`, `Score Folder`)만 켜고, `MobileSAM (ONNX)`는 `Smart Segment (SAM)`(`Ctrl+M`)만 켠다. 일단 캔버스에 `provisional` 제안(박스 또는 폴리곤)이 생성되면 백엔드 종류와 무관하게 공용 제안 액션(`Accept Selected`, `Reject Selected`, `Accept All`, `Reject All`)이 활성화된다(`AssistController.refresh_actions`, `libs/assist/controller.py:801-883`).
+- **대화형 워크플로**:
+  1. `Ctrl+M`으로 Smart Segment 모드를 켠다(`SHORTCUT_SMART_SEGMENT`, `libs/assist/controller.py:81`).
+  2. **좌클릭** = 전경(`+`), **우클릭 또는 `Shift+좌클릭`** = 배경(`-`), **`Backspace`** = 직전 프롬프트 취소.
+  3. **`Return`** 으로 미리보기 마스크를 provisional `Shape.POLYGON` 제안으로 확정하고, **`Esc`** 로 모드를 취소한다.
+  4. 확정된 폴리곤 제안은 기존 `Accept Selected`(`Ctrl+Shift+Return`) / `Accept All`(`Ctrl+Return`) / `Reject`
+     수명주기를 그대로 타며, 수락 전에는 디스크에 저장되지 않는다(수락 후 저장은 **COCO** 포맷을 사용).
 
 ## 제안은 받아들이기 전까지 저장되지 않는다
 
