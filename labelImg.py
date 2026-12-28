@@ -1721,8 +1721,10 @@ class MainWindow(QMainWindow, WindowMixin):
     @staticmethod
     def _shape_geometry_key(shape):
         if shape.shape_type == Shape.RECT:
-            if not shape.points:
-                return (Shape.RECT, ())
+            if (not shape.points or any(
+                    _safe_finite_float(p.x()) is None or _safe_finite_float(p.y()) is None
+                    for p in shape.points)):
+                return (Shape.RECT, tuple((p.x(), p.y()) for p in shape.points))
             return MainWindow._shape_bounds(shape)
         return (shape.shape_type, tuple((p.x(), p.y()) for p in shape.points))
 
@@ -2101,6 +2103,8 @@ class MainWindow(QMainWindow, WindowMixin):
         if coco:
             records = self._coco_context.records if self._coco_context is not None else {}
             for shape, data in zip(canvas_shapes, shapes):
+                if shape.shape_type not in (Shape.RECT, Shape.POLYGON, Shape.POINT):
+                    return self._validate_coco_shape(shape, data, autosave)
                 record = records.get(shape)
                 if record is not None and not self._geometry_changed(
                         self._shape_geometry_key(shape), record.geometry_key):
@@ -2144,6 +2148,8 @@ class MainWindow(QMainWindow, WindowMixin):
         if coco:
             request, edits = self._coco_save_request(annotation_file_path, approval, canvas_shapes, crowd)
             for shape, data, edit in zip(canvas_shapes, shapes, edits):
+                if shape.shape_type not in (Shape.RECT, Shape.POLYGON, Shape.POINT):
+                    return self._validate_coco_shape(shape, data, autosave)
                 # Unchanged bound COCO rows preserve external geometry verbatim
                 # (parsed JSON semantic equality), including degenerate/self-intersecting rings.
                 if request.bound and edit is not None and not edit.geometry_changed:

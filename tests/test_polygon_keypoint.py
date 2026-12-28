@@ -498,6 +498,12 @@ def test_coco_classify_and_validate_edge_cases(tmp_path):
          'segmentation': [[0, 0, 1e200, 0, 1e200, 1e200, 0, 1e200]]}, names)
     assert label == 'person' and pts is not None and stype == 'rectangle' and vis is None
 
+    # (i) Collapsed zero-extent ring with positive supplied bbox falls back to 'rectangle'
+    _, label, pts, stype, vis = _classify(
+        {'id': 19, 'image_id': 1, 'category_id': 1, 'bbox': [0, 0, 10, 10],
+         'segmentation': [[10, 10, 10, 10, 10, 10]]}, names)
+    assert label == 'person' and pts is not None and stype == 'rectangle' and vis is None
+
 
 def test_coco_writer_polygon_and_point_validation(tmp_path):
     img_path = tmp_path / 'a.png'
@@ -771,6 +777,25 @@ def test_mainwindow_interior_vertex_edit_baseline_and_retry(dataset, open_sessio
     saved3 = _read_json(target)['annotations'][0]
     assert saved3['segmentation'] == [[10.0, 10.0, 42.0, 10.0, 50.0, 50.0, 10.0, 50.0]]
 
+    # Bound RECT with NaN in a non-leading vertex must NOT bypass validation via min/max ignoring NaN
+    rect_target = output / 'bound_rect.json'
+    _write_coco_dataset(rect_target, img, [
+        {'id': 1, 'image_id': 1, 'category_id': 1, 'bbox': [10, 10, 30, 30], 'area': 900},
+    ])
+    _open_picker(monkeypatch, rect_target)
+    assert w.import_coco_dialog()
+    bound_rect = w.canvas.shapes[0]
+    before_rect = rect_target.read_bytes()
+    rect_guard_calls = []
+    orig_rect_guard = w._guard_annotation_save
+    monkeypatch.setattr(w, '_guard_annotation_save',
+                        lambda *a, **kw: (rect_guard_calls.append(a), orig_rect_guard(*a, **kw))[1])
+    bound_rect.points[1] = QPointF(float('nan'), 10.0)
+    w.set_dirty()
+    assert not w.save_file()
+    assert rect_guard_calls == []
+    assert rect_target.read_bytes() == before_rect
+
     # Sub-1e-9 vertex edit on a bound triangle dropping area below 0.5 MUST fail validation
     tri_target = output / 'tiny_tri.json'
     _write_coco_dataset(tri_target, img, [
@@ -871,6 +896,12 @@ def test_cross_format_and_non_coco_fail_closed(dataset, open_session, monkeypatc
     with pytest.raises(LabelFileError):
         lf.save_coco_format(str(tmp_path / 'line.json'),
                             [{'label': 'l', 'points': [(10, 10), (40, 40)], 'difficult': False, 'shape_type': 'line'}],
+                            str(img), None, ['l'])
+    from libs.coco_io import COCOBoxEdit
+    with pytest.raises(LabelFileError):
+        lf.save_coco_format(str(tmp_path / 'line_edit.json'),
+                            [{'label': 'l', 'points': [(10, 10), (40, 40)], 'difficult': False,
+                              'shape_type': 'line', 'coco_edit': COCOBoxEdit(1, 0, False, True)}],
                             str(img), None, ['l'])
 
     # One-shot generators of valid rectangles must NOT be exhausted by _require_rectangles

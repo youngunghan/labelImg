@@ -80,11 +80,13 @@ class LabelFile(object):
 
         try:
             for shape in shapes:
+                shape_type = shape.get('shape_type', 'rectangle')
+                if shape_type not in ('rectangle', 'polygon', 'point'):
+                    raise LabelFileError('Unsupported shape type %r for COCO format.' % (shape_type,))
                 edit = shape.get('coco_edit')
                 if edit is not None and not edit.geometry_changed:
                     writer.box_list.append({'name': shape['label'], 'edit': edit})
                     continue
-                shape_type = shape.get('shape_type', 'rectangle')
                 difficult = int(shape['difficult'])
                 if shape_type == 'polygon':
                     writer.add_polygon(shape['points'], shape['label'], difficult)
@@ -94,11 +96,9 @@ class LabelFile(object):
                         raise LabelFileError('Point annotation must have exactly one vertex.')
                     writer.add_point(pts[0][0], pts[0][1], shape['label'], difficult,
                                      existing_visibility=shape.get('point_visibility'))
-                elif shape_type == 'rectangle':
+                else:
                     box = self.convert_points_to_bnd_box(shape['points'])
                     writer.add_bnd_box(*box, shape['label'], difficult)
-                else:
-                    raise LabelFileError('Unsupported shape type %r for COCO format.' % (shape_type,))
                 if edit is not None:
                     writer.box_list[-1]['edit'] = edit
             return writer.save(target_file=filename, class_list=class_list, request=request)

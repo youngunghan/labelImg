@@ -759,7 +759,8 @@ def _classify(row, names):
                     ys = [p[1] for p in pts]
                     r_min_x, r_min_y = min(xs), min(ys)
                     rbw, rbh = max(xs) - r_min_x, max(ys) - r_min_y
-                    if (math.isfinite(rbw) and math.isfinite(rbh)
+                    if (rbw > 0.0 and rbh > 0.0
+                            and math.isfinite(rbw) and math.isfinite(rbh)
                             and math.isfinite(r_min_x + rbw) and math.isfinite(r_min_y + rbh)
                             and math.isfinite(_polygon_area_floats(pts))):
                         return False, label, pts, 'polygon', None
