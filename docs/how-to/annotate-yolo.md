@@ -39,7 +39,7 @@ car
 - 이전 플랫 라벨이 로드돼도 새 저장은 기본 경로를 사용한다. 플랫 파일은 그대로 남으므로 학습 입력에 이전 라벨이 섞일 수 있다.
 - **YOLO 저장 시 `difficult` 플래그는 폐기된다.** 다시 읽으면 모든 박스가 `difficult=False`가 된다.
 - (2026-07-08) `classes.txt`와 라벨 txt는 읽을 때 `utf-8-sig`를 사용해 BOM을 제거하고, 저장할 때 UTF-8을 쓴다. 비ASCII(한국어 등) 클래스명을 읽고 쓸 수 있다(`libs/yolo_io.py:545-546,567-569`).
-- `classes.txt`가 없는 폴더의 txt는 UTF-8로 읽을 수 있는 빈 파일이나 공백뿐인 파일이면 박스 0개로 열리고, 그 외에는 에러 대화상자와 함께 이미지가 라벨 없이 표시된다(크래시하지 않음). 불량 행은 건너뛰고 상태바에 `Skipped N malformed rows and recovered M boxes.`로 알린다. 비유한 좌표, `[0, 1]` 범위 밖의 중심/크기, `0x0` 크기, 오버플로, 빈 픽셀 범위로 붕괴하는 행은 건너뛴다(포크 견고화, `libs/yolo_io.py:513-635`, `labelImg.py:6110-6144`).
+- `classes.txt`가 없는 폴더의 txt는 UTF-8로 읽을 수 있는 빈 파일이나 공백뿐인 파일이면 박스 0개로 열리고, 그 외에는 에러 대화상자와 함께 이미지가 라벨 없이 표시된다(크래시하지 않음). 불량 행은 건너뛰고 상태바에 `Skipped N malformed rows and recovered M boxes.`로 알린다. 비유한 좌표, `[0, 1]` 범위 밖의 중심/크기, `0x0` 크기, 오버플로, 빈 픽셀 범위로 붕괴하는 행은 건너뛴다(포크 견고화, `libs/yolo_io.py:513-635`, `labelImg.py:6093-6127`).
 
 정확한 좌표 변환식·역변환은 [../reference/formats.md](../reference/formats.md#2-yolo-txt--classestxt).
 

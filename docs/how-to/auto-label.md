@@ -74,14 +74,14 @@ False로 두고, `_build_backend`도 백엔드 이름이 없으면 아무것도 
 무해하며, 대신 다음에 다시 켤 때 `.onnx` 파일을 또 찾아 지정할 필요 없이 백엔드만 다시 고르면 된다.
 **Score Folder로 배치 채점이 도는 중에 Disabled를 골라도 안전하다** — `apply_model_settings`가
 백엔드를 떨구기 전에 실행 중인 배치를 먼저 취소하고(`AssistController.apply_model_settings`,
-`libs/assist/controller.py:427-459, 470-608`), 설령 그 취소가 다른 이유로 스킵되더라도 Score Folder
+`libs/assist/controller.py:422-454, 465-603`), 설령 그 취소가 다른 이유로 스킵되더라도 Score Folder
 액션(배치를 멈출 유일한 컨트롤)은 백엔드 가용성과 무관하게 배치가 도는 동안 계속 눌린다
-(`refresh_actions`, `:805-887`) — 그래서 스캔 도중 AI를 꺼도 취소 버튼이 회색으로 죽어버리는 일이
+(`refresh_actions`, `:800-882`) — 그래서 스캔 도중 AI를 꺼도 취소 버튼이 회색으로 죽어버리는 일이
 없다.
 
 **모델을 교체(다른 `.onnx`로 다시 적용)해도 이전 모델의 흔적이 남지 않는다**: 화면에 떠 있던 제안
 박스와 그 아래 추적 상태(`_dismissed` 등)는 교체 즉시 전부 지워지고(`AssistController.set_backend`,
-`:427-459`), 교체 전에 이미 날아간 대화형(Ctrl+I) 요청이 교체 후에야 응답하면 조용히 버려진다 —
+`:422-454`), 교체 전에 이미 날아간 대화형(Ctrl+I) 요청이 교체 후에야 응답하면 조용히 버려진다 —
 같은 이미지를 보고 있어도 이전 모델의 결과가 새 모델의 결과인 것처럼 Accept All로 커밋되는 일은
 없다.
 모델을 교체하거나 AI를 끄면 진행 중인 채점이 취소되고 이전 불확실성 점수와 순위가 지워지며, 불확실성순으로 정렬 중인 목록은 원래 순서로 돌아간다.
@@ -103,8 +103,8 @@ settings.save()
 
 키는 `model/backend` / `model/path` / `model/decoder_path` / `model/confThreshold`(`libs/constants.py:25-28`)다. 이후 앱을
 실행하면 `AssistController`가 시작할 때 이 설정을 읽어 백엔드를 구성한다
-(`AssistController.__init__`, `libs/assist/controller.py:185-359`). 신뢰도 임계값은 메뉴의 슬라이더로도
-바로 조절되고, 앱 종료 시 그 값이 같은 설정에 다시 저장된다(`labelImg.py:3741`).
+(`AssistController.__init__`, `libs/assist/controller.py:180-354`). 신뢰도 임계값은 메뉴의 슬라이더로도
+바로 조절되고, 앱 종료 시 그 값이 같은 설정에 다시 저장된다(`labelImg.py:3724`).
 
 ### 지원하는 모델 출력 형식
 
@@ -137,8 +137,8 @@ BOM은 허용되고 내부 빈 줄은 클래스 ID 위치로 남으며 이름의
 
 - 기본 설치 상태(`pyqt5`+`lxml`만, `[ai]` extras도 설정도 없음)에서는 `Ctrl+I`를 눌러도 아무 일도
   일어나지 않는다 — Model Settings 외의 AI 액션은 처음부터 비활성화되어 있고, 액션 툴팁에 "No model backend
-  configured" 안내가 뜬다(`NO_BACKEND_CONFIGURED_HINT`, `libs/assist/controller.py:95-98`,
-  `_unavailable_hint`/`refresh_actions`, `libs/assist/controller.py:657-668, 805-887`).
+  configured" 안내가 뜬다(`NO_BACKEND_CONFIGURED_HINT`, `libs/assist/controller.py:90-93`,
+  `_unavailable_hint`/`refresh_actions`, `libs/assist/controller.py:652-663, 800-882`).
 - **AI 액션을 사용하려면** [위 절차](#내-onnx-모델을-앱에-연결하기)대로 **AI 메뉴 > Model Settings...**에서
   `YOLO (ONNX)`를 고르고 `.onnx` 파일 경로를 지정한다 — `pip install -e ".[ai]"`(onnxruntime+numpy,
   이 저장소 루트에서 실행)도 함께 필요하다. 둘 중 하나라도 빠지면(익스트라 미설치, 경로 미설정, 파일 손상 등)
@@ -146,7 +146,7 @@ BOM은 허용되고 내부 빈 줄은 클래스 ID 위치로 남으며 이름의
   있었다면 그 상태 그대로 남는다 — `AssistController.apply_model_settings`가 실패를 반영하기 전에는 아무것도
   바꾸지 않기 때문이다. 다이얼로그를 거치지 않고 설정 파일을 직접 건드린 경우에는 `build_backend()`가
   예외 대신 `None`을 돌려주고, AI 액션은 계속 비활성 상태로 남으며 툴팁에 다른 안내
-  (`BACKEND_UNAVAILABLE_HINT`, `libs/assist/controller.py:99-102`)가 뜬다.
+  (`BACKEND_UNAVAILABLE_HINT`, `libs/assist/controller.py:94-97`)가 뜬다.
 - `libs/inference/stub.py`의 `StubBackend`(numpy/onnxruntime 없이 동작하는 결정론적 가짜 검출기,
   `predict`, `libs/inference/stub.py:146-180`)는 여전히 코드베이스에 있고 테스트 스위트를 구동하지만,
   더 이상 아무것도 설정하지 않았을 때 자동으로 선택되지 않는다. `'stub'`을 설정 파일에 써도
@@ -154,25 +154,25 @@ BOM은 허용되고 내부 빈 줄은 클래스 ID 위치로 남으며 이름의
 
 ## 사용 흐름
 
-1. **AI 메뉴**(`&AI`, `labelImg.py:1950, 1976`)에서 **Confidence Threshold** 슬라이더(`libs/assist/controller.py:755-787`)로 원하는 신뢰도
+1. **AI 메뉴**(`&AI`, `labelImg.py:1938, 1964`)에서 **Confidence Threshold** 슬라이더(`libs/assist/controller.py:750-782`)로 원하는 신뢰도
    임계값을 미리 맞춰도 되고, 나중에 결과를 보면서 조절해도 된다(0~100%, 기본 50%).
 2. **`Ctrl+I`** (`Auto-label Image`) — 현재 이미지에 모델을 돌려 박스를 **제안**으로 올린다
-   (`SHORTCUT_AUTO_LABEL`, `libs/assist/controller.py:66`). 이미지가 열려 있고 백엔드가 사용 가능할 때만
+   (`SHORTCUT_AUTO_LABEL`, `libs/assist/controller.py:61`). 이미지가 열려 있고 백엔드가 사용 가능할 때만
    활성화된다. 다시 누르면 이전 라운드의 제안을 지우고 새로 돌린다(`auto_label_image`,
-   `libs/assist/controller.py:928-956`).
+   `libs/assist/controller.py:923-951`).
    더 최근의 Auto-label 요청이 들어오거나 모델이 바뀌면 이미지에 관계없이 이전 대화형 요청의 결과와 실패를 무시한다. 새 제안을 표시하기 전에 캔버스에 남은 제안도 지운다.
    사용자가 라벨 입력 중이거나 캔버스에서 박스를 그리는 동안 도착한 결과는 대기한다. 편집된 제안은 저장 가능한 일반 박스로 승격된다. 박스를 끌어 원래 위치로 되돌려도 편집으로 처리한다.
 3. 제안 박스는 **점선 + 반투명**으로 그려져 실제 박스와 한눈에 구별된다(`Shape.provisional`,
-   `libs/shape.py:62`,`111-112`,`132`,`159-162`). 각 제안에는 모델이 매긴 신뢰도(`Shape.confidence`)가 함께
+   `libs/shape.py:58`,`111-112`,`132`,`159-162`). 각 제안에는 모델이 매긴 신뢰도(`Shape.confidence`)가 함께
    붙는다.
 4. **Confidence Threshold** 슬라이더를 움직이면 이미 받은 검출 결과 중 임계값 이상인 것만 다시
    그려진다 — **모델을 다시 돌리지 않는다**(`AssistController.set_threshold`/`_sync_suggestions`,
-   `libs/assist/controller.py:907-924`,`943-981`). 슬라이더는 탐색용이라 실시간으로 켜고 끌 수 있다.
+   `libs/assist/controller.py:902-919`,`943-981`). 슬라이더는 탐색용이라 실시간으로 켜고 끌 수 있다.
 5. **`Ctrl+Return`** (`Accept All Suggestions`) — 화면의 모든 제안을 한 번에 **진짜 박스로 승격**한다.
    승격된 박스는 점선/반투명이 풀리고 일반 색으로 바뀌며, 라벨이 클래스 목록에 없었다면 자동으로
-   추가된다(`accept_all`, `libs/assist/controller.py:1264-1282`).
+   추가된다(`accept_all`, `libs/assist/controller.py:1259-1277`).
 6. **`Ctrl+Backspace`** (`Reject All Suggestions`) — 화면의 모든 제안을 한 번에 버린다(`reject_all`,
-   `libs/assist/controller.py:1284-1297`).
+   `libs/assist/controller.py:1279-1292`).
 7. **개별 제안 수락 / 거절 (Phase 3)** — 캔버스 또는 라벨 목록에서 제안 박스 하나를 고른 뒤
    **`Ctrl+Shift+Return`** (`Accept Selected Suggestion`)으로 해당 박스만 확정하거나,
    **`Ctrl+Shift+Backspace`** (`Reject Selected Suggestion`)로 해당 박스만 폐기할 수 있다
@@ -195,9 +195,9 @@ BOM은 허용되고 내부 빈 줄은 클래스 ID 위치로 남으며 이름의
 - **모델 준비**: 가중치는 앱에 포함되지 않는다. 공식 MobileSAM 체크포인트를 검증해 동적 프롬프트
   인코더/디코더 ONNX 쌍으로 내보내려면 개발자용 스크립트 `tools/export_mobile_sam_onnx.py`를 사용한다
   (자세한 라이선스 및 내보내기 안내는 [`data/models/README.md`](../../data/models/README.md) 참고).
-- **캐퍼빌리티 게이팅**: 백엔드별 추론 액션은 분리된다 — `YOLO (ONNX)`는 검출 추론 액션(`Ctrl+I`, `Auto-label Folder`, `Score Folder`)만 켜고, `MobileSAM (ONNX)`는 `Smart Segment (SAM)`(`Ctrl+M`)만 켠다. 일단 캔버스에 `provisional` 제안(박스 또는 폴리곤)이 생성되면 백엔드 종류와 무관하게 공용 제안 액션(`Accept Selected`, `Reject Selected`, `Accept All`, `Reject All`)이 활성화된다(`AssistController.refresh_actions`, `libs/assist/controller.py:805-887`).
+- **캐퍼빌리티 게이팅**: 백엔드별 추론 액션은 분리된다 — `YOLO (ONNX)`는 검출 추론 액션(`Ctrl+I`, `Auto-label Folder`, `Score Folder`)만 켜고, `MobileSAM (ONNX)`는 `Smart Segment (SAM)`(`Ctrl+M`)만 켠다. 일단 캔버스에 `provisional` 제안(박스 또는 폴리곤)이 생성되면 백엔드 종류와 무관하게 공용 제안 액션(`Accept Selected`, `Reject Selected`, `Accept All`, `Reject All`)이 활성화된다(`AssistController.refresh_actions`, `libs/assist/controller.py:800-882`).
 - **대화형 워크플로**:
-  1. `Ctrl+M`으로 Smart Segment 모드를 켠다(`SHORTCUT_SMART_SEGMENT`, `libs/assist/controller.py:81`).
+  1. `Ctrl+M`으로 Smart Segment 모드를 켠다(`SHORTCUT_SMART_SEGMENT`, `libs/assist/controller.py:76`).
   2. **좌클릭** = 전경(`+`), **우클릭 또는 `Shift+좌클릭`** = 배경(`-`), **`Backspace`** = 직전 프롬프트 취소.
   3. **`Return`** 으로 미리보기 마스크를 provisional `Shape.POLYGON` 제안으로 확정하고, **`Esc`** 로 모드를 취소한다.
   4. 확정된 폴리곤 제안은 기존 `Accept Selected`(`Ctrl+Shift+Return`) / `Accept All`(`Ctrl+Return`) / `Reject`
@@ -212,7 +212,7 @@ BOM은 허용되고 내부 빈 줄은 클래스 ID 위치로 남으며 이름의
 ```python
 canvas_shapes = [shape for shape in self.canvas.shapes if not shape.provisional]
 ```
-(`labelImg.py:3102`)
+(`labelImg.py:3085`)
 
 그래서 저장 직전에 `Ctrl+I`로 제안만 띄워 놓고 파일을 닫아도, 받아들이지 않은 박스는 디스크에 한 번도
 쓰이지 않는다. `Ctrl+Return`으로 승격해야 비로소 다른 박스들과 똑같이 저장 대상이 된다. 이 규칙은
@@ -222,10 +222,10 @@ canvas_shapes = [shape for shape in self.canvas.shapes if not shape.provisional]
 
 - 예측은 UI 스레드를 막지 않는 별도 워커에서 돈다(`InferenceService`, 단일 워커 QThreadPool). 추론 중에
   다른 이미지로 넘어가면, 이미 떠난 이미지에 대한 느린 결과가 나중에 도착해도 **현재 이미지와 경로가
-  다르면 조용히 버려진다**(`AssistController._is_current`, `libs/assist/controller.py:1085-1094`) — 새
+  다르면 조용히 버려진다**(`AssistController._is_current`, `libs/assist/controller.py:1080-1089`) — 새
   이미지에 엉뚱한 박스가 얹히는 사고를 막는다.
 - `Ctrl+D`(Duplicate)로 제안을 복제하면 복제본도 `provisional`을 물려받아 그대로 점선/반투명으로
-  남는다(`Shape.copy`, `libs/shape.py:266-270`,`234-236`) — 저장하려면 마찬가지로 받아들여야 한다.
+  남는다(`Shape.copy`, `libs/shape.py:262-266`,`234-236`) — 저장하려면 마찬가지로 받아들여야 한다.
 
 관련: [../explanation/ml-assist-architecture.md](../explanation/ml-assist-architecture.md) ·
 [../reference/shortcuts.md](../reference/shortcuts.md) · [annotate-coco.md](annotate-coco.md)
