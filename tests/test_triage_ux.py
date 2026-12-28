@@ -4267,6 +4267,12 @@ def test_committed_rollback_conflict_clears_when_dest_restored_to_original(tmp_p
         win.classify_history = [entry2]
         win.undo_classify()
         assert win.classify_history == []
+        dest.rmdir()
+        mk_ip = lambda: limg._ClassifyMoves([(str(dst_a), str(a))], state='in_progress', target='good', source_dir=str(root), dest_dir=str(dest), src_roots={str(a): str(root)}, image_count=1, image_destinations=[str(dst_a)], fingerprints={str(dst_a): a_fp}, unresolved=[{'dest': str(dst_a), 'src': str(a), 'reason': 'destination missing/unverified or partial file remains'}])
+        assert limg._reconcile_classify_entry(mk_ip())[0] is False
+        win.classify_history = [mk_ip()]
+        win.undo_classify()
+        assert win.classify_history == []
     finally:
         win._settings_reset_in_progress = True
         win.close()

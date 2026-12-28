@@ -995,8 +995,10 @@ def _recheck_occupied_unresolved(entry):
         return False
     src_dir_state, _ = _lstat_state(entry.source_dir)
     dst_dir_state, _ = _lstat_state(entry.dest_dir)
+    src_dir_ok = os.path.isdir(entry.source_dir)
+    dest_absent = not _path_maybe_exists(entry.dest_dir)
     dirs_ok = (
-        os.path.isdir(entry.source_dir)
+        src_dir_ok
         and os.path.isdir(entry.dest_dir)
         and not _is_symlink_or_reparse(entry.dest_dir)
     )
@@ -1022,32 +1024,32 @@ def _recheck_occupied_unresolved(entry):
                     and not _pair_eviction_blocker(entry, dst, src)):
                 cleared = True
                 continue
-            if dirs_ok:
-                fp = entry.fingerprints.get(dst)
-                bindings_ok = (
-                    _validate_dir_binding(dst, entry.dest_dir, forbid_root_link=True) is None
-                    and _validate_dir_binding(src, entry.source_root_for(src)) is None
-                    and _is_valid_fp(fp)
-                )
-                if (bindings_ok
-                        and not _path_maybe_exists(src)
-                        and os.path.lexists(dst)
-                        and _is_regular_non_symlink(dst)
-                        and _matches_fingerprint(dst, fp)):
-                    cleared = True
-                    continue
-                if (bindings_ok
-                        and (entry.state == 'in_progress'
-                             or (entry.state == 'undoing' and dst in entry.undo_attempted)
-                             or (entry.state == 'committed'
-                                 and u.get('reason') == 'original path occupied while verified destination survives'))
-                        and not _path_maybe_exists(dst)
-                        and os.path.lexists(src)
-                        and _is_regular_non_symlink(src)
-                        and _matches_fingerprint(src, fp)):
-                    removed_dst_keys.add(os.path.normcase(os.path.abspath(dst)))
-                    cleared = True
-                    continue
+            fp = entry.fingerprints.get(dst)
+            src_ok = _validate_dir_binding(src, entry.source_root_for(src)) is None and _is_valid_fp(fp)
+            dst_ok = dirs_ok and _validate_dir_binding(dst, entry.dest_dir, forbid_root_link=True) is None
+            if (dst_ok and src_ok
+                    and not _path_maybe_exists(src)
+                    and os.path.lexists(dst)
+                    and _is_regular_non_symlink(dst)
+                    and _matches_fingerprint(dst, fp)):
+                cleared = True
+                continue
+            dst_absent_ok = dst_ok or (
+                src_dir_ok and dest_absent and _lexically_within(dst, entry.dest_dir)
+                and '..' not in dst.replace('\\', '/').split('/')
+            )
+            if (src_ok and dst_absent_ok
+                    and (entry.state == 'in_progress'
+                         or (entry.state == 'undoing' and dst in entry.undo_attempted)
+                         or (entry.state == 'committed'
+                             and u.get('reason') == 'original path occupied while verified destination survives'))
+                    and not _path_maybe_exists(dst)
+                    and os.path.lexists(src)
+                    and _is_regular_non_symlink(src)
+                    and _matches_fingerprint(src, fp)):
+                removed_dst_keys.add(os.path.normcase(os.path.abspath(dst)))
+                cleared = True
+                continue
         remaining.append(u)
     if removed_dst_keys:
         if entry.state != 'committed':
@@ -1080,20 +1082,20 @@ def _reconcile_classify_entry(entry):
     if os.path.lexists(entry.dest_dir) and _is_symlink_or_reparse(entry.dest_dir):
         dir_err = 'symlink/reparse at dest_dir "%s"' % entry.dest_dir
     elif not os.path.isdir(entry.source_dir) or not os.path.isdir(entry.dest_dir):
-        if (os.path.isdir(entry.source_dir)
-                and not _path_maybe_exists(entry.dest_dir)
-                and not entry.unresolved
-                and not (entry.copied_dictionary
-                         and entry.copied_dictionary.get('path')
-                         and _path_maybe_exists(entry.copied_dictionary['path']))
-                and all(
-                    (entry.state == 'in_progress'
-                     or (entry.state == 'undoing' and dst in entry.undo_attempted))
-                    and _validate_dir_binding(src, entry.source_root_for(src)) is None
-                    and _matches_fingerprint(src, entry.fingerprints.get(dst))
-                    for dst, src in entry
-                )):
-            return False, notices
+        if os.path.isdir(entry.source_dir) and not _path_maybe_exists(entry.dest_dir):
+            _recheck_occupied_unresolved(entry)
+            if (not entry.unresolved
+                    and not (entry.copied_dictionary
+                             and entry.copied_dictionary.get('path')
+                             and _path_maybe_exists(entry.copied_dictionary['path']))
+                    and all(
+                        (entry.state == 'in_progress'
+                         or (entry.state == 'undoing' and dst in entry.undo_attempted))
+                        and _validate_dir_binding(src, entry.source_root_for(src)) is None
+                        and _matches_fingerprint(src, entry.fingerprints.get(dst))
+                        for dst, src in entry
+                    )):
+                return False, notices
         dir_err = 'missing source_dir or dest_dir'
     if dir_err is None and entry.copied_dictionary is not None:
         dict_err = _validate_copied_dict_live(
