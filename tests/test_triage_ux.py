@@ -506,3 +506,192 @@ def test_failed_wal_checkpoint_leaves_prior_wal_intact(tmp_path, monkeypatch):
     finally:
         win._settings_reset_in_progress = True
         win.close()
+
+
+# ---------------------------------------------------------------------------
+# Regression tests for Codex L3 review findings (#1, #2, #4, #5, #6)
+# ---------------------------------------------------------------------------
+
+def test_startup_recovery_keeps_owned_dict_when_all_pairs_reverted(tmp_path, monkeypatch):
+    root = tmp_path / 'photos'
+    dest = root.with_name('photos_good')
+    (src,) = _make_images(root, 'a.png')
+    fp = _fp(src)
+    dest.mkdir()
+    dst = dest / 'a.png'
+    dict_path = dest / 'classes.txt'
+    dict_data = b'car\n'
+    dict_path.write_bytes(dict_data)
+
+    settings_file = tmp_path / '.labelImgSettings.pkl'
+    settings_file.write_bytes(pickle.dumps({
+        SETTING_CLASSIFY_HISTORY: [{
+            'state': 'in_progress',
+            'moves': [[str(dst), str(src)]],
+            'target': 'good',
+            'source_dir': str(root),
+            'dest_dir': str(dest),
+            'src_roots': {str(src): str(root)},
+            'image_count': 1,
+            'image_destinations': [str(dst)],
+            'fingerprints': {str(dst): fp},
+            'undo_attempted': [],
+            'unresolved': [],
+            'copied_dictionary': {
+                'path': str(dict_path),
+                'sha256': hashlib.sha256(dict_data).hexdigest(),
+                'size': len(dict_data),
+                'dict_owned': True,
+            },
+        }],
+    }))
+
+    win = _open_with_settings(tmp_path, root, monkeypatch)
+    try:
+        assert not win.classify_history
+        assert dict_path.read_bytes() == dict_data
+        assert any(
+            'Kept copied dictionary' in n and 'startup recovery' in n
+            for n in win._classify_startup_notices
+        )
+    finally:
+        win.dirty = False
+        win.close()
+
+
+def test_undo_with_only_sidecar_pair_does_not_insert_sidecar_into_image_list(tmp_path, open_session):
+    root = tmp_path / 'photos'
+    a, b = _make_images(root, 'a.png', 'b.png')
+    xml = a.with_suffix('.xml')
+    _voc_file(xml, a, 'car')
+    session = open_session(root, root)
+    win = session.window
+    _select(win, a)
+    win.classify_current_image('good')
+
+    dest_xml = root.with_name('photos_good') / 'a.xml'
+    dest_png = root.with_name('photos_good') / 'a.png'
+    assert dest_xml.is_file() and dest_png.is_file()
+
+    # Simulate history where only the sidecar pair remains to be undone.
+    moves = win.classify_history[-1]
+    moves[:] = [(str(dest_xml), str(xml))]
+    win._persist_classify_history(win.classify_history)
+
+    win.undo_classify()
+    assert xml.is_file()
+    assert str(xml) not in win.m_img_list
+    assert win.file_path != str(xml)
+    assert win.file_path == str(b)
+    assert 'label file(s)' in win.statusBar().currentMessage()
+
+
+@pytest.mark.parametrize('fmt', [FORMAT_PASCALVOC, FORMAT_YOLO, FORMAT_COCO])
+def test_subpixel_box_crossing_int_boundary_rejected_all_formats(tmp_path, open_session, fmt):
+    from libs.shape import Shape
+    from PyQt5.QtCore import QPointF
+
+    root = tmp_path / 'photos'
+    (a,) = _make_images(root, 'a.png')
+    session = open_session(root, root)
+    win = session.window
+    _select(win, a, fmt)
+
+    shape = Shape(label='thin')
+    for x, y in [(0.8, 10.0), (1.2, 10.0), (1.2, 20.0), (0.8, 20.0)]:
+        shape.add_point(QPointF(x, y))
+    shape.close()
+    win.add_label(shape)
+    win.canvas.load_shapes([shape])
+    win.set_dirty()
+
+    target = str(tmp_path / ('out.json' if fmt == FORMAT_COCO else ('out.txt' if fmt == FORMAT_YOLO else 'out.xml')))
+    assert win.save_labels(target) is False
+    assert session.errors and 'smaller than one pixel' in session.errors[-1][1]
+
+
+@pytest.mark.parametrize('order', ['unverified-first', 'verified-first'])
+def test_batch_classify_refuses_mixing_unverified_and_verified_yolo_labels(
+    tmp_path, open_session, monkeypatch, order
+):
+    root = tmp_path / 'photos'
+    a, b = _make_images(root, 's1/a.png', 's2/b.png')
+    (root / 's1' / 'classes.txt').write_bytes(b'cat\n')
+    (root / 's1' / 'a.txt').write_bytes(b'0 0.5 0.5 0.4 0.4\n')
+    # s2/b.txt has no s2/classes.txt -> unverified non-empty YOLO label.
+    (root / 's2' / 'b.txt').write_bytes(b'0 0.5 0.5 0.4 0.4\n')
+
+    session = open_session(root, root)
+    win = session.window
+    monkeypatch.setattr(win, '_confirm_shared_sidecar_move', lambda *_a: True)
+    selection = [b, a] if order == 'unverified-first' else [a, b]
+    _select_rows(win, selection)
+    win.classify_current_image('good')
+
+    assert a.is_file() and b.is_file()
+    assert not root.with_name('photos_good').exists()
+    assert session.errors and 'Cannot mix unverified YOLO label(s)' in session.errors[-1][1]
+
+
+def test_dict_write_error_with_failed_cleanup_retains_wal_ownership(tmp_path, monkeypatch):
+    import builtins
+
+    root = tmp_path / 'photos'
+    (a,) = _make_images(root, 'a.png')
+    (root / 'classes.txt').write_bytes(b'cat\n')
+    (root / 'a.txt').write_bytes(b'0 0.5 0.5 0.4 0.4\n')
+
+    win = _open_with_settings(tmp_path, root, monkeypatch)
+    try:
+        dest_dict = root.with_name('photos_good') / 'classes.txt'
+        real_open = builtins.open
+        real_remove = os.remove
+        errors = []
+        monkeypatch.setattr(win, 'error_message', lambda t, m: errors.append((t, m)))
+
+        class _FailingDictWriter:
+            def __init__(self, real_fh):
+                self._fh = real_fh
+
+            def fileno(self):
+                return self._fh.fileno()
+
+            def write(self, _data):
+                raise OSError('disk full during dict write')
+
+            def flush(self):
+                return self._fh.flush()
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return self._fh.__exit__(exc_type, exc, tb)
+
+        def patched_open(path, mode='r', *args, **kwargs):
+            if mode == 'xb' and os.path.normcase(os.path.abspath(str(path))) == os.path.normcase(os.path.abspath(str(dest_dict))):
+                return _FailingDictWriter(real_open(path, mode, *args, **kwargs))
+            return real_open(path, mode, *args, **kwargs)
+
+        def patched_remove(path, *args, **kwargs):
+            if os.path.normcase(os.path.abspath(str(path))) == os.path.normcase(os.path.abspath(str(dest_dict))):
+                raise PermissionError('locked partial dict')
+            return real_remove(path, *args, **kwargs)
+
+        monkeypatch.setattr(builtins, 'open', patched_open)
+        monkeypatch.setattr(os, 'remove', patched_remove)
+
+        win.classify_current_image('good')
+
+        assert a.is_file()
+        assert len(win.classify_history) == 1
+        entry = win.classify_history[0]
+        assert entry.state == 'in_progress'
+        assert entry.copied_dictionary is not None
+        assert entry.copied_dictionary['dict_owned'] is True
+        persisted = pickle.loads((tmp_path / '.labelImgSettings.pkl').read_bytes())
+        assert persisted[SETTING_CLASSIFY_HISTORY][0]['copied_dictionary']['dict_owned'] is True
+        assert errors and 'Classify halted' in errors[-1][0]
+    finally:
+        win._settings_reset_in_progress = True
+        win.close()

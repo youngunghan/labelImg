@@ -2469,7 +2469,8 @@ class MainWindow(QMainWindow, WindowMixin):
                 'Box "%s" must have finite coordinates.' % shape.label, autosave)
         x_min, y_min, x_max, y_max = LabelFile.convert_points_to_bnd_box(pts)
         width, height = x_max - x_min, y_max - y_min
-        if width < 1 or height < 1:
+        raw_w, raw_h = bounds[2] - bounds[0], bounds[3] - bounds[1]
+        if width < 1 or height < 1 or raw_w < 1 or raw_h < 1:
             reason = 'in this format'
             if width < 1 <= x_max - int(bounds[0]) or height < 1 <= y_max - int(bounds[1]):
                 reason = 'after this format clamps it at the image edge'
@@ -2539,7 +2540,8 @@ class MainWindow(QMainWindow, WindowMixin):
                     x_min, y_min, x_max, y_max = LabelFile.convert_points_to_bnd_box(
                         data['points'], preserve_positive_edge=self.label_file_format == LabelFileFormat.YOLO)
                 width, height = x_max - x_min, y_max - y_min
-                if width < 1 or height < 1:
+                raw_w, raw_h = bounds[2] - bounds[0], bounds[3] - bounds[1]
+                if width < 1 or height < 1 or raw_w < 1 or raw_h < 1:
                     self.shapes_to_items[shape].setCheckState(Qt.Checked)
                     self.canvas.select_shape(shape)
                     return self._annotation_save_error(
@@ -3766,9 +3768,12 @@ class MainWindow(QMainWindow, WindowMixin):
                     entry.state = 'committed'
                     loaded.append(entry)
                 else:
-                    dict_note = _cleanup_classify_dictionary(entry, restored=True)
-                    if dict_note:
-                        notices.append(dict_note)
+                    dict_path = entry.copied_dictionary.get('path', '') if entry.copied_dictionary else ''
+                    if dict_path and os.path.lexists(dict_path):
+                        notices.append(
+                            'Kept copied dictionary at "%s" after startup recovery (remove manually if unused).'
+                            % dict_path
+                        )
             else:
                 if entry.unresolved:
                     for u in entry.unresolved:
@@ -3935,6 +3940,7 @@ class MainWindow(QMainWindow, WindowMixin):
         warnings = []
         chosen_dict = None
         chosen_classes = None
+        unverified_yolo_labels = []
         dest_dict_path = os.path.join(dest_dir, 'classes.txt')
         dest_exists = os.path.lexists(dest_dict_path)
 
@@ -3947,6 +3953,8 @@ class MainWindow(QMainWindow, WindowMixin):
             if dict_warn:
                 warnings.append(dict_warn)
             if dict_copy is None:
+                if not dest_exists and dict_warn:
+                    unverified_yolo_labels.append(yolo_path)
                 continue
             src_dict_path = os.path.join(os.path.dirname(os.path.realpath(yolo_path)), 'classes.txt')
             _, src_classes = _read_classify_dictionary(src_dict_path)
@@ -3971,6 +3979,12 @@ class MainWindow(QMainWindow, WindowMixin):
                                     '(differs from "%s"). Classify subdirectories separately.'
                                     % (yolo_path, src_dict_path)
                                 )
+        if chosen_dict is not None and unverified_yolo_labels:
+            raise ValueError(
+                'Cannot mix unverified YOLO label(s) (%s) with copied classes.txt in the same batch. '
+                'Repair or classify those images separately.'
+                % ', '.join(os.path.basename(p) for p in unverified_yolo_labels)
+            )
         return chosen_dict, warnings
 
     def _reconcile_after_halted_or_partial_classify(self, src_images, first_idx, active_discarded):
@@ -4238,8 +4252,25 @@ class MainWindow(QMainWindow, WindowMixin):
                 if created_dict:
                     try:
                         os.remove(dict_path)
-                    except OSError:
-                        pass
+                    except OSError as rm_err:
+                        moves.copied_dictionary['dict_owned'] = True
+                        if dict_identity is not None:
+                            moves.copied_dictionary['_identity'] = dict_identity
+                        moves.state = 'in_progress'
+                        wal_note = ''
+                        try:
+                            self._persist_classify_history(self.classify_history)
+                        except Exception as wal_err:
+                            wal_note = ' Journal update failed: %s.' % wal_err
+                        self.error_message('Classify halted', escape(
+                            'Failed to write "%s": %s\n'
+                            'Could not remove partial dictionary (%s). '
+                            'Journal entry retained in_progress with ownership of "%s".%s'
+                            % (dict_path, error, rm_err, dict_path, wal_note),
+                            quote=False,
+                        ))
+                        self._update_triage_stats()
+                        return
                 self.classify_history = [m for m in self.classify_history if m is not moves]
                 try:
                     self._persist_classify_history(self.classify_history)
@@ -4447,8 +4478,6 @@ class MainWindow(QMainWindow, WindowMixin):
             self.error_message('Undo failed', 'No recoverable files recorded in classify history.')
             return
 
-        image_dest, image_original = moves[0]
-
         def preflight():
             if _chain_has_symlink_or_reparse(moves.source_dir) is not None:
                 raise OSError('Symlink or reparse point in source directory: %s' % moves.source_dir)
@@ -4525,14 +4554,13 @@ class MainWindow(QMainWindow, WindowMixin):
             src for dst, src in moves
             if dst in img_dest_set and _classify_move_restored(dst, src, moves.fingerprints.get(dst))
         ]
-        preserve_curr = self.dirty
 
         if failure is not None:
             if self.last_open_dir and restored_images:
                 self._insert_images_into_list(
                     restored_images,
                     preferred_path=restored_images[0],
-                    preserve_current=preserve_curr,
+                    preserve_current=False,
                 )
             self.error_message('Undo failed', escape(
                 'Could not fully restore: %s\n'
@@ -4557,17 +4585,19 @@ class MainWindow(QMainWindow, WindowMixin):
             wal_warning = 'Warning: could not update classify journal after undo: %s' % error
 
         dictionary_note = _cleanup_classify_dictionary(moves, restored=True)
-        if self.last_open_dir:
+        if self.last_open_dir and restored_images:
             self._insert_images_into_list(
-                restored_images or [image_original],
-                preferred_path=(restored_images[0] if restored_images else image_original),
-                preserve_current=preserve_curr,
+                restored_images,
+                preferred_path=restored_images[0],
+                preserve_current=False,
             )
         self._update_triage_stats()
         if len(restored_images) > 1:
             msg = 'Undo: restored %d images' % len(restored_images)
+        elif restored_images:
+            msg = 'Undo: restored %s' % os.path.basename(restored_images[0])
         else:
-            msg = 'Undo: restored %s' % os.path.basename(restored_images[0] if restored_images else image_original)
+            msg = 'Undo: restored %d label file(s)' % len(restored_originals)
         self.status(' '.join(filter(None, (msg, dictionary_note, wal_warning))))
 
     def create_classify_actions(self):
