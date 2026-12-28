@@ -109,6 +109,8 @@ class Canvas(QWidget):
     def set_create_shape_type(self, shape_type):
         if shape_type not in (Shape.RECT, Shape.POLYGON, Shape.POINT):
             raise ValueError('Unsupported shape type for creation: %r' % (shape_type,))
+        if self.current is not None and self.current.shape_type != shape_type:
+            self.cancel_drawing()
         self.create_shape_type = shape_type
 
     def set_prompt_mode(self, enabled):
@@ -448,7 +450,7 @@ class Canvas(QWidget):
                 self.drawingPolygon.emit(True)
                 self.update()
             return
-        if self.current and self.current.reach_max_points() is False:
+        if self.current and self.current.shape_type == Shape.RECT and self.current.reach_max_points() is False:
             init_pos = self.current[0]
             min_x = init_pos.x()
             min_y = init_pos.y()

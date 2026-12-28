@@ -1466,10 +1466,10 @@ class MainWindow(QMainWindow, WindowMixin):
     def create_shape(self, shape_type=Shape.RECT):
         self.canvas.set_create_shape_type(shape_type)
         self.canvas.set_editing(False)
+        self.actions.createPolygon.setEnabled(False)
+        self.actions.createPoint.setEnabled(False)
         if self.beginner():
             self.actions.create.setEnabled(False)
-            self.actions.createPolygon.setEnabled(False)
-            self.actions.createPoint.setEnabled(False)
         else:
             self.actions.createMode.setEnabled(False)
             self.actions.editMode.setEnabled(True)
@@ -1477,7 +1477,14 @@ class MainWindow(QMainWindow, WindowMixin):
     def toggle_drawing_sensitive(self, drawing=True):
         """In the middle of drawing, toggling between modes should be disabled."""
         self.actions.editMode.setEnabled(not drawing)
-        if not drawing:
+        if drawing:
+            self.actions.createPolygon.setEnabled(False)
+            self.actions.createPoint.setEnabled(False)
+            if self.beginner():
+                self.actions.create.setEnabled(False)
+            else:
+                self.actions.createMode.setEnabled(False)
+        else:
             if self.beginner():
                 # Cancel creation.
                 print('Cancel creation.')

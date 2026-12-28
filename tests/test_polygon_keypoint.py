@@ -199,6 +199,12 @@ def test_is_simple_polygon_invariants():
     crossing = [(0, 0), (20, 0), (20, 20), (5, -5), (0, 20)]
     assert polygon_area(crossing) > 10.0
     assert not is_simple_polygon(crossing)
+    # Extreme-aspect self-intersecting polygons where scaled float _orient underflows to 0
+    extreme_crossing = [(2e199, -1e-200), (1e200, 0.0), (0.0, 4e-200), (8e199, 5e-200)]
+    assert not is_simple_polygon(extreme_crossing, min_area=0.0)
+    extreme_crossing_large = [(2e199, -1e-200), (1e200, 0.0), (0.0, 2e-199), (8e199, 5e-200)]
+    assert polygon_area(extreme_crossing_large) >= 0.5
+    assert not is_simple_polygon(extreme_crossing_large)
     # Oversized int
     assert not is_simple_polygon([(0, 0), (10**400, 0), (0, 10)])
 
@@ -802,14 +808,27 @@ def test_sam_prompt_overlay_seam_and_mainwindow_guards(dataset, open_session, mo
     assert canvas.prompt_preview_shape is None
     assert ('cancel',) in events
 
-    # Advanced mode: set_create_mode exits prompt_mode & drawing mid-polygon restores createMode
+    # Advanced mode: creating a polygon disables createMode/createPolygon/createPoint during draft
     w.toggle_advanced_mode(True)
     w.create_shape(Shape.POLYGON)
     canvas.mousePressEvent(_mouse_event(QEvent.MouseButtonPress, canvas, 20, 20))
+    assert not w.actions.createMode.isEnabled()
+    assert not w.actions.createPolygon.isEnabled()
+    assert not w.actions.createPoint.isEnabled()
     canvas.set_prompt_mode(True)
     assert w.actions.createMode.isEnabled()
+    assert w.actions.createPolygon.isEnabled()
+    assert w.actions.createPoint.isEnabled()
     events.clear()
     w.set_create_mode()
     assert not canvas.prompt_mode
     assert ('cancel',) in events
     assert w.label_file_format == LabelFileFormat.COCO
+
+    # Switching create_shape_type mid-draft cancels mismatched draft instead of corrupting it
+    canvas.set_create_shape_type(Shape.POLYGON)
+    canvas.set_editing(False)
+    canvas.mousePressEvent(_mouse_event(QEvent.MouseButtonPress, canvas, 15, 15))
+    assert canvas.current is not None and canvas.current.shape_type == Shape.POLYGON
+    canvas.set_create_shape_type(Shape.RECT)
+    assert canvas.current is None

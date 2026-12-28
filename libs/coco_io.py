@@ -8,6 +8,7 @@ import stat
 import sys
 from copy import copy
 from dataclasses import dataclass
+from fractions import Fraction
 from typing import Callable, Optional
 
 from libs.atomic_io import atomic_write_bytes
@@ -195,21 +196,22 @@ _shoelace_area = polygon_area
 
 
 def _orient(a, b, c):
-    ux, uy = b[0] - a[0], b[1] - a[1]
-    vx, vy = c[0] - a[0], c[1] - a[1]
-    scale = max(abs(ux), abs(uy), abs(vx), abs(vy))
-    if scale == 0.0:
-        return 0
-    if not math.isfinite(scale):
-        return 0
-    ux /= scale
-    uy /= scale
-    vx /= scale
-    vy /= scale
-    cross = ux * vy - uy * vx
-    if cross > 0.0:
+    ax, ay = a
+    bx, by = b
+    cx, cy = c
+    ux, uy = bx - ax, by - ay
+    vx, vy = cx - ax, cy - ay
+    det = ux * vy - uy * vx
+    bound = (abs(ux * vy) + abs(uy * vx)) * 1e-12
+    if math.isfinite(det) and math.isfinite(bound) and abs(det) > bound:
+        return 1 if det > 0.0 else -1
+    # Exact arithmetic fallback prevents float underflow/overflow/cancellation.
+    fux, fuy = Fraction(bx) - Fraction(ax), Fraction(by) - Fraction(ay)
+    fvx, fvy = Fraction(cx) - Fraction(ax), Fraction(cy) - Fraction(ay)
+    exact = fux * fvy - fuy * fvx
+    if exact > 0:
         return 1
-    if cross < 0.0:
+    if exact < 0:
         return -1
     return 0
 
