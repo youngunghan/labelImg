@@ -3074,3 +3074,91 @@ def test_dict_write_cleanup_and_post_persist_failure_retains_durable_ownership_o
     finally:
         win2._settings_reset_in_progress = True
         win2.close()
+
+
+# ---------------------------------------------------------------------------
+# Regression tests for Codex L3 review round 30
+# ---------------------------------------------------------------------------
+
+def test_dict_create_checkpoint_remove_and_retry_persist_all_fail_retains_ownership_on_restart(tmp_path, monkeypatch):
+    root = tmp_path / 'photos'
+    (a,) = _make_images(root, 'a.png')
+    (root / 'classes.txt').write_bytes(b'cat\n')
+    (root / 'a.txt').write_bytes(b'0 0.5 0.5 0.4 0.4\n')
+    dest_dict = root.with_name('photos_good') / 'classes.txt'
+
+    win = _open_with_settings(tmp_path, root, monkeypatch)
+    try:
+        real_remove = os.remove
+        real_persist = win._persist_classify_history
+        errors = []
+        monkeypatch.setattr(win, 'error_message', lambda t, m: errors.append((t, m)))
+
+        dict_key = os.path.normcase(os.path.abspath(str(dest_dict)))
+
+        def patched_remove(path, *args, **kwargs):
+            if os.path.normcase(os.path.abspath(str(path))) == dict_key:
+                raise PermissionError('locked empty dict')
+            return real_remove(path, *args, **kwargs)
+
+        persist_calls = {'n': 0}
+
+        def fail_after_initial(hist):
+            persist_calls['n'] += 1
+            if persist_calls['n'] >= 2:
+                raise OSError('journal disk full')
+            return real_persist(hist)
+
+        monkeypatch.setattr(os, 'remove', patched_remove)
+        monkeypatch.setattr(win, '_persist_classify_history', fail_after_initial)
+
+        win.classify_current_image('good')
+        assert a.is_file()
+        assert dest_dict.is_file()
+        assert dest_dict.read_bytes() == b''
+        assert persist_calls['n'] >= 2
+        assert errors
+    finally:
+        win._settings_reset_in_progress = True
+        win.close()
+
+    monkeypatch.setattr(os, 'remove', real_remove)
+    win2 = _open_with_settings(tmp_path, root, monkeypatch)
+    try:
+        assert len(win2.classify_history) == 1
+        assert win2.classify_history[0].state == 'in_progress'
+        assert win2.classify_history[0].copied_dictionary['dict_owned'] is True
+        assert list(win2.classify_history[0]) == []
+        assert dest_dict.is_file()
+    finally:
+        win2._settings_reset_in_progress = True
+        win2.close()
+
+
+def test_batch_yolo_dict_validation_uses_copy_snapshot_not_reread(tmp_path, open_session, monkeypatch):
+    root = tmp_path / 'photos'
+    a, b = _make_images(root, 's1/a.png', 's2/b.png')
+    s1_dict = root / 's1' / 'classes.txt'
+    s1_dict.write_bytes(b'cat\n')
+    (root / 's1' / 'a.txt').write_bytes(b'0 0.5 0.5 0.4 0.4\n')
+    (root / 's2' / 'classes.txt').write_bytes(b'dog\n')
+    (root / 's2' / 'b.txt').write_bytes(b'0 0.5 0.5 0.4 0.4\n')
+
+    real_classify_dict = limg._classify_yolo_dictionary
+
+    def mutate_s1_after_read(label_path, dest_dir, image):
+        res = real_classify_dict(label_path, dest_dir, image)
+        if os.path.normcase(os.path.abspath(str(label_path))) == os.path.normcase(os.path.abspath(str(root / 's1' / 'a.txt'))):
+            s1_dict.write_bytes(b'dog\n')
+        return res
+
+    monkeypatch.setattr(limg, '_classify_yolo_dictionary', mutate_s1_after_read)
+    session = open_session(root, root)
+    win = session.window
+    monkeypatch.setattr(win, '_confirm_shared_sidecar_move', lambda *_a: True)
+    _select_rows(win, [a, b])
+    win.classify_current_image('good')
+
+    assert a.is_file() and b.is_file()
+    assert not root.with_name('photos_good').exists()
+    assert session.errors and 'Incompatible YOLO class dictionaries' in session.errors[0][1]

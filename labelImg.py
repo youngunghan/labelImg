@@ -767,13 +767,17 @@ class _ClassifyMoves(list):
         )
 
 
+def _parse_classify_dictionary_bytes(data):
+    text = data.decode('utf-8-sig').replace('\r\n', '\n').replace('\r', '\n')
+    return parse_yolo_classes(text)
+
+
 def _read_classify_dictionary(path):
     if not os.path.isfile(path):
         raise OSError('Not a readable file: %s' % path)
     with open(path, 'rb') as source:
         data = source.read()
-    text = data.decode('utf-8-sig').replace('\r\n', '\n').replace('\r', '\n')
-    return data, parse_yolo_classes(text)
+    return data, _parse_classify_dictionary_bytes(data)
 
 
 def _possible_yolo_orphan(directory):
@@ -4336,7 +4340,7 @@ class MainWindow(QMainWindow, WindowMixin):
                     unverified_yolo_labels.append(yolo_path)
                 continue
             src_dict_path = os.path.join(os.path.dirname(os.path.realpath(yolo_path)), 'classes.txt')
-            _, src_classes = _read_classify_dictionary(src_dict_path)
+            src_classes = _parse_classify_dictionary_bytes(dict_copy[1])
             if not dest_exists:
                 if chosen_dict is None:
                     chosen_dict = dict_copy
@@ -4592,7 +4596,7 @@ class MainWindow(QMainWindow, WindowMixin):
                 'path': dict_path,
                 'sha256': hashlib.sha256(dict_data).hexdigest(),
                 'size': len(dict_data),
-                'dict_owned': False,
+                'dict_owned': True,
             }
 
         # 8. Unconditional initial in_progress WAL checkpoint BEFORE any dict create or move.
