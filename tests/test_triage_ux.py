@@ -1875,3 +1875,98 @@ def test_reconciled_batch_preserves_excluded_dirty_active_image_on_undo(tmp_path
     finally:
         win._settings_reset_in_progress = True
         win.close()
+
+
+# ---------------------------------------------------------------------------
+# Regression tests for Codex L3 review round 15 (findings #1-#3)
+# ---------------------------------------------------------------------------
+
+def test_move_file_exclusive_preserves_dst_when_src_vanishes_on_unlink(tmp_path, monkeypatch):
+    src = tmp_path / 'src.bin'
+    dst = tmp_path / 'dst.bin'
+    src.write_bytes(b'only-copy')
+    real_unlink = os.unlink
+
+    def vanish_src_before_unlink(path):
+        if os.path.normcase(os.path.abspath(str(path))) == os.path.normcase(os.path.abspath(str(src))):
+            real_unlink(path)
+            raise FileNotFoundError('src vanished')
+        return real_unlink(path)
+
+    monkeypatch.setattr(os, 'unlink', vanish_src_before_unlink)
+    with pytest.raises(limg._MoveHaltError):
+        limg._move_file_exclusive(str(src), str(dst))
+    assert dst.read_bytes() == b'only-copy'
+
+
+def test_from_record_canonicalizes_case_and_undo_updates_list(tmp_path, monkeypatch):
+    root = tmp_path / 'photos'
+    dest = root.with_name('photos_good')
+    (a,) = _make_images(root, 'a.png')
+    a_bytes = a.read_bytes()
+    a_fp = _fp(a)
+    dest.mkdir()
+    dst_a = dest / 'a.png'
+    dst_a.write_bytes(a_bytes)
+    a.unlink()
+
+    alt_case_dst = str(dst_a).upper()
+    entry = limg._ClassifyMoves.from_record({
+        'state': 'committed',
+        'moves': [[str(dst_a), str(a)]],
+        'target': 'good',
+        'source_dir': str(root),
+        'dest_dir': str(dest),
+        'src_roots': {str(a): str(root)},
+        'image_count': 1,
+        'image_destinations': [alt_case_dst],
+        'fingerprints': {str(dst_a): a_fp},
+        'undo_attempted': [],
+        'unresolved': [],
+        'copied_dictionary': None,
+    })
+    assert entry is not None
+    assert entry.image_destinations == [str(dst_a)]
+
+    win = _open_with_settings(tmp_path, root, monkeypatch)
+    try:
+        win.classify_history = [entry]
+        win.undo_classify()
+        assert a.read_bytes() == a_bytes
+        assert str(a) in win.m_img_list
+        assert not win.classify_history
+    finally:
+        win._settings_reset_in_progress = True
+        win.close()
+
+
+def test_clean_rollback_with_locked_owned_dict_retains_wal_ownership(tmp_path, monkeypatch):
+    root = tmp_path / 'photos'
+    (a,) = _make_images(root, 'a.png')
+    (root / 'classes.txt').write_bytes(b'cat\n')
+    (root / 'a.txt').write_bytes(b'0 0.5 0.5 0.4 0.4\n')
+
+    win = _open_with_settings(tmp_path, root, monkeypatch)
+    try:
+        dest_dict = root.with_name('photos_good') / 'classes.txt'
+        real_remove = os.remove
+        monkeypatch.setattr(limg, '_move_file_exclusive', lambda *_a, **_k: (_ for _ in ()).throw(OSError('boom')))
+
+        def lock_dict_remove(path, *args, **kwargs):
+            if os.path.normcase(os.path.abspath(str(path))) == os.path.normcase(os.path.abspath(str(dest_dict))):
+                raise PermissionError('locked dict')
+            return real_remove(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, 'remove', lock_dict_remove)
+        win.classify_current_image('good')
+
+        assert a.is_file()
+        assert dest_dict.is_file()
+        assert len(win.classify_history) == 1
+        entry = win.classify_history[0]
+        assert entry.state == 'in_progress'
+        assert list(entry) == []
+        assert entry.copied_dictionary['dict_owned'] is True
+    finally:
+        win._settings_reset_in_progress = True
+        win.close()

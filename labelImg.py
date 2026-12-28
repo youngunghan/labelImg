@@ -442,6 +442,21 @@ def _move_file_exclusive(src, dst, expected_fp=None):
                     'Move failed and "%s" was replaced before cleanup; refusing to delete competing file.' % dst
                 )
             try:
+                cur_src = os.lstat(src)
+            except OSError as src_err:
+                raise _MoveHaltError(
+                    'Move failed and source "%s" could not be verified (%s); preserving destination "%s".'
+                    % (src, src_err, dst)
+                ) from src_err
+            if (src_id is None or not src_id[1]
+                    or (os.name == 'nt' and not src_id[0])
+                    or (cur_src.st_dev, cur_src.st_ino) != src_id
+                    or not _matches_fingerprint(src, src_fp)):
+                raise _MoveHaltError(
+                    'Move failed and source "%s" no longer matches original; preserving destination "%s".'
+                    % (src, dst)
+                )
+            try:
                 os.unlink(dst)
             except OSError as cleanup_err:
                 raise _MoveHaltError(
@@ -584,6 +599,7 @@ class _ClassifyMoves(list):
         seen_dst = set()
         seen_src = set()
         dst_to_src = {}
+        dst_key_to_dst = {}
         pairs = []
         fingerprints = {}
         src_roots = dict(raw_src_roots)
@@ -611,6 +627,7 @@ class _ClassifyMoves(list):
             seen_dst.add(dst_key)
             seen_src.add(src_key)
             dst_to_src[dst_key] = src
+            dst_key_to_dst[dst_key] = dst
             pairs.append((dst, src))
             fingerprints[dst] = {'size': fp['size'], 'sha256': fp['sha256']}
 
@@ -639,6 +656,7 @@ class _ClassifyMoves(list):
             return None
         valid_img_exts = _image_extensions()
         seen_img_dests = set()
+        canonical_img_dests = []
         for p in raw_img_dests:
             if not os.path.isabs(p):
                 return None
@@ -650,6 +668,7 @@ class _ClassifyMoves(list):
             if dst_ext not in valid_img_exts or src_ext not in valid_img_exts or dst_ext != src_ext:
                 return None
             seen_img_dests.add(pkey)
+            canonical_img_dests.append(dst_key_to_dst[pkey])
         expected_img_dests = {
             os.path.normcase(os.path.abspath(d))
             for d, s in pairs
@@ -661,6 +680,10 @@ class _ClassifyMoves(list):
         raw_attempted = record.get('undo_attempted', [])
         if not isinstance(raw_attempted, list) or not all(isinstance(p, str) for p in raw_attempted):
             return None
+        canonical_attempted = {
+            dst_key_to_dst.get(os.path.normcase(os.path.abspath(p)), p)
+            for p in raw_attempted
+        }
 
         raw_dict = record.get('copied_dictionary')
         copied_dictionary = None
@@ -713,9 +736,9 @@ class _ClassifyMoves(list):
             dest_dir=dest_dir,
             src_roots=src_roots,
             image_count=image_count,
-            image_destinations=raw_img_dests,
+            image_destinations=canonical_img_dests,
             fingerprints=fingerprints,
-            undo_attempted=set(raw_attempted),
+            undo_attempted=canonical_attempted,
             unresolved=unresolved,
             copied_dictionary=copied_dictionary,
             is_batch=raw_is_batch,
@@ -995,32 +1018,45 @@ def _reconcile_classify_entry(entry):
     return False, notices
 
 
-def _cleanup_classify_dictionary(moves, restored):
+def _cleanup_classify_dictionary_detailed(moves, restored):
+    """Attempt to remove an owned copied classes.txt.
+
+    Returns (notice_message, remove_failed). remove_failed is True only when
+    os.remove actually attempted deletion and failed with OSError.
+    """
     if moves.copied_dictionary is None:
-        return ''
+        return '', False
     path = moves.copied_dictionary.get('path', '')
     if not path or not os.path.lexists(path):
-        return ''
+        return '', False
     if not moves.copied_dictionary.get('dict_owned', False):
-        return 'Kept pre-existing or unowned dictionary at "%s".' % path
+        return 'Kept pre-existing or unowned dictionary at "%s".' % path, False
     if not restored or moves.unresolved:
-        return 'Kept copied dictionary at "%s".' % path
+        return 'Kept copied dictionary at "%s".' % path, False
     live_err = _validate_copied_dict_live(moves.copied_dictionary, moves.dest_dir, moves.all_move_paths())
     if live_err is not None:
-        return 'Kept copied dictionary at "%s": %s' % (path, live_err)
+        return 'Kept copied dictionary at "%s": %s' % (path, live_err), False
     try:
         info = os.lstat(path)
         expected_id = moves.copied_dictionary.get('_identity')
         if (not isinstance(expected_id, (tuple, list)) or len(expected_id) != 2
                 or not expected_id[1] or (os.name == 'nt' and not expected_id[0])
                 or (info.st_dev, info.st_ino) != tuple(expected_id)):
-            return 'Kept copied dictionary at "%s".' % path
+            return 'Kept copied dictionary at "%s".' % path, False
         if _matches_fingerprint(path, moves.copied_dictionary) and not _possible_yolo_orphan(os.path.dirname(path)):
-            os.remove(path)
-            return ''
+            try:
+                os.remove(path)
+            except OSError:
+                return 'Kept copied dictionary at "%s".' % path, True
+            return '', False
     except OSError:
-        pass
-    return 'Kept copied dictionary at "%s".' % path
+        return 'Kept copied dictionary at "%s".' % path, False
+    return 'Kept copied dictionary at "%s".' % path, False
+
+
+def _cleanup_classify_dictionary(moves, restored):
+    note, _failed = _cleanup_classify_dictionary_detailed(moves, restored)
+    return note
 
 
 def read_legacy_voc_path(xml_path):
@@ -4670,9 +4706,20 @@ class MainWindow(QMainWindow, WindowMixin):
                         unresolved.append({'dest': p_dst, 'src': p_src, 'reason': reason})
 
                 if not recoverable and not unresolved:
-                    dictionary_note = _cleanup_classify_dictionary(moves, restored=True)
-                    _cleanup_dest_dir()
-                    self.classify_history = list(prior_history)
+                    dictionary_note, dict_rm_failed = _cleanup_classify_dictionary_detailed(moves, restored=True)
+                    dict_survives = dict_rm_failed or bool(
+                        moves.copied_dictionary
+                        and moves.copied_dictionary.get('dict_owned', False)
+                        and os.path.lexists(moves.copied_dictionary.get('path', ''))
+                    )
+                    if dict_survives:
+                        moves[:] = []
+                        moves.image_destinations = []
+                        moves.image_count = 0
+                        moves.state = 'in_progress'
+                    else:
+                        _cleanup_dest_dir()
+                        self.classify_history = list(prior_history)
                     try:
                         self._persist_classify_history(self.classify_history)
                     except Exception:
@@ -4781,7 +4828,11 @@ class MainWindow(QMainWindow, WindowMixin):
             return
 
         moves = self.classify_history[-1]
-        prev_img_pairs = [(d, s) for d, s in moves if d in set(moves.image_destinations)]
+        img_dest_keys = {os.path.normcase(os.path.abspath(p)) for p in moves.image_destinations}
+        prev_img_pairs = [
+            (d, s) for d, s in moves
+            if os.path.normcase(os.path.abspath(d)) in img_dest_keys
+        ]
 
         def _reinsert_reconciled_images():
             restored_srcs = [
@@ -4972,10 +5023,11 @@ class MainWindow(QMainWindow, WindowMixin):
                 break
 
         # Collect image originals and moved-out destinations for incremental list updates.
-        img_dest_set = set(moves.image_destinations)
+        img_dest_keys = {os.path.normcase(os.path.abspath(p)) for p in moves.image_destinations}
         restored_pairs = [
             (dst, src) for dst, src in moves
-            if dst in img_dest_set and _classify_move_restored(dst, src, moves.fingerprints.get(dst))
+            if os.path.normcase(os.path.abspath(dst)) in img_dest_keys
+            and _classify_move_restored(dst, src, moves.fingerprints.get(dst))
         ]
         removed_dests = [dst for dst, _src in restored_pairs]
         restored_images = [src for _dst, src in restored_pairs]
@@ -5021,9 +5073,18 @@ class MainWindow(QMainWindow, WindowMixin):
             self._update_triage_stats()
             return
 
-        self.classify_history.pop()
         if moves._triage_counted > 0 and moves.target and self.last_open_dir and os.path.normcase(os.path.abspath(moves.source_dir)) == os.path.normcase(os.path.abspath(self.last_open_dir)):
             self._triage_counts[moves.target] = max(0, self._triage_counts.get(moves.target, 0) - moves._triage_counted)
+
+        dictionary_note, dict_rm_failed = _cleanup_classify_dictionary_detailed(moves, restored=True)
+        if dict_rm_failed:
+            moves[:] = []
+            moves.image_destinations = []
+            moves.image_count = 0
+            moves.state = 'in_progress'
+            moves._triage_counted = 0
+        else:
+            self.classify_history.pop()
 
         wal_warning = ''
         try:
@@ -5031,7 +5092,6 @@ class MainWindow(QMainWindow, WindowMixin):
         except Exception as error:
             wal_warning = 'Warning: could not update classify journal after undo: %s' % error
 
-        dictionary_note = _cleanup_classify_dictionary(moves, restored=True)
         _sync_undo_list_views()
         self._update_triage_stats()
         if len(restored_images) > 1:
