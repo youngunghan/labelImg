@@ -1910,8 +1910,7 @@ def test_from_record_canonicalizes_case_and_undo_updates_list(tmp_path, monkeypa
     dst_a.write_bytes(a_bytes)
     a.unlink()
 
-    alt_case_dst = str(dst_a).upper()
-    entry = limg._ClassifyMoves.from_record({
+    base_rec = {
         'state': 'committed',
         'moves': [[str(dst_a), str(a)]],
         'target': 'good',
@@ -1919,14 +1918,23 @@ def test_from_record_canonicalizes_case_and_undo_updates_list(tmp_path, monkeypa
         'dest_dir': str(dest),
         'src_roots': {str(a): str(root)},
         'image_count': 1,
-        'image_destinations': [alt_case_dst],
         'fingerprints': {str(dst_a): a_fp},
         'undo_attempted': [],
         'unresolved': [],
         'copied_dictionary': None,
-    })
+    }
+    dot_dst = os.path.join(str(dest), '.', 'a.png')
+    entry = limg._ClassifyMoves.from_record({**base_rec, 'image_destinations': [dot_dst]})
     assert entry is not None
     assert entry.image_destinations == [str(dst_a)]
+
+    alt_case_dst = str(dst_a).upper()
+    case_entry = limg._ClassifyMoves.from_record({**base_rec, 'image_destinations': [alt_case_dst]})
+    if os.path.normcase(alt_case_dst) == os.path.normcase(str(dst_a)):
+        assert case_entry is not None
+        assert case_entry.image_destinations == [str(dst_a)]
+    else:
+        assert case_entry is None
 
     win = _open_with_settings(tmp_path, root, monkeypatch)
     try:
@@ -1935,6 +1943,65 @@ def test_from_record_canonicalizes_case_and_undo_updates_list(tmp_path, monkeypa
         assert a.read_bytes() == a_bytes
         assert str(a) in win.m_img_list
         assert not win.classify_history
+    finally:
+        win._settings_reset_in_progress = True
+        win.close()
+
+
+def test_undoing_last_pair_with_owned_dict_transitions_to_in_progress(tmp_path, monkeypatch):
+    root = tmp_path / 'photos'
+    dest = root.with_name('photos_good')
+    (a,) = _make_images(root, 'a.png')
+    a_bytes = a.read_bytes()
+    a_fp = _fp(a)
+    dest.mkdir()
+    dst_a = dest / 'a.png'
+    dst_a.write_bytes(a_bytes)
+    dict_path = dest / 'classes.txt'
+    dict_data = b'cat\n'
+    dict_path.write_bytes(dict_data)
+    st = os.lstat(dict_path)
+
+    settings_file = tmp_path / '.labelImgSettings.pkl'
+    settings_file.write_bytes(pickle.dumps({
+        SETTING_CLASSIFY_HISTORY: [{
+            'state': 'undoing',
+            'moves': [[str(dst_a), str(a)]],
+            'target': 'good',
+            'source_dir': str(root),
+            'dest_dir': str(dest),
+            'src_roots': {str(a): str(root)},
+            'image_count': 1,
+            'image_destinations': [str(dst_a)],
+            'fingerprints': {str(dst_a): a_fp},
+            'undo_attempted': [str(dst_a)],
+            'unresolved': [{
+                'dest': str(dst_a),
+                'src': str(a),
+                'reason': 'both source and destination exist (non-destructive retention)',
+            }],
+            'copied_dictionary': {
+                'path': str(dict_path),
+                'sha256': hashlib.sha256(dict_data).hexdigest(),
+                'size': len(dict_data),
+                'dict_owned': True,
+                'identity': [int(st.st_dev), int(st.st_ino)],
+            },
+        }],
+    }))
+
+    win = _open_with_settings(tmp_path, root, monkeypatch)
+    try:
+        errors = []
+        monkeypatch.setattr(win, 'error_message', lambda t, m: errors.append((t, m)))
+        dst_a.unlink()
+        win.undo_classify()
+        assert errors and 'Undo blocked' in errors[-1][0]
+        assert str(a) in win.m_img_list
+        assert len(win.classify_history) == 1
+        assert win.classify_history[0].state == 'in_progress'
+        persisted = pickle.loads(settings_file.read_bytes())
+        assert limg._ClassifyMoves.from_record(persisted[SETTING_CLASSIFY_HISTORY][0]) is not None
     finally:
         win._settings_reset_in_progress = True
         win.close()

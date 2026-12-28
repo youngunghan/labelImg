@@ -4901,9 +4901,17 @@ class MainWindow(QMainWindow, WindowMixin):
                         self._persist_classify_history(self.classify_history)
                     except Exception:
                         pass
+                    _reinsert_reconciled_images()
                     self._update_triage_stats()
                     self.status('Cleared resolved dictionary recovery entry.')
                     return
+                moves.state = 'in_progress'
+                try:
+                    self._persist_classify_history(self.classify_history)
+                except Exception:
+                    pass
+                _reinsert_reconciled_images()
+                self._update_triage_stats()
                 self.error_message('Undo blocked', escape(
                     'Owned dictionary "%s" remains on disk from an interrupted classification. '
                     'Remove or inspect it manually, then press Ctrl+Z to clear this entry.' % dpath,
