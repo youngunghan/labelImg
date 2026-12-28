@@ -3626,3 +3626,51 @@ def test_from_record_and_cleanup_reject_contradictory_dict_pending_and_owned(tmp
     )
     _note, failed = limg._cleanup_classify_dictionary_detailed(moves, restored=True)
     assert failed is False and dict_path.read_bytes() == dict_data
+
+
+# ---------------------------------------------------------------------------
+# Regression test for Codex L3 review round 36
+# ---------------------------------------------------------------------------
+
+def test_dict_write_failure_persists_dict_only_entry_so_label_edit_does_not_block_undo(tmp_path, open_session, monkeypatch):
+    import builtins
+    root = tmp_path / 'photos'
+    (a,) = _make_images(root, 'a.png')
+    label = root / 'a.txt'
+    label.write_bytes(b'0 0.5 0.5 0.4 0.4\n')
+    (root / 'classes.txt').write_bytes(b'cat\n')
+    dest_dict = root.with_name('photos_good') / 'classes.txt'
+    session = open_session(root, root)
+    win = session.window
+    real_open, real_remove = builtins.open, os.remove
+    dkey = os.path.normcase(os.path.abspath(str(dest_dict)))
+
+    class _FailWrite:
+        def __init__(self, fh):
+            self._fh = fh
+        def fileno(self):
+            return self._fh.fileno()
+        def write(self, _d):
+            raise OSError('disk full')
+        def flush(self):
+            return self._fh.flush()
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return self._fh.__exit__(*a)
+
+    monkeypatch.setattr(builtins, 'open', lambda p, m='r', *a, **k: _FailWrite(real_open(p, m, *a, **k))
+                        if m == 'xb' and os.path.normcase(os.path.abspath(str(p))) == dkey
+                        else real_open(p, m, *a, **k))
+    monkeypatch.setattr(os, 'remove', lambda p, *a, **k: (_ for _ in ()).throw(PermissionError('locked'))
+                        if os.path.normcase(os.path.abspath(str(p))) == dkey
+                        else real_remove(p, *a, **k))
+    win.classify_current_image('good')
+    assert a.is_file() and dest_dict.is_file()
+    assert len(win.classify_history) == 1 and list(win.classify_history[0]) == []
+
+    label.write_bytes(b'0 0.25 0.25 0.2 0.2\n')
+    monkeypatch.setattr(os, 'remove', real_remove)
+    dest_dict.unlink()
+    win.undo_classify()
+    assert not win.classify_history

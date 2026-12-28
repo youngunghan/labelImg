@@ -1194,7 +1194,10 @@ def _cleanup_classify_dictionary_detailed(moves, restored):
         if actual_fp != expected_fp:
             return 'Kept copied dictionary at "%s".' % path, False
         cur_info = os.lstat(path)
-        if not stat.S_ISREG(cur_info.st_mode) or (cur_info.st_dev, cur_info.st_ino) != tuple(expected_id):
+        if (not stat.S_ISREG(cur_info.st_mode)
+                or (cur_info.st_dev, cur_info.st_ino) != tuple(expected_id)
+                or cur_info.st_size != info.st_size
+                or cur_info.st_mtime_ns != info.st_mtime_ns):
             return 'Kept copied dictionary at "%s".' % path, False
         try:
             os.remove(path)
@@ -4851,9 +4854,11 @@ class MainWindow(QMainWindow, WindowMixin):
                                     rm_err = stat_err
                                 if rm_err is None and cur_st2 is not None:
                                     if (not stat.S_ISREG(cur_st2.st_mode)
-                                            or (cur_st2.st_dev, cur_st2.st_ino) != dict_identity):
+                                            or (cur_st2.st_dev, cur_st2.st_ino) != dict_identity
+                                            or cur_st2.st_size != r_st.st_size
+                                            or cur_st2.st_mtime_ns != r_st.st_mtime_ns):
                                         rm_err = OSError(
-                                            'dictionary file identity changed before deletion; refusing to delete'
+                                            'dictionary file identity or content changed before deletion; refusing to delete'
                                         )
                                     else:
                                         try:
@@ -4861,6 +4866,9 @@ class MainWindow(QMainWindow, WindowMixin):
                                         except OSError as del_err:
                                             rm_err = del_err
                     if rm_err is not None:
+                        moves[:] = []
+                        moves.image_destinations = []
+                        moves.image_count = 0
                         if (dict_identity is not None and dict_identity[1]
                                 and (os.name != 'nt' or dict_identity[0])):
                             moves.copied_dictionary['dict_owned'] = True
