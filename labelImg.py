@@ -4781,6 +4781,20 @@ class MainWindow(QMainWindow, WindowMixin):
             return
 
         moves = self.classify_history[-1]
+        prev_img_pairs = [(d, s) for d, s in moves if d in set(moves.image_destinations)]
+
+        def _reinsert_reconciled_images():
+            restored_srcs = [
+                s for d, s in prev_img_pairs
+                if _classify_move_restored(d, s, moves.fingerprints.get(d))
+            ]
+            if self.last_open_dir and restored_srcs:
+                self._insert_images_into_list(
+                    restored_srcs,
+                    preferred_path=restored_srcs[0],
+                    preserve_current=bool(self.file_path is not None),
+                )
+
         if moves.state == 'in_progress':
             prev_state = moves.state
             keep, _notices = _reconcile_classify_entry(moves)
@@ -4790,6 +4804,7 @@ class MainWindow(QMainWindow, WindowMixin):
                     self._persist_classify_history(self.classify_history)
                 except Exception:
                     pass
+                _reinsert_reconciled_images()
                 self._update_triage_stats()
                 self.status('Cleared resolved recovery entry.')
                 return
@@ -4800,6 +4815,7 @@ class MainWindow(QMainWindow, WindowMixin):
                 self.error_message('Undo failed', escape(
                     'Could not persist undo journal before moving files: %s' % error, quote=False))
                 return
+            _reinsert_reconciled_images()
         if moves.unresolved:
             cleared = _recheck_occupied_unresolved(moves)
             if moves.unresolved:
@@ -4821,6 +4837,7 @@ class MainWindow(QMainWindow, WindowMixin):
                     self._persist_classify_history(self.classify_history)
                 except Exception:
                     pass
+                _reinsert_reconciled_images()
                 self._update_triage_stats()
                 self.status('Cleared resolved recovery entry.')
                 return

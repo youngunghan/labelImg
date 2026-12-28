@@ -1323,6 +1323,8 @@ def test_failed_rollback_partial_dest_clears_after_removal(tmp_path, open_sessio
     win.undo_classify()
     assert not win.classify_history
     assert a.read_bytes() == a_bytes
+    assert str(a) in win.m_img_list
+    assert 'Remaining: 2' in win.triage_stats_label.text()
 
 
 def test_move_file_exclusive_refuses_to_delete_replaced_dest(tmp_path, monkeypatch):
@@ -1605,6 +1607,8 @@ def test_failed_rollback_both_missing_clears_when_src_restored(tmp_path, open_se
     win.undo_classify()
     assert not win.classify_history
     assert a.read_bytes() == a_bytes
+    assert str(a) in win.m_img_list
+    assert 'Remaining: 2' in win.triage_stats_label.text()
 
 
 def test_partial_undo_retry_keeps_other_active_image_open(tmp_path, open_session, monkeypatch):
