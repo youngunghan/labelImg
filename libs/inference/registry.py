@@ -53,6 +53,7 @@ def _build_stub(config: Mapping[str, Any]) -> ModelBackend:
         class_names=config.get('class_names'),
         num_detections=config.get('num_detections', 2),
         conf_threshold=config.get('conf_threshold', 0.0),
+        enable_segmentation=bool(config.get('enable_segmentation', False)),
     )
 
 
@@ -78,13 +79,32 @@ def _build_yolo_onnx(config: Mapping[str, Any]) -> ModelBackend:
     )
 
 
-# Built-in table.  `mobile_sam` registers here in a later phase; like yolo_onnx,
-# its factory will do the heavy imports inside the function body and raise
+def _build_mobile_sam(config: Mapping[str, Any]) -> ModelBackend:
+    from .mobile_sam import INPUT_SIZE, MobileSamBackend
+
+    input_size = config.get('input_size')
+    mask_threshold = config.get('mask_threshold')
+    simplify_epsilon = config.get('simplify_epsilon')
+    max_polygon_points = config.get('max_polygon_points')
+
+    return MobileSamBackend(
+        model_path=config.get('model_path'),
+        decoder_model_path=config.get('decoder_model_path'),
+        providers=config.get('providers'),
+        input_size=INPUT_SIZE if input_size is None else input_size,
+        mask_threshold=0.0 if mask_threshold is None else mask_threshold,
+        simplify_epsilon=2.0 if simplify_epsilon is None else simplify_epsilon,
+        max_polygon_points=256 if max_polygon_points is None else max_polygon_points,
+    )
+
+
+# Built-in table. Heavy backends import inside their factory bodies and raise
 # MissingDependency when onnxruntime/numpy are absent -- which build_backend
 # turns into "AI disabled", not a crash.
 _BACKENDS: Dict[str, BackendFactory] = {
     'stub': _build_stub,
     'yolo_onnx': _build_yolo_onnx,
+    'mobile_sam': _build_mobile_sam,
 }
 
 

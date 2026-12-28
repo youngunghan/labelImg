@@ -21,6 +21,7 @@ except ImportError:  # pragma: no cover - the app's PyQt4 fallback path
     from PyQt4.QtCore import QPointF
     from PyQt4.QtGui import QColor
 
+from libs.coco_io import is_simple_polygon
 from libs.shape import Shape
 
 __all__ = [
@@ -28,6 +29,7 @@ __all__ = [
     'PROVISIONAL_FILL_COLOR',
     'detection_to_shape',
     'detections_to_shapes',
+    'mask_to_shape',
     'style_as_committed',
 ]
 
@@ -60,6 +62,27 @@ def detection_to_shape(detection):
 
 def detections_to_shapes(detections):
     return [detection_to_shape(d) for d in detections]
+
+
+def mask_to_shape(mask, label=''):
+    """One ``Mask`` -> one closed, provisional polygon ``Shape``, or ``None``.
+
+    Rejects masks whose polygon fails ``is_simple_polygon`` (empty, degenerate,
+    overflowing, or self-intersecting) so invalid model outputs never reach the
+    canvas preview or annotation writers.
+    """
+    if mask is None or not is_simple_polygon(mask.polygon):
+        return None
+    shape = Shape(label=label, shape_type=Shape.POLYGON)
+    for x, y in mask.polygon:
+        shape.add_point(QPointF(float(x), float(y)))
+    shape.close()
+    shape.provisional = True
+    shape.confidence = float(mask.score)
+    shape.line_color = PROVISIONAL_LINE_COLOR
+    shape.fill_color = PROVISIONAL_FILL_COLOR
+    shape.difficult = False
+    return shape
 
 
 def style_as_committed(shape, color):

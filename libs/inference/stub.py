@@ -20,10 +20,11 @@ is caught immediately.
 
 from __future__ import annotations
 
+import math
 from typing import Any, List, Optional, Sequence, Tuple
 
 from .backend import ModelBackend
-from .types import Detection
+from .types import Detection, Mask, SegPrompt
 
 __all__ = ['StubBackend', 'image_size']
 
@@ -81,6 +82,7 @@ class StubBackend(ModelBackend):
                  class_names: Optional[Sequence[str]] = None,
                  num_detections: int = DEFAULT_NUM_DETECTIONS,
                  conf_threshold: float = 0.0,
+                 enable_segmentation: bool = False,
                  **_ignored: Any) -> None:
         """``**_ignored`` swallows unrelated config keys (``model_path``, ...)
         so the registry can hand the stub the same config dict a real backend
@@ -101,6 +103,45 @@ class StubBackend(ModelBackend):
                 raise ValueError('class_names must not be empty')
         self.num_detections = int(num_detections)
         self.conf_threshold = float(conf_threshold)
+        self.supports_segmentation = bool(enable_segmentation)
+
+    def embed(self, image: Any) -> Any:
+        if not self.supports_segmentation:
+            return super(StubBackend, self).embed(image)
+        return {'stub_size': image_size(image)}
+
+    def segment(self, image: Any, prompts: SegPrompt, embedding: Any = None) -> Mask:
+        if not self.supports_segmentation:
+            return super(StubBackend, self).segment(image, prompts, embedding)
+        if prompts is None or (not prompts.points and prompts.box is None):
+            raise ValueError('StubBackend.segment requires at least one point or a box prompt.')
+
+        height, width = image_size(image)
+        fw, fh = float(width), float(height)
+        if prompts.box is not None:
+            x1, y1, x2, y2 = prompts.box
+            cx = 0.5 * (float(x1) + float(x2))
+            cy = 0.5 * (float(y1) + float(y2))
+            rx = max(2.0, abs(float(x2) - float(x1)) * 0.5)
+            ry = max(2.0, abs(float(y2) - float(y1)) * 0.5)
+        else:
+            cx = sum(float(p[0]) for p in prompts.points) / len(prompts.points)
+            cy = sum(float(p[1]) for p in prompts.points) / len(prompts.points)
+            rx = max(2.0, min(fw, fh) * 0.15)
+            ry = rx
+
+        rx = min(rx, fw * 0.5) if fw > 0.0 else rx
+        ry = min(ry, fh * 0.5) if fh > 0.0 else ry
+        cx = _clamp(cx, rx, fw - rx) if fw > 0.0 else cx
+        cy = _clamp(cy, ry, fh - ry) if fh > 0.0 else cy
+
+        polygon = []
+        for i in range(8):
+            angle = (2.0 * math.pi * i) / 8.0
+            px = _clamp(cx + rx * math.cos(angle), 0.0, fw)
+            py = _clamp(cy + ry * math.sin(angle), 0.0, fh)
+            polygon.append((px, py))
+        return Mask(polygon=polygon, score=0.95)
 
     def predict(self, image: Any) -> List[Detection]:
         height, width = image_size(image)

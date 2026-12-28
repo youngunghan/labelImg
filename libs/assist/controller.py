@@ -36,12 +36,13 @@ except ImportError:  # pragma: no cover - the app's PyQt4 fallback path
                              QListWidgetItem, QSlider, QWidget, QWidgetAction)
 
 from libs.assist.batch_label import has_existing_annotation, write_auto_labels
-from libs.assist.suggestion import detection_to_shape, style_as_committed
-from libs.constants import (SETTING_CONF_THRESHOLD, SETTING_MODEL_BACKEND,
-                            SETTING_MODEL_PATH)
+from libs.assist.suggestion import (detection_to_shape, mask_to_shape,
+                                    style_as_committed)
+from libs.constants import (SETTING_CONF_THRESHOLD, SETTING_DECODER_MODEL_PATH,
+                            SETTING_MODEL_BACKEND, SETTING_MODEL_PATH)
 from libs.inference.registry import DEFAULT_BACKEND, build_backend
 from libs.inference.service import to_model_image
-from libs.inference.types import least_confidence
+from libs.inference.types import SegPrompt, least_confidence
 from libs.labelFile import LabelFileFormat
 from libs.utils import generate_color_by_text, new_action
 
@@ -77,6 +78,7 @@ SHORTCUT_REJECT_ALL = 'Ctrl+Backspace'
 # keys at runtime -- stacking more static shortcuts into that space buys
 # little for actions nobody needs to reach without the mouse.
 SHORTCUT_SORT_BY_UNCERTAINTY = 'Ctrl+Shift+U'
+SHORTCUT_SMART_SEGMENT = 'Ctrl+M'
 
 # Two distinct "AI disabled" causes need two distinct hints (see
 # _unavailable_hint / refresh_actions): nothing was configured at all (fresh
@@ -139,7 +141,7 @@ class ModelSettingsError(Exception):
 # create a setting that silently stops applying the moment the app is
 # restarted. 'stub' remains fully usable PROGRAMMATICALLY (tests, this
 # module's own set_backend) -- it is just never offered as a UI choice.
-AVAILABLE_UI_BACKENDS = ('yolo_onnx',)
+AVAILABLE_UI_BACKENDS = ('yolo_onnx', 'mobile_sam')
 
 # Optional-dependency modules each UI-selectable backend needs to actually
 # construct, checked BEFORE attempting to build the backend (see
@@ -147,6 +149,7 @@ AVAILABLE_UI_BACKENDS = ('yolo_onnx',)
 # its own, distinct cause rather than folded into "bad model path".
 _BACKEND_REQUIRED_MODULES = {
     'yolo_onnx': ('numpy', 'onnxruntime'),
+    'mobile_sam': ('numpy', 'onnxruntime'),
 }
 
 RUNTIME_MISSING_HINT = (
@@ -202,6 +205,7 @@ class AssistController(QObject):
             raw_backend_name = None
         self.backend_name = raw_backend_name or DEFAULT_BACKEND
         self.model_path = settings.get(SETTING_MODEL_PATH, None)
+        self.decoder_model_path = settings.get(SETTING_DECODER_MODEL_PATH, None)
         self.threshold = self._sanitize_threshold(
             settings.get(SETTING_CONF_THRESHOLD, DEFAULT_CONF_THRESHOLD))
 
@@ -227,9 +231,19 @@ class AssistController(QObject):
         self.action_reject = None
         self.action_threshold = None
         self.action_auto_label_folder = None
+        self.action_smart_segment = None
         self._threshold_slider = None
         self._threshold_value_label = None
         self._actions = []
+
+        # -- interactive segmentation (Phase 6 / MobileSAM) ------------------
+        self._sam_mode_active = False
+        self._sam_prompt = SegPrompt()
+        self._active_seg_request_id = None
+        self._sam_preview_shape = None
+        self._sam_preview_request_id = None
+        self._sam_preview_backend = None
+        self._in_controller_set_backend = False
 
         # -- active-learning triage (Phase 4) -------------------------------
         # image_path -> uncertainty (0..1, least_confidence of detections at
@@ -326,6 +340,22 @@ class AssistController(QObject):
 
         self.service.predictionReady.connect(self.on_prediction_ready)
         self.service.predictionFailed.connect(self.on_prediction_failed)
+        self.service.segmentationReady.connect(self.on_segmentation_ready)
+        self.service.segmentationFailed.connect(self.on_segmentation_failed)
+        backend_changed = getattr(self.service, 'backendChanged', None)
+        if backend_changed is not None:
+            backend_changed.connect(self._on_service_backend_changed)
+        canvas = getattr(self.app, 'canvas', None)
+        if canvas is not None:
+            for sig_name, slot in (
+                ('samPromptClicked', self.on_sam_prompt_click),
+                ('samPromptUndo', self.on_sam_prompt_undo),
+                ('samPromptCancelled', self.cancel_sam_mode),
+                ('samPromptAccepted', self.accept_sam_preview),
+            ):
+                sig = getattr(canvas, sig_name, None)
+                if sig is not None:
+                    sig.connect(slot)
         self.service.set_backend(self._build_backend())
 
     def shutdown(self):
@@ -333,12 +363,29 @@ class AssistController(QObject):
         if self._shutting_down:
             return
         self._shutting_down = True
+        self.cancel_sam_mode()
         self.cancel_batch_scoring()
         self.cancel_auto_label_folder()
         self.reset_document()
         self._pending_requests.clear()
         self.service.predictionReady.disconnect(self.on_prediction_ready)
         self.service.predictionFailed.disconnect(self.on_prediction_failed)
+        self.service.segmentationReady.disconnect(self.on_segmentation_ready)
+        self.service.segmentationFailed.disconnect(self.on_segmentation_failed)
+        backend_changed = getattr(self.service, 'backendChanged', None)
+        if backend_changed is not None:
+            backend_changed.disconnect(self._on_service_backend_changed)
+        canvas = getattr(self.app, 'canvas', None)
+        if canvas is not None:
+            for sig_name, slot in (
+                ('samPromptClicked', self.on_sam_prompt_click),
+                ('samPromptUndo', self.on_sam_prompt_undo),
+                ('samPromptCancelled', self.cancel_sam_mode),
+                ('samPromptAccepted', self.accept_sam_preview),
+            ):
+                sig = getattr(canvas, sig_name, None)
+                if sig is not None:
+                    sig.disconnect(slot)
         self.service.shutdown()
 
     # -- backend -----------------------------------------------------------
@@ -351,11 +398,31 @@ class AssistController(QObject):
         second inference run to see the boxes it had already discarded. The model
         returns everything it found; this controller decides what is shown.
         """
-        return build_backend({
+        config = {
             'backend': self.backend_name,
             'model_path': self.model_path,
             'conf_threshold': 0.0,
-        })
+        }
+        if self.backend_name == 'mobile_sam':
+            config['decoder_model_path'] = self.decoder_model_path
+        return build_backend(config)
+
+    @pyqtSlot()
+    def _on_service_backend_changed(self):
+        if self._shutting_down or self._in_controller_set_backend:
+            return
+        self.cancel_sam_mode()
+        if self._pending_requests:
+            self._pending_requests.clear()
+            if self._batch_active:
+                self.cancel_batch_scoring()
+            if self._autolabel_active:
+                self.cancel_auto_label_folder()
+            self._interactive_generation += 1
+        try:
+            self.refresh_actions()
+        except Exception:  # noqa: BLE001
+            logger.warning('Failed to refresh actions after direct backend swap', exc_info=True)
 
     def set_backend(self, backend, *, model_status=''):
         """Replace the backend and discard the previous model's output.
@@ -365,11 +432,19 @@ class AssistController(QObject):
         Restore filesystem order only when uncertainty sorting was active:
         a same-folder rescan can leave an older snapshot on an unsorted list.
         """
+        self.cancel_sam_mode()
         if self._batch_active:
             self.cancel_batch_scoring()
         if self._autolabel_active:
             self.cancel_auto_label_folder()
-        self.service.set_backend(backend)
+        old_backend = self.service.backend()
+        self._in_controller_set_backend = True
+        try:
+            self.service.set_backend(backend)
+        finally:
+            self._in_controller_set_backend = False
+        if old_backend is not backend:
+            self._pending_requests.clear()
         self._uncertainty.clear()
         self._failed_scores.clear()
         self._invalidate_ranks()
@@ -383,48 +458,48 @@ class AssistController(QObject):
             status = '%s %s' % (model_status, status)
         self.app.status(status)
 
-    def apply_model_settings(self, backend_name, model_path):
+    @staticmethod
+    def _close_candidate_safely(backend):
+        if backend is None:
+            return
+        try:
+            backend.close()
+        except Exception:  # noqa: BLE001
+            logger.warning('Error closing rejected candidate backend %r', backend, exc_info=True)
+
+    def apply_model_settings(self, backend_name, model_path, decoder_model_path=None):
         """Validate, persist and apply one Model Settings choice.
 
-        This is the WHOLE logic behind the dialog's OK button -- the
-        QDialog (``libs/assist/settings_dialog.py``) is a thin shell that
-        only collects ``backend_name``/``model_path`` and calls this; it
-        never validates or persists anything itself, and it never has to be
-        ``exec()``'d for this logic to be exercised (see the tests).
-
-        ``backend_name``: ``None``/``''`` means "no backend" (turn AI off);
-        otherwise it must be one of ``AVAILABLE_UI_BACKENDS`` -- 'stub' is
-        refused here too, defensively, even though the dialog never offers
-        it (see AVAILABLE_UI_BACKENDS's docstring).
-        ``model_path``: required (non-empty, existing, ``*.onnx``) when
-        ``backend_name`` names a real backend; ignored when turning AI off.
-
-        On success the two settings keys are written AND ``settings.save()``
-        is called IMMEDIATELY -- not left for ``MainWindow.closeEvent`` to
-        pick up later (see that method's persistence comment) -- so the
-        choice survives a crash and does not depend on the app being closed
-        normally. The backend is then rebuilt live via ``set_backend``
-        (which also calls ``refresh_actions()``), so the AI actions reflect
-        the new choice with no restart, and a status message reports
-        success.
-
-        Raises ``ModelSettingsError`` -- and leaves every setting/attribute
-        untouched -- on validation, construction or save failure; never lets
-        any other exception escape, and never itself calls
-        ``self.app.error_message`` (the dialog decides how to surface the
-        message, so this stays callable from a test with no QMessageBox in
-        the loop).
+        Implements a persist-then-swap commit and failure-recovery contract:
+        construct the candidate backend first, atomically save staged settings
+        on a copy of ``settings.data``, commit ``settings.data`` in memory on
+        write success, then swap the live backend and commit controller
+        attributes. Any pre-commit failure closes the candidate once and
+        preserves (or rolls back) settings and prior state.
         """
-        data = self.app.settings.data.copy()
+        if self._shutting_down or getattr(self.service, '_shutting_down', False):
+            raise ModelSettingsError('Application is shutting down.')
+
+        prev_data = self.app.settings.data.copy()
         backend_name = (backend_name or '').strip() or None
 
         if backend_name is None:
-            # Keep the last model path for re-enabling the backend later.
-            data.pop(SETTING_MODEL_BACKEND, None)
-            if not self._save_model_settings(data):
+            staged = prev_data.copy()
+            # Keep the last model path(s) for re-enabling the backend later.
+            staged.pop(SETTING_MODEL_BACKEND, None)
+            if not self._save_model_settings(staged):
                 return
+            try:
+                self.set_backend(None, model_status=_get_string(self.app, 'str5AiModelDisabled'))
+            except Exception as exc:
+                if self.service.backend() is not None:
+                    self._rollback_model_settings(prev_data, exc)
+                logger.warning('Post-commit UI refresh failed after disabling AI backend: %s', exc, exc_info=True)
             self.backend_name = None
-            self.set_backend(None, model_status=_get_string(self.app, 'str5AiModelDisabled'))
+            try:
+                self.refresh_actions()
+            except Exception:  # noqa: BLE001
+                logger.warning('Post-commit action refresh failed after disabling AI backend', exc_info=True)
             return
 
         if backend_name not in AVAILABLE_UI_BACKENDS:
@@ -438,40 +513,114 @@ class AssistController(QObject):
         if not os.path.isfile(model_path):
             raise ModelSettingsError('Model file not found: %s' % model_path)
 
-        # Checked BEFORE attempting construction, and BEFORE any settings are
-        # touched: this is what lets "the extras are not installed" surface
-        # as its own message distinct from every other failure below (see
-        # ModelSettingsError's docstring) regardless of what build_backend
-        # itself would have logged.
+        dec_path = None
+        if backend_name == 'mobile_sam':
+            dec_path = (decoder_model_path or '').strip() or None
+            if dec_path is not None:
+                if not dec_path.lower().endswith('.onnx'):
+                    raise ModelSettingsError('Decoder is not an .onnx file: %s' % dec_path)
+                if not os.path.isfile(dec_path):
+                    raise ModelSettingsError('Decoder model file not found: %s' % dec_path)
+            else:
+                from libs.inference.mobile_sam import _discover_decoder_path
+                try:
+                    _discover_decoder_path(model_path)
+                except (ValueError, OSError) as exc:
+                    raise ModelSettingsError(str(exc)) from exc
+
         missing = [name for name in _BACKEND_REQUIRED_MODULES.get(backend_name, ())
-                  if not _importable(name)]
+                   if not _importable(name)]
         if missing:
             plural = len(missing) > 1
             raise ModelSettingsError(RUNTIME_MISSING_HINT % (
                 ' and '.join(missing), 'are' if plural else 'is'))
 
-        # conf_threshold=0.0: same contract as _build_backend -- the slider
-        # re-filters what is already on screen, so the backend itself must
-        # not pre-filter.
-        backend = build_backend({
+        config = {
             'backend': backend_name,
             'model_path': model_path,
             'conf_threshold': 0.0,
-        })
+        }
+        if backend_name == 'mobile_sam':
+            config['decoder_model_path'] = dec_path
+
+        backend = build_backend(config)
         if backend is None:
+            if backend_name == 'mobile_sam':
+                raise ModelSettingsError(
+                    'Could not load this MobileSAM model pair -- check that the '
+                    'encoder and decoder .onnx files match the MobileSAM export '
+                    'contract. Check the log for details.')
             raise ModelSettingsError(
                 'Could not load this model -- the file may be corrupt, not a '
                 'YOLOv5/v8 ONNX export, or otherwise unsupported. Check the '
                 'log for details.')
 
-        data[SETTING_MODEL_BACKEND] = backend_name
-        data[SETTING_MODEL_PATH] = model_path
-        if not self._save_model_settings(data):
+        staged = prev_data.copy()
+        staged[SETTING_MODEL_BACKEND] = backend_name
+        staged[SETTING_MODEL_PATH] = model_path
+        if backend_name == 'mobile_sam':
+            if dec_path is not None:
+                staged[SETTING_DECODER_MODEL_PATH] = dec_path
+            else:
+                staged.pop(SETTING_DECODER_MODEL_PATH, None)
+
+        try:
+            saved = self._save_model_settings(staged)
+        except Exception:
+            self._close_candidate_safely(backend)
+            raise
+        if not saved:
+            self._close_candidate_safely(backend)
             return
+
+        try:
+            self.set_backend(backend, model_status=_get_string(self.app, 'str5AiModelApplied') % (
+                backend_name, model_path))
+        except Exception as exc:
+            service = self.service
+            if service.backend() is backend:
+                # The swap already committed in InferenceService; keep controller
+                # attributes and persisted settings consistent with the live backend.
+                logger.warning('Post-commit UI refresh failed after backend swap: %s', exc, exc_info=True)
+            else:
+                is_retired = False
+                check_retired = getattr(service, '_is_retired_backend_locked', None)
+                lock = getattr(service, '_state_lock', None)
+                if callable(check_retired) and lock is not None:
+                    with lock:
+                        is_retired = check_retired(backend)
+                if not is_retired:
+                    self._close_candidate_safely(backend)
+                self._rollback_model_settings(prev_data, exc)
+        else:
+            if self.service.backend() is not backend:
+                self._rollback_model_settings(
+                    prev_data, RuntimeError('InferenceService rejected candidate backend during shutdown.')
+                )
+
         self.backend_name = backend_name
         self.model_path = model_path
-        self.set_backend(backend, model_status=_get_string(self.app, 'str5AiModelApplied') % (
-            backend_name, model_path))
+        if backend_name == 'mobile_sam':
+            self.decoder_model_path = dec_path
+        try:
+            self.refresh_actions()
+        except Exception:  # noqa: BLE001
+            logger.warning('Post-commit action refresh failed after backend swap', exc_info=True)
+
+    def _rollback_model_settings(self, prev_data, swap_error):
+        self.app.settings.data = prev_data
+        try:
+            self.app.settings.save(data=prev_data)
+        except Exception as rollback_error:
+            raise ModelSettingsError(
+                'Failed to activate backend (%s), and disk rollback also failed '
+                '(%s). The next launch may attempt to load the rejected candidate path.'
+                % (swap_error, rollback_error)
+            ) from swap_error
+        raise ModelSettingsError(
+            'Failed to activate backend (%s). Previous settings have been restored.'
+            % swap_error
+        ) from swap_error
 
     def _save_model_settings(self, data):
         settings = self.app.settings
@@ -538,6 +687,9 @@ class AssistController(QObject):
             app, get_str('aiAutoLabelImage'), self.auto_label_image, SHORTCUT_AUTO_LABEL, 'new',
             get_str('aiAutoLabelImageDetail'),
             enabled=False)
+        self.action_smart_segment = new_action(
+            app, get_str('aiSmartSegment'), self.toggle_smart_segment, SHORTCUT_SMART_SEGMENT,
+            'objects', get_str('aiSmartSegmentDetail'), checkable=True, enabled=False)
         self.action_accept_selected = new_action(
             app, get_str('aiAcceptSelectedSuggestion'), self.accept_selected_suggestion,
             SHORTCUT_ACCEPT_SELECTED, 'done',
@@ -576,7 +728,8 @@ class AssistController(QObject):
             get_str('aiRestoreFilesystemOrderDetail'),
             enabled=False)
 
-        self._actions = [self.action_auto, self.action_accept_selected,
+        self._actions = [self.action_auto, self.action_smart_segment,
+                         self.action_accept_selected,
                          self.action_reject_selected, self.action_accept,
                          self.action_reject, self.action_threshold,
                          self.action_auto_label_folder, self.action_score_folder,
@@ -640,7 +793,8 @@ class AssistController(QObject):
         / folder-closed transitions this app has -- so it is still the right
         base gate; refresh_actions narrows each one further.
         """
-        return (self.action_auto, self.action_accept_selected, self.action_reject_selected,
+        return (self.action_auto, self.action_smart_segment,
+                self.action_accept_selected, self.action_reject_selected,
                 self.action_accept, self.action_reject, self.action_auto_label_folder,
                 self.action_score_folder, self.action_sort, self.action_restore_order)
 
@@ -654,7 +808,17 @@ class AssistController(QObject):
         if not self._actions:
             return
 
-        available = self.is_available()
+        backend = self.service.backend()
+        available = backend is not None
+        supports_det = bool(
+            available
+            and (
+                backend.supports_detection
+                if hasattr(backend, 'supports_detection')
+                else callable(getattr(backend, 'predict', None))
+            )
+        )
+        supports_seg = bool(available and getattr(backend, 'supports_segmentation', False))
         has_image = bool(getattr(self.app, 'file_path', None))
         has_suggestions = bool(self.provisional_shapes())
         has_selected_provisional = self.selected_provisional_shape() is not None
@@ -662,61 +826,39 @@ class AssistController(QObject):
         batch_running = self._batch_active
         autolabel_running = self._autolabel_active
         any_batch = batch_running or autolabel_running
+        sam_active = self._sam_mode_active
 
-        # Auto-label/accept/reject are suspended for the duration of a batch
-        # run: auto_label_image would otherwise queue a SECOND request behind
-        # the batch's single-worker pool that _batch_step's bookkeeping does
-        # not expect. This is UX hygiene, not the correctness fix for the
-        # interleaving race -- that is _dispatch_request/_pop_request_kind's
-        # FIFO tagging, which stays correct even for a request dispatched
-        # before this disablement took effect. Sort/Restore
-        # are suspended too -- reordering m_img_list out from under a batch
-        # walking its own frozen snapshot would not corrupt anything (the
-        # snapshot is independent), but the result would silently apply to
-        # whatever order existed when scoring finishes, which is confusing.
-        self.action_auto.setEnabled(available and has_image and not any_batch)
+        self.action_auto.setEnabled(supports_det and has_image and not any_batch)
+        if self.action_smart_segment is not None:
+            self.action_smart_segment.setEnabled(supports_seg and has_image and not any_batch)
+            self.action_smart_segment.blockSignals(True)
+            self.action_smart_segment.setChecked(sam_active)
+            self.action_smart_segment.blockSignals(False)
         if self.action_accept_selected is not None:
             self.action_accept_selected.setEnabled(
-                available and has_image and has_selected_provisional and not any_batch)
+                supports_det and has_image and has_selected_provisional and not any_batch and not sam_active)
         if self.action_reject_selected is not None:
             self.action_reject_selected.setEnabled(
-                available and has_image and has_selected_provisional and not any_batch)
-        self.action_accept.setEnabled(available and has_image and has_suggestions and not any_batch)
-        self.action_reject.setEnabled(available and has_image and has_suggestions and not any_batch)
+                supports_det and has_image and has_selected_provisional and not any_batch and not sam_active)
+        self.action_accept.setEnabled(
+            supports_det and has_image and has_suggestions and not any_batch and not sam_active)
+        self.action_reject.setEnabled(
+            supports_det and has_image and has_suggestions and not any_batch and not sam_active)
         if self.action_threshold is not None:
-            self.action_threshold.setEnabled(available and not autolabel_running)
+            self.action_threshold.setEnabled(supports_det and not autolabel_running)
 
         if self.action_auto_label_folder is not None:
             self.action_auto_label_folder.setEnabled(
-                (available and has_folder and not batch_running) or autolabel_running)
+                (supports_det and has_folder and not batch_running) or autolabel_running)
 
-        # Score Folder stays enabled WHILE a batch is running (see above) --
-        # triggering it again is exactly how the run is cancelled. Gating
-        # purely on has_folder would strand a running batch: if m_img_list
-        # empties (or shrinks) out from under the batch WHILE it runs (e.g.
-        # every remaining image gets classified away), has_folder goes
-        # False and this action -- the ONLY control that can cancel a
-        # running batch -- would grey itself out with the batch still
-        # active, leaving the user with no way to stop it. batch_running is
-        # ORed in so cancellation stays reachable for the batch's whole
-        # duration regardless of what happens to m_img_list.
-        #
-        # `batch_running` is ORed over the WHOLE expression, not just
-        # `has_folder` -- `available` must not gate it either. Availability
-        # can drop WHILE a batch is running (e.g. the user picks "Disabled"
-        # in Model Settings mid-scan, or a backend becomes unavailable some
-        # other way): ANDing `available` over the whole condition would grey
-        # out the ONLY control that can cancel a running batch at the exact
-        # moment it is needed most, stranding the user with a batch they can
-        # no longer stop.
         if self.action_score_folder is not None:
             self.action_score_folder.setEnabled(
-                (available and has_folder and not autolabel_running) or batch_running)
+                (supports_det and has_folder and not autolabel_running) or batch_running)
         if self.action_sort is not None:
-            self.action_sort.setEnabled(available and self._has_successful_scores() and not any_batch)
+            self.action_sort.setEnabled(supports_det and self._has_successful_scores() and not any_batch)
         if self.action_restore_order is not None:
             self.action_restore_order.setEnabled(
-                available and self._original_order is not None and not any_batch)
+                supports_det and self._original_order is not None and not any_batch)
 
         # A greyed-out menu with no explanation reads as a bug; say why.
         #
@@ -782,6 +924,7 @@ class AssistController(QObject):
     def auto_label_image(self, _value=False):
         if self._shutting_down or self._batch_active or self._autolabel_active:
             return False
+        self.cancel_sam_mode()
         if not self.is_available():
             self.app.status(self._unavailable_hint())
             return False
@@ -1066,9 +1209,14 @@ class AssistController(QObject):
             return shape
         return None
 
+    def _sam_guard_active(self):
+        canvas = getattr(self.app, 'canvas', None)
+        return self._sam_mode_active or bool(getattr(canvas, 'prompt_mode', False))
+
     def accept_selected_suggestion(self, _value=False):
         """Promote only the currently selected provisional shape."""
-        if self._shutting_down or self._batch_active or self._autolabel_active:
+        if (self._shutting_down or self._batch_active
+                or self._autolabel_active or self._sam_guard_active()):
             return False
         shape = self.selected_provisional_shape()
         if shape is None:
@@ -1081,7 +1229,8 @@ class AssistController(QObject):
 
     def reject_selected_suggestion(self, _value=False):
         """Remove only the currently selected provisional shape and retire its index."""
-        if self._shutting_down or self._batch_active or self._autolabel_active:
+        if (self._shutting_down or self._batch_active
+                or self._autolabel_active or self._sam_guard_active()):
             return False
         shape = self.selected_provisional_shape()
         if shape is None:
@@ -1098,7 +1247,7 @@ class AssistController(QObject):
 
     def promote_shape(self, shape):
         """Commit an edited suggestion and retire its detection index."""
-        if not shape.provisional:
+        if self._sam_guard_active() or not shape.provisional:
             return False
         self._untrack_shape(shape, dismiss=True)
         style_as_committed(shape, generate_color_by_text(shape.label))
@@ -1110,6 +1259,8 @@ class AssistController(QObject):
 
     def accept_all(self, _value=False):
         """Promote every suggestion to a real box. This is what makes them saveable."""
+        if self._sam_guard_active():
+            return 0
         shapes = self.provisional_shapes()
         if not shapes:
             self.app.status(_get_string(self.app, 'str5NoSuggestionsToAccept'))
@@ -1127,6 +1278,8 @@ class AssistController(QObject):
         return len(shapes)
 
     def reject_all(self, _value=False):
+        if self._sam_guard_active():
+            return 0
         shapes = self.provisional_shapes()
         if not shapes:
             self.app.status(_get_string(self.app, 'str5NoSuggestionsToReject'))
@@ -1151,10 +1304,235 @@ class AssistController(QObject):
 
     def reset_document(self):
         """Invalidate pending work when MainWindow replaces the canvas and labels."""
+        self.cancel_sam_mode()
         self.invalidate_document()
         self._held_result = None
         self._held_sync = None
         self._forget()
+
+    # -- interactive segmentation (Phase 6 / MobileSAM) ----------------------
+
+    @staticmethod
+    def _set_canvas_prompt_points(canvas, points):
+        if canvas is None:
+            return
+        setter = getattr(canvas, 'set_prompt_points', None)
+        if callable(setter):
+            setter(points)
+
+    @staticmethod
+    def _set_canvas_prompt_preview(canvas, shape):
+        if canvas is None:
+            return
+        setter = getattr(canvas, 'set_prompt_preview', None)
+        if callable(setter):
+            setter(shape)
+
+    def _clear_sam_preview_and_request(self):
+        self._sam_preview_shape = None
+        self._sam_preview_request_id = None
+        self._sam_preview_backend = None
+        self._active_seg_request_id = None
+        self._set_canvas_prompt_preview(getattr(self.app, 'canvas', None), None)
+
+    def toggle_smart_segment(self, checked=None):
+        if self._shutting_down or self._batch_active or self._autolabel_active:
+            return False
+        want_on = (not self._sam_mode_active) if checked is None else bool(checked)
+        if not want_on:
+            self.cancel_sam_mode()
+            return False
+        backend = self.service.backend()
+        if backend is None or not getattr(backend, 'supports_segmentation', False):
+            if self.action_smart_segment is not None:
+                self.action_smart_segment.blockSignals(True)
+                self.action_smart_segment.setChecked(False)
+                self.action_smart_segment.blockSignals(False)
+            self.app.status(_get_string(self.app, 'str5SamUnsupported'))
+            return False
+        if not getattr(self.app, 'file_path', None):
+            if self.action_smart_segment is not None:
+                self.action_smart_segment.blockSignals(True)
+                self.action_smart_segment.setChecked(False)
+                self.action_smart_segment.blockSignals(False)
+            self.app.status(_get_string(self.app, 'str5OpenImageBeforeModel'))
+            return False
+        self._sam_mode_active = True
+        self._sam_prompt = SegPrompt()
+        self._clear_sam_preview_and_request()
+        canvas = getattr(self.app, 'canvas', None)
+        if canvas is not None:
+            setter = getattr(canvas, 'set_prompt_mode', None)
+            if callable(setter):
+                setter(True)
+        self.refresh_actions()
+        return True
+
+    def cancel_sam_mode(self):
+        if not self._sam_mode_active:
+            return
+        self._sam_mode_active = False
+        self._sam_prompt = SegPrompt()
+        self._clear_sam_preview_and_request()
+        canvas = getattr(self.app, 'canvas', None)
+        if canvas is not None and (
+            getattr(canvas, 'prompt_mode', False)
+            or getattr(canvas, 'prompt_points', None)
+            or getattr(canvas, 'prompt_preview_shape', None) is not None
+        ):
+            setter = getattr(canvas, 'set_prompt_mode', None)
+            if callable(setter):
+                setter(False)
+        if self.action_smart_segment is not None:
+            self.action_smart_segment.blockSignals(True)
+            self.action_smart_segment.setChecked(False)
+            self.action_smart_segment.blockSignals(False)
+        if not self._shutting_down:
+            self.app.status(_get_string(self.app, 'str5SamCancelled'))
+        self.refresh_actions()
+
+    def _dispatch_sam_request(self):
+        file_path = getattr(self.app, 'file_path', None)
+        if not file_path:
+            return
+        image = to_model_image(self.app.image)
+        if image is None:
+            self.app.status(_get_string(self.app, 'str5NoImageDataForModel'))
+            return
+        try:
+            req_id = self.service.allocate_seg_request_id()
+        except ValueError as exc:
+            self._active_seg_request_id = None
+            self.app.status(_get_string(self.app, 'str5SamFailed') % exc)
+            return
+        self._active_seg_request_id = req_id
+        dispatched = self.service.segment_async(
+            file_path, image, self._sam_prompt, request_id=req_id
+        )
+        if dispatched is None:
+            self._active_seg_request_id = None
+
+    @pyqtSlot(float, float, int)
+    def on_sam_prompt_click(self, x, y, label):
+        if self._shutting_down or not self._sam_mode_active:
+            return
+        if not getattr(self.app, 'file_path', None):
+            return
+        self._sam_prompt.points.append((float(x), float(y), 1 if label else 0))
+        self._set_canvas_prompt_points(getattr(self.app, 'canvas', None), self._sam_prompt.points)
+        self._clear_sam_preview_and_request()
+        self._dispatch_sam_request()
+
+    @pyqtSlot()
+    def on_sam_prompt_undo(self):
+        if self._shutting_down or not self._sam_mode_active:
+            return
+        self._clear_sam_preview_and_request()
+        if not self._sam_prompt.points:
+            return
+        self._sam_prompt.points.pop()
+        self._set_canvas_prompt_points(getattr(self.app, 'canvas', None), self._sam_prompt.points)
+        if not self._sam_prompt.points and self._sam_prompt.box is None:
+            return
+        self._dispatch_sam_request()
+
+    @pyqtSlot(int, str, object)
+    def on_segmentation_ready(self, req_id, image_path, mask):
+        if (self._shutting_down
+                or not self._sam_mode_active
+                or self._active_seg_request_id is None
+                or req_id != self._active_seg_request_id
+                or not self._is_current(image_path)):
+            return
+        shape = mask_to_shape(mask)
+        canvas = getattr(self.app, 'canvas', None)
+        if shape is None:
+            self._sam_preview_shape = None
+            self._sam_preview_request_id = None
+            self._sam_preview_backend = None
+            self._set_canvas_prompt_preview(canvas, None)
+            self.app.status(_get_string(self.app, 'str5SamInvalidMask'))
+            return
+        self._sam_preview_shape = shape
+        self._sam_preview_request_id = req_id
+        self._sam_preview_backend = self.service.backend()
+        self._set_canvas_prompt_preview(canvas, shape)
+        self.app.status(_get_string(self.app, 'str5SamPreviewReady') % shape.confidence)
+
+    @pyqtSlot(int, str, str)
+    def on_segmentation_failed(self, req_id, image_path, reason):
+        if (self._shutting_down
+                or not self._sam_mode_active
+                or self._active_seg_request_id is None
+                or req_id != self._active_seg_request_id
+                or not self._is_current(image_path)):
+            return
+        self._sam_preview_shape = None
+        self._sam_preview_request_id = None
+        self._sam_preview_backend = None
+        self._set_canvas_prompt_preview(getattr(self.app, 'canvas', None), None)
+        self.app.status(_get_string(self.app, 'str5SamFailed') % reason)
+
+    @pyqtSlot()
+    def accept_sam_preview(self):
+        canvas = getattr(self.app, 'canvas', None)
+        if (self._shutting_down
+                or not self._sam_mode_active
+                or canvas is None
+                or not getattr(canvas, 'prompt_mode', False)):
+            return False
+        current_backend = self.service.backend()
+        if (self._sam_preview_shape is None
+                or self._sam_preview_request_id is None
+                or self._sam_preview_request_id != self._active_seg_request_id
+                or self._sam_preview_backend is None
+                or current_backend is not self._sam_preview_backend):
+            return False
+
+        expected_shape = self._sam_preview_shape
+        expected_req_id = self._sam_preview_request_id
+        expected_doc_token = self._document_token
+        expected_path = getattr(self.app, 'file_path', None)
+        expected_backend = self._sam_preview_backend
+
+        with self.hold_suggestions():
+            text = self.app.label_dialog.pop_up(
+                text=getattr(self.app, 'prev_label_text', '')
+            )
+        if not text:
+            return False
+
+        if not (
+            self._sam_mode_active
+            and getattr(canvas, 'prompt_mode', False)
+            and self._sam_preview_shape is expected_shape
+            and getattr(canvas, 'prompt_preview_shape', None) is expected_shape
+            and self._sam_preview_request_id == expected_req_id
+            and expected_req_id == self._active_seg_request_id
+            and self._document_token == expected_doc_token
+            and self._is_current(expected_path)
+            and self.service.backend() is expected_backend
+        ):
+            return False
+
+        expected_shape.label = text
+        style_as_committed(expected_shape, generate_color_by_text(text))
+        canvas.shapes.append(expected_shape)
+        self.app.add_label(expected_shape)
+        self.app.register_new_label(text)
+        self.app.set_dirty()
+
+        self._sam_preview_shape = None
+        self._sam_preview_request_id = None
+        self._sam_preview_backend = None
+        self._active_seg_request_id = None
+        self._sam_prompt = SegPrompt()
+        self._set_canvas_prompt_preview(canvas, None)
+        self._set_canvas_prompt_points(canvas, [])
+        if callable(getattr(canvas, 'update', None)):
+            canvas.update()
+        self.app.status(_get_string(self.app, 'str5SamAccepted') % text)
+        return True
 
     def _forget(self):
         self._detections = []
@@ -1211,6 +1589,7 @@ class AssistController(QObject):
         """Batch-label unlabeled images in ``m_img_list`` without overwriting."""
         if self._shutting_down:
             return False
+        self.cancel_sam_mode()
         if self._autolabel_active:
             return self.cancel_auto_label_folder()
         if self._batch_active:
@@ -1405,6 +1784,7 @@ class AssistController(QObject):
         """
         if self._shutting_down:
             return False
+        self.cancel_sam_mode()
         if self._batch_active:
             return self.cancel_batch_scoring()
         if self._autolabel_active:

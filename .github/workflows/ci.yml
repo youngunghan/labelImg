@@ -164,6 +164,7 @@ jobs:
       - name: Run tests
         env:
           QT_QPA_PLATFORM: offscreen
+          LABELIMG_REQUIRE_AI_TESTS: '1'
         run: python -m pytest tests -v
 
   lint:

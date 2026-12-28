@@ -133,4 +133,64 @@ in the wrong place. The application always autodetects. Only direct callers of
 `input_size`, or class-name overrides.
 
 Segmentation outputs (the `(1, 32, 160, 160)` mask-prototype head of a `-seg`
-model) are ignored: this backend is a detector. Masks are a later phase.
+model) are ignored: this backend is a detector. For prompt-based segmentation,
+use the `mobile_sam` backend below.
+
+## MobileSAM (ONNX) -- interactive segmentation
+
+**No MobileSAM weights ship with labelImg.** MobileSAM
+([`ChaoningZhang/MobileSAM`](https://github.com/ChaoningZhang/MobileSAM)) is
+Apache-2.0 licensed, but keeping weights external keeps the repository and
+release artifacts small.
+
+### Exporting encoder and decoder ONNX files
+
+Use a **separate offline export environment** (labelImg itself and its `[ai]`
+extra never require `torch`, `onnx`, `timm`, or `mobile_sam`):
+
+```bash
+pip install "torch>=2.0,<3.0" onnx onnxruntime numpy timm
+pip install "git+https://github.com/ChaoningZhang/MobileSAM.git"
+python tools/export_mobile_sam_onnx.py \
+  --checkpoint /path/to/mobile_sam.pt \
+  --encoder-out data/models/mobile_sam_encoder.onnx \
+  --decoder-out data/models/mobile_sam_decoder.onnx \
+  --verify
+```
+
+Notes:
+- The exporter targets **`torch>=2.0,<3.0`** in legacy TorchScript ONNX mode
+  (`dynamo=False` when supported, `opset_version=17`), so `onnxscript` is not
+  required.
+- Default mode verifies the pinned upstream checkpoint from
+  `ChaoningZhang/MobileSAM@a509aac54fdd7af59f843135f2f7cee307283c88`
+  (`weights/mobile_sam.pt`, `40728226` bytes, Git blob SHA-1
+  `7ef2d090979fd9853adf17b7a99c8b94a1c5a6a7`) **before** importing `torch`,
+  reading once into immutable bytes and deserializing via
+  `torch.load(io.BytesIO(data), map_location='cpu', weights_only=True)`.
+- Pass `--allow-unverified-checkpoint` only for trusted local fine-tuned
+  weights; it requires a final PyTorch release `>= 2.6.0` (CVE-2025-32434).
+- In **AI menu > Model Settings...**, choose **MobileSAM (ONNX)**, select the
+  encoder `.onnx`, and optionally select the decoder `.onnx` (leave blank to
+  auto-discover an unambiguous sibling decoder). Setting keys:
+  `model/backend = 'mobile_sam'`, `model/path`, and `model/decoder_path`.
+
+### Supported `mobile_sam` ONNX tensor contract
+
+- **Encoder** (exactly 1 input, 1 output, float32):
+  - input `'image'`: `(1|dyn, 3, 1024, 1024)` (RGB, longest-side resize, ImageNet
+    mean `[123.675, 116.28, 103.53]`, std `[58.395, 57.12, 50.375]`,
+    bottom/right zero-padded)
+  - output `'image_embeddings'`: `(1|dyn, 256, 64, 64)`
+- **Decoder** (all 6 inputs float32):
+  - `'image_embeddings'`: `(1|dyn, 256, 64, 64)`
+  - `'point_coords'`: `(1|dyn, dyn, 2)`
+  - `'point_labels'`: `(1|dyn, dyn)` (`0`=bg, `1`=fg, `2`/`3`=box corners, `-1`=pad)
+  - `'mask_input'`: `(1|dyn, 1, 256, 256)`
+  - `'has_mask_input'`: `(1|dyn,)`
+  - `'orig_im_size'`: `(2,)`
+- **Decoder outputs** (float32):
+  - `'iou_predictions'`: `(1|dyn, K>=1|dyn)`
+  - at least one of `'masks'` `(1|dyn, K>=1|dyn, dyn, dyn)` or
+    `'low_res_masks'` `(1|dyn, K>=1|dyn, 256, 256)` (3-step `align_corners=False`
+    postprocessing applied when `'masks'` is absent).

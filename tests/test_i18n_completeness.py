@@ -41,6 +41,9 @@ SAMPLE_ARGS = {
     'str5AutoLabelProgress': (1, 4),
     'str5AutoLabelCancelled': (1, 2, 0, 1),
     'str5AutoLabelSummary': (3, 1, 0, 0),
+    'str5SamPreviewReady': (0.85,),
+    'str5SamFailed': ('boom',),
+    'str5SamAccepted': ('cat',),
 }
 
 

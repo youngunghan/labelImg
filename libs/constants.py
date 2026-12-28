@@ -23,5 +23,6 @@ SETTING_CLASSIFY_TARGETS = 'classifyTargets'
 # the confidence below which a suggestion is not even shown.
 SETTING_MODEL_BACKEND = 'model/backend'
 SETTING_MODEL_PATH = 'model/path'
+SETTING_DECODER_MODEL_PATH = 'model/decoder_path'
 SETTING_CONF_THRESHOLD = 'model/confThreshold'
 DEFAULT_ENCODING = 'utf-8'

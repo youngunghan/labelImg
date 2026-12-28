@@ -483,17 +483,19 @@ class TestDialogIsAThinShell(ModelSettingsTestCase):
     "thin shell" contract: it collects input and reflects controller state,
     it does not itself decide anything."""
 
-    def test_dialog_choices_exclude_stub_and_offer_exactly_two_options(self):
+    def test_dialog_choices_exclude_stub_and_offer_three_options(self):
         dialog = ModelSettingsDialog(self.win.assist, parent=self.win)
         try:
             labels = [label for label, _name in dialog.BACKEND_CHOICES]
             names = [name for _label, name in dialog.BACKEND_CHOICES]
-            self.assertEqual(2, len(dialog.BACKEND_CHOICES))
+            self.assertEqual(3, len(dialog.BACKEND_CHOICES))
             self.assertIn(None, names)
             self.assertIn('yolo_onnx', names)
+            self.assertIn('mobile_sam', names)
             self.assertNotIn('stub', names)
             self.assertIn('Disabled', labels)
             self.assertIn('YOLO (ONNX)', labels)
+            self.assertIn('MobileSAM (ONNX)', labels)
         finally:
             dialog.deleteLater()
 
@@ -779,17 +781,23 @@ class TestBackendLessBatchDoesNotRecurse(ModelSettingsTestCase):
         self.assertTrue(self.win.assist.score_folder())
         self.assertEqual(1, len(jobs))
 
-        # The backend disappears mid-scan by SOME OTHER means than the
-        # dialog (bypassing AssistController.set_backend on purpose, so
-        # apply_model_settings' proactive cancel-batch hardening cannot
-        # mask the very recursion this test exists to catch -- see that
-        # method's "preferred additional hardening" note: a backend can
-        # become unavailable other ways too).
-        self.win.inference_service.set_backend(None)
+        # Disappear between image 0's live completion and image 1's dispatch:
+        # retired leases drop stale deliveries by design (§3.4), so let image 0
+        # resolve on StubBackend while dropping the backend right before image 1
+        # loads -- exercising predict_async's backend-None deferral over the
+        # remaining 699 images without recursion.
+        orig_load = self.win.assist._load_model_image
+        load_calls = {'n': 0}
 
-        jobs.pop(0)()  # resolves the one in-flight (model-A) request
+        def _load_then_drop(path):
+            load_calls['n'] += 1
+            if load_calls['n'] == 1:
+                self.win.inference_service.set_backend(None)
+            return orig_load(path)
 
-        finished = self._drain_deferred_batch(self.N * 3 + 200)
+        with mock.patch.object(self.win.assist, '_load_model_image', side_effect=_load_then_drop):
+            jobs.pop(0)()  # resolves image 0 while StubBackend is still active
+            finished = self._drain_deferred_batch(self.N * 3 + 200)
         self.assertTrue(
             finished,
             'batch never completed -- a hang here means a broken deferral '
