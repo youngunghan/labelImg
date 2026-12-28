@@ -5096,6 +5096,17 @@ class MainWindow(QMainWindow, WindowMixin):
 
         # 10. Execute moves with collision-safe helper and halt-precedence rollback.
         discarded = involves_active and self.dirty
+        active_sidecars = {
+            lp for plan in image_plans
+            if (set(_path_match_keys(plan['src'])) & active_keys)
+            for lp, _e in plan['labels']
+        }
+        def _reconcile_partial():
+            reload_active = discarded or any(
+                lp in active_sidecars and not _matches_fingerprint(lp, fingerprints[d])
+                for d, lp in attempted
+            )
+            self._reconcile_after_halted_or_partial_classify(image_paths, first_idx, reload_active)
         if involves_active:
             self.set_clean()
         attempted = []
@@ -5110,7 +5121,7 @@ class MainWindow(QMainWindow, WindowMixin):
                     'Journal entry retained in_progress for manual inspection.' % halt_err,
                     quote=False,
                 ))
-                self._reconcile_after_halted_or_partial_classify(image_paths, first_idx, discarded)
+                _reconcile_partial()
                 return
             except Exception as error:
                 self._classify_refused_image = None
@@ -5136,7 +5147,7 @@ class MainWindow(QMainWindow, WindowMixin):
                         % (error, halted_during_rollback),
                         quote=False,
                     ))
-                    self._reconcile_after_halted_or_partial_classify(image_paths, first_idx, discarded)
+                    _reconcile_partial()
                     return
 
                 # 3-bucket classification: reverted / recoverable / missing_or_partial (unresolved).
@@ -5234,7 +5245,7 @@ class MainWindow(QMainWindow, WindowMixin):
                 if details:
                     msg += '\nUnresolved paths:\n' + details
                 self.error_message('Classify failed', escape(msg, quote=False))
-                self._reconcile_after_halted_or_partial_classify(image_paths, first_idx, discarded)
+                _reconcile_partial()
                 return
 
         # 11. Commit WAL entry and update UI incrementally.

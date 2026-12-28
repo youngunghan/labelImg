@@ -4343,3 +4343,19 @@ def test_from_record_rejects_embedded_nul_paths(tmp_path):
     assert limg._ClassifyMoves.from_record({**base, 'source_dir': r + '\x00'}) is None
     assert limg._ClassifyMoves.from_record({**base, 'dest_dir': d + '\x00'}) is None
     assert limg._ClassifyMoves.from_record({**base, 'moves': [[str(tmp_path / 'photos_good' / 'a\x00.png'), str(tmp_path / 'photos' / 'a.png')]]}) is None
+
+
+def test_partial_rollback_reloads_clean_active_image_when_sidecar_missing(tmp_path, open_session, monkeypatch):
+    root = tmp_path / 'photos'
+    a, b = _make_images(root, 'a.png', 'b.png')
+    a_xml = a.with_suffix('.xml')
+    _voc_file(a_xml, a, 'cat', provenance=str(a))
+    win = open_session(root, root).window
+    win.default_save_dir = None
+    _select(win, a)
+    assert _canvas_labels(win) == ['cat'] and not win.dirty
+    real_move = limg._move_file_exclusive
+    monkeypatch.setattr(limg, '_move_file_exclusive', lambda s, d, expected_fp=None: (_ for _ in ()).throw(OSError('fail')) if Path(s) == b or Path(d) == a_xml else real_move(s, d, expected_fp=expected_fp))
+    _select_rows(win, [a, b])
+    win.classify_current_image('good')
+    assert a.is_file() and not a_xml.exists() and win.file_path == str(a) and _canvas_labels(win) == []
