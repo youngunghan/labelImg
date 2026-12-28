@@ -2821,3 +2821,103 @@ def test_batch_undo_retry_reloads_second_active_image_when_sidecar_and_first_ima
     finally:
         win._settings_reset_in_progress = True
         win.close()
+
+
+# ---------------------------------------------------------------------------
+# Regression tests for Codex L3 review round 28
+# ---------------------------------------------------------------------------
+
+def test_classify_retains_owned_dict_when_post_write_lstat_raises_permission_error(tmp_path, open_session, monkeypatch):
+    root = tmp_path / 'photos'
+    (a,) = _make_images(root, 'a.png')
+    (root / 'a.txt').write_bytes(b'0 0.5 0.5 0.4 0.4\n')
+    (root / 'classes.txt').write_bytes(b'cat\n')
+    dest = root.with_name('photos_good')
+    dest_dict = dest / 'classes.txt'
+
+    session = open_session(root, root)
+    win = session.window
+
+    real_lstat = os.lstat
+    dict_key = os.path.normcase(os.path.abspath(str(dest_dict)))
+
+    def deny_post_write_lstat(path, *args, **kwargs):
+        if os.path.normcase(os.path.abspath(str(path))) == dict_key and dest_dict.is_file():
+            raise PermissionError('transient lstat lock')
+        return real_lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, 'lstat', deny_post_write_lstat)
+    win.classify_current_image('good')
+
+    assert a.is_file()
+    assert dest_dict.is_file()
+    assert len(win.classify_history) == 1
+    assert win.classify_history[0].state == 'in_progress'
+    assert win.classify_history[0].copied_dictionary['dict_owned'] is True
+    assert list(win.classify_history[0]) == []
+    assert session.errors and 'classify halted' in session.errors[-1][0].lower()
+    assert 'ownership' in session.errors[-1][1].lower()
+
+
+def test_classify_retains_owned_dict_when_post_write_fingerprint_read_raises_permission_error(tmp_path, open_session, monkeypatch):
+    root = tmp_path / 'photos'
+    (a,) = _make_images(root, 'a.png')
+    (root / 'a.txt').write_bytes(b'0 0.5 0.5 0.4 0.4\n')
+    (root / 'classes.txt').write_bytes(b'cat\n')
+    dest = root.with_name('photos_good')
+    dest_dict = dest / 'classes.txt'
+
+    session = open_session(root, root)
+    win = session.window
+
+    real_fp = limg._file_fingerprint
+    dict_key = os.path.normcase(os.path.abspath(str(dest_dict)))
+
+    def deny_dict_fp(path):
+        if os.path.normcase(os.path.abspath(str(path))) == dict_key:
+            raise PermissionError('transient read lock')
+        return real_fp(path)
+
+    monkeypatch.setattr(limg, '_file_fingerprint', deny_dict_fp)
+    win.classify_current_image('good')
+
+    assert a.is_file()
+    assert dest_dict.is_file()
+    assert len(win.classify_history) == 1
+    assert win.classify_history[0].state == 'in_progress'
+    assert win.classify_history[0].copied_dictionary['dict_owned'] is True
+    assert list(win.classify_history[0]) == []
+
+
+def test_reopen_dir_resets_prior_history_triage_counted_so_undo_does_not_subtract_new_session(tmp_path, open_session):
+    root = tmp_path / 'photos'
+    a, b, _c = _make_images(root, 'a.png', 'b.png', 'c.png')
+    session = open_session(root, root)
+    win = session.window
+
+    _select(win, a)
+    win.classify_current_image('good')
+    assert win._triage_counts['good'] == 1
+    assert win.classify_history[0]._triage_counted == 1
+
+    win.import_dir_images(str(root))
+    assert win._triage_counts == {}
+    assert win.classify_history[0]._triage_counted == 0
+    assert win.classify_history[0]._triage_epoch is None
+
+    _select(win, b)
+    win.classify_current_image('good')
+    assert win._triage_counts['good'] == 1
+
+    win.undo_classify()
+    assert b.is_file()
+    assert win._triage_counts.get('good', 0) == 0
+    assert win.classify_history[0]._triage_counted == 0
+    assert win.classify_history[0]._triage_epoch is None
+
+    # Even if a new session counter is positive when undoing the pre-reopen entry,
+    # the earlier session's move must not subtract from the new session's total.
+    win._triage_counts['good'] = 1
+    win.undo_classify()
+    assert a.is_file()
+    assert win._triage_counts['good'] == 1

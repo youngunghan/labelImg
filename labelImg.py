@@ -528,6 +528,7 @@ class _ClassifyMoves(list):
         self.copied_dictionary = dict(copied_dictionary) if copied_dictionary is not None else None
         self.is_batch = bool(is_batch)
         self._triage_counted = 0
+        self._triage_epoch = None
 
     def source_root_for(self, src):
         return self.src_roots.get(src, self.source_dir)
@@ -1356,6 +1357,7 @@ class MainWindow(QMainWindow, WindowMixin):
         # Backed by a WAL in SETTING_CLASSIFY_HISTORY for crash/restart recovery.
         self._committed_settings_data = settings.data.copy()
         self._triage_counts = {}
+        self._triage_epoch = 0
         self.classify_history = []
         self._classify_refused_image = None
         self._classify_startup_notices = []
@@ -3683,6 +3685,10 @@ class MainWindow(QMainWindow, WindowMixin):
         self.set_image_list_position(0, images=self.scan_all_images(dir_path))
         if reset_active_learning:
             self._triage_counts = {}
+            self._triage_epoch += 1
+            for _entry in self.classify_history:
+                _entry._triage_counted = 0
+                _entry._triage_epoch = None
             self.assist.on_directory_scanned()
         else:
             # Same-directory refresh: scan_all_images just replaced m_img_list
@@ -4732,10 +4738,19 @@ class MainWindow(QMainWindow, WindowMixin):
                 _cleanup_dest_dir()
                 report_refusal(escape('Could not create "%s": %s' % (dict_path, error), quote=False))
                 return
+            dict_verify_err = None
+            dict_inconclusive = False
             try:
                 cur_dict_st = os.lstat(dict_path)
+            except FileNotFoundError as verify_err:
+                cur_dict_st = None
+                dict_verify_err = (
+                    'Destination dictionary "%s" could not be verified after writing: %s'
+                    % (dict_path, verify_err)
+                )
             except OSError as verify_err:
                 cur_dict_st = None
+                dict_inconclusive = True
                 dict_verify_err = (
                     'Destination dictionary "%s" could not be verified after writing: %s'
                     % (dict_path, verify_err)
@@ -4748,13 +4763,49 @@ class MainWindow(QMainWindow, WindowMixin):
                     dict_verify_err = (
                         'Destination dictionary "%s" was replaced during creation.' % dict_path
                     )
-                elif not _matches_fingerprint(dict_path, moves.copied_dictionary):
-                    dict_verify_err = (
-                        'Destination dictionary "%s" content changed during creation.' % dict_path
-                    )
                 else:
-                    dict_verify_err = None
+                    try:
+                        live_fp = _file_fingerprint(dict_path)
+                    except FileNotFoundError as verify_err:
+                        cur_dict_st = None
+                        dict_verify_err = (
+                            'Destination dictionary "%s" could not be verified after writing: %s'
+                            % (dict_path, verify_err)
+                        )
+                    except OSError as verify_err:
+                        dict_inconclusive = True
+                        dict_verify_err = (
+                            'Destination dictionary "%s" could not be verified after writing: %s'
+                            % (dict_path, verify_err)
+                        )
+                    else:
+                        if (live_fp['size'] != moves.copied_dictionary['size']
+                                or live_fp['sha256'] != moves.copied_dictionary['sha256']):
+                            dict_verify_err = (
+                                'Destination dictionary "%s" content changed during creation.' % dict_path
+                            )
             if dict_verify_err is not None:
+                if dict_inconclusive:
+                    moves[:] = []
+                    moves.image_destinations = []
+                    moves.image_count = 0
+                    moves.copied_dictionary['dict_owned'] = True
+                    if dict_identity is not None:
+                        moves.copied_dictionary['_identity'] = dict_identity
+                    moves.state = 'in_progress'
+                    wal_note = ''
+                    try:
+                        self._persist_classify_history(self.classify_history)
+                    except Exception as wal_err:
+                        wal_note = ' Journal update failed: %s.' % wal_err
+                    self.error_message('Classify halted', escape(
+                        dict_verify_err
+                        + ' No files were moved; journal entry retained in_progress with ownership of "%s".%s'
+                        % (dict_path, wal_note),
+                        quote=False,
+                    ))
+                    self._update_triage_stats()
+                    return
                 moves.copied_dictionary['dict_owned'] = False
                 self.classify_history = list(prior_history)
                 wal_note = ''
@@ -4940,6 +4991,7 @@ class MainWindow(QMainWindow, WindowMixin):
 
         self._triage_counts[target] = self._triage_counts.get(target, 0) + len(image_paths)
         moves._triage_counted = len(image_paths)
+        moves._triage_epoch = self._triage_epoch
 
         any_coco = any(plan['coco_target'] for plan in image_plans)
         all_retained = [rp for plan in image_plans for rp in plan['retained']]
@@ -5293,7 +5345,7 @@ class MainWindow(QMainWindow, WindowMixin):
             self._update_triage_stats()
             return
 
-        if moves._triage_counted > 0 and moves.target and self.last_open_dir and os.path.normcase(os.path.abspath(moves.source_dir)) == os.path.normcase(os.path.abspath(self.last_open_dir)):
+        if moves._triage_counted > 0 and moves._triage_epoch == self._triage_epoch and moves.target:
             self._triage_counts[moves.target] = max(0, self._triage_counts.get(moves.target, 0) - moves._triage_counted)
 
         dictionary_note, dict_rm_failed = _cleanup_classify_dictionary_detailed(moves, restored=True)
@@ -5304,6 +5356,7 @@ class MainWindow(QMainWindow, WindowMixin):
             moves.undo_attempted.clear()
             moves.state = 'in_progress'
             moves._triage_counted = 0
+            moves._triage_epoch = None
         else:
             self.classify_history.pop()
 
