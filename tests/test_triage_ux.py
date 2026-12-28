@@ -3503,7 +3503,7 @@ def test_move_file_exclusive_copy_halts_when_dst_edited_in_place_during_src_hash
 
     def edit_dst_on_src_hash(path, fp):
         ok = real_match(path, fp)
-        if not edited['done'] and os.path.normcase(os.path.abspath(str(path))) == src_key:
+        if not edited['done'] and dst.is_file() and os.path.normcase(os.path.abspath(str(path))) == src_key:
             edited['done'] = True
             with open(dst, 'r+b') as fh:
                 fh.seek(0)
@@ -4326,3 +4326,11 @@ def test_partial_rollback_dict_eviction_and_undo_alias_dest_sync(tmp_path, open_
     win.load_file(str(alias_dest / 'a.png'))
     win.undo_classify()
     assert str(alias_dest / 'a.png') not in win.m_img_list and win.file_path != str(alias_dest / 'a.png')
+
+
+def test_from_record_rejects_embedded_nul_paths(tmp_path):
+    r, d = str(tmp_path / 'photos'), str(tmp_path / 'photos_good')
+    base = {'state': 'in_progress', 'target': 'good', 'source_dir': r, 'dest_dir': d, 'src_roots': {}, 'image_count': 1, 'image_destinations': [str(tmp_path / 'photos_good' / 'a.png')], 'fingerprints': {str(tmp_path / 'photos_good' / 'a.png'): {'size': 1, 'sha256': '0' * 64}}, 'moves': [[str(tmp_path / 'photos_good' / 'a.png'), str(tmp_path / 'photos' / 'a.png')]], 'undo_attempted': [], 'unresolved': [], 'copied_dictionary': None}
+    assert limg._ClassifyMoves.from_record({**base, 'source_dir': r + '\x00'}) is None
+    assert limg._ClassifyMoves.from_record({**base, 'dest_dir': d + '\x00'}) is None
+    assert limg._ClassifyMoves.from_record({**base, 'moves': [[str(tmp_path / 'photos_good' / 'a\x00.png'), str(tmp_path / 'photos' / 'a.png')]]}) is None

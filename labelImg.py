@@ -312,6 +312,10 @@ def _path_match_keys(path):
     return (os.path.normcase(abs_p), os.path.normcase(os.path.realpath(abs_p)))
 
 
+def _is_abs_path(value):
+    return isinstance(value, str) and '\x00' not in value and os.path.isabs(value)
+
+
 def _lexically_within(path, root):
     abs_path = os.path.normcase(os.path.abspath(path))
     abs_root = os.path.normcase(os.path.abspath(root))
@@ -667,8 +671,7 @@ class _ClassifyMoves(list):
         dest_dir = record.get('dest_dir')
         target = record.get('target', '')
         image_count = record.get('image_count', 0)
-        if (not isinstance(source_dir, str) or not os.path.isabs(source_dir)
-                or not isinstance(dest_dir, str) or not os.path.isabs(dest_dir)
+        if (not _is_abs_path(source_dir) or not _is_abs_path(dest_dir)
                 or not isinstance(target, str)
                 or type(image_count) is not int or image_count < 0):
             return None
@@ -682,7 +685,7 @@ class _ClassifyMoves(list):
             return None
         raw_src_roots = record.get('src_roots', {})
         if not isinstance(raw_src_roots, dict) or not all(
-                isinstance(k, str) and isinstance(v, str) and os.path.isabs(k) and os.path.isabs(v)
+                _is_abs_path(k) and _is_abs_path(v)
                 for k, v in raw_src_roots.items()):
             return None
 
@@ -697,11 +700,9 @@ class _ClassifyMoves(list):
         src_roots = dict(raw_src_roots)
         for item in raw_moves:
             if (not isinstance(item, (list, tuple)) or len(item) != 2
-                    or not isinstance(item[0], str) or not isinstance(item[1], str)):
+                    or not _is_abs_path(item[0]) or not _is_abs_path(item[1])):
                 return None
             dst, src = item
-            if not os.path.isabs(dst) or not os.path.isabs(src):
-                return None
             dst_ext = os.path.splitext(dst)[1].lower()
             src_ext = os.path.splitext(src)[1].lower()
             if dst_ext != src_ext or (dst_ext not in valid_img_exts and dst_ext not in valid_sidecar_exts):
@@ -726,13 +727,11 @@ class _ClassifyMoves(list):
         unresolved = []
         for entry in raw_unresolved:
             if (not isinstance(entry, dict)
-                    or not isinstance(entry.get('dest'), str)
-                    or not isinstance(entry.get('src'), str)
+                    or not _is_abs_path(entry.get('dest'))
+                    or not _is_abs_path(entry.get('src'))
                     or not isinstance(entry.get('reason', ''), str)):
                 return None
             dst, src = entry['dest'], entry['src']
-            if not os.path.isabs(dst) or not os.path.isabs(src):
-                return None
             bound_src_root = src_roots.get(src, source_dir)
             if not _lexically_within(dst, dest_dir) or not _lexically_within(src, bound_src_root):
                 return None
@@ -750,7 +749,7 @@ class _ClassifyMoves(list):
         seen_img_dests = set()
         canonical_img_dests = []
         for p in raw_img_dests:
-            if not os.path.isabs(p):
+            if not _is_abs_path(p):
                 return None
             pkey = os.path.normcase(os.path.abspath(p))
             if pkey not in dst_to_src or pkey in seen_img_dests:
@@ -774,7 +773,7 @@ class _ClassifyMoves(list):
             return None
         canonical_attempted = set()
         for p in raw_attempted:
-            if not os.path.isabs(p):
+            if not _is_abs_path(p):
                 return None
             pkey = os.path.normcase(os.path.abspath(p))
             if pkey not in dst_key_to_dst:
@@ -785,7 +784,7 @@ class _ClassifyMoves(list):
         copied_dictionary = None
         if raw_dict is not None:
             if (not isinstance(raw_dict, dict)
-                    or not isinstance(raw_dict.get('path'), str)
+                    or not _is_abs_path(raw_dict.get('path'))
                     or type(raw_dict.get('dict_owned')) is not bool
                     or not _is_valid_fp(raw_dict)):
                 return None
