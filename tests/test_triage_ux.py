@@ -4282,3 +4282,19 @@ def test_clean_abort_at_cap_does_not_reinstate_empty_mutated_committed_conflict(
     win.file_path = None
     win.undo_classify()
     assert len(win.classify_history) == cap - 1
+
+
+def test_single_undo_from_other_dir_does_not_prompt_dirty_unrelated_active_image(tmp_path, open_session, monkeypatch):
+    root, other_dir = tmp_path / 'photos', tmp_path / 'other'
+    (a,) = _make_images(root, 'a.png')
+    (other,) = _make_images(other_dir, 'other.png')
+    win = open_session(root, root).window
+    _select(win, a)
+    win.classify_current_image('good')
+    win.open_dir_dialog(dir_path=str(other_dir), silent=True)
+    _select(win, other)
+    win.set_dirty()
+    prompts = []
+    monkeypatch.setattr(win, 'may_continue', lambda: (prompts.append('prompt'), False)[1])
+    win.undo_classify()
+    assert prompts == [] and a.is_file() and win.file_path == str(other) and win.dirty is True

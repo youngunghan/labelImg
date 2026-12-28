@@ -5598,9 +5598,11 @@ class MainWindow(QMainWindow, WindowMixin):
                     for dst, orig in pending
                 )
             )
-            pending_img_restore = any(
+            open_real_root = os.path.realpath(self.last_open_dir) if self.last_open_dir else None
+            pending_img_restore = bool(open_real_root) and any(
                 os.path.normcase(os.path.abspath(dst)) in current_img_dest_keys
-                for dst, _orig in pending
+                and _path_is_within(os.path.realpath(orig), open_real_root)
+                for dst, orig in pending
             )
             preserve_active = bool(
                 self.file_path is not None
