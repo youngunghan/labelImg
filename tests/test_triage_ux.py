@@ -3574,3 +3574,55 @@ def test_move_file_exclusive_cleanup_halts_when_src_vanishes_during_dst_hash(tmp
     with pytest.raises(limg._MoveHaltError):
         limg._move_file_exclusive(str(src), str(dst))
     assert state['dst_checks'] >= 3 and dst.read_bytes() == b'orig'
+
+
+# ---------------------------------------------------------------------------
+# Regression test for Codex L3 review round 35
+# ---------------------------------------------------------------------------
+
+def test_from_record_and_cleanup_reject_contradictory_dict_pending_and_owned(tmp_path):
+    root = tmp_path / 'photos'
+    dest = root.with_name('photos_good')
+    root.mkdir()
+    dest.mkdir()
+    dict_path = dest / 'classes.txt'
+    dict_data = b'cat\n'
+    dict_path.write_bytes(dict_data)
+    st = os.lstat(dict_path)
+    fp = {'size': len(dict_data), 'sha256': hashlib.sha256(dict_data).hexdigest()}
+    assert limg._ClassifyMoves.from_record({
+        'state': 'in_progress',
+        'moves': [],
+        'target': 'good',
+        'source_dir': str(root),
+        'dest_dir': str(dest),
+        'image_count': 0,
+        'image_destinations': [],
+        'fingerprints': {},
+        'undo_attempted': [],
+        'unresolved': [],
+        'copied_dictionary': {
+            'path': str(dict_path),
+            **fp,
+            'dict_owned': True,
+            'dict_pending': True,
+            'identity': [st.st_dev, st.st_ino],
+        },
+    }) is None
+
+    moves = limg._ClassifyMoves(
+        [],
+        state='committed',
+        target='good',
+        source_dir=str(root),
+        dest_dir=str(dest),
+        copied_dictionary={
+            'path': str(dict_path),
+            **fp,
+            'dict_owned': True,
+            'dict_pending': True,
+            '_identity': (st.st_dev, st.st_ino),
+        },
+    )
+    _note, failed = limg._cleanup_classify_dictionary_detailed(moves, restored=True)
+    assert failed is False and dict_path.read_bytes() == dict_data

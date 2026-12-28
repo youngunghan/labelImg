@@ -403,9 +403,10 @@ def _move_file_exclusive(src, dst, expected_fp=None):
                 )
         try:
             pre_src_st = os.lstat(src)
+            pre_dst_st = os.lstat(dst)
         except OSError as verify_err:
             raise _MoveHaltError(
-                'Source "%s" became inaccessible before removal: %s' % (src, verify_err)
+                'Source or destination "%s" became inaccessible before removal: %s' % (dst, verify_err)
             ) from verify_err
         if not _matches_fingerprint(src, src_fp) or not _matches_fingerprint(dst, src_fp):
             raise _MoveHaltError(
@@ -423,7 +424,8 @@ def _move_file_exclusive(src, dst, expected_fp=None):
                 or created_dst_id is None or not created_dst_id[1]
                 or (os.name == 'nt' and not created_dst_id[0])
                 or (cur_st.st_dev, cur_st.st_ino) != created_dst_id
-                or cur_st.st_size != src_fp['size']):
+                or cur_st.st_size != src_fp['size']
+                or cur_st.st_mtime_ns != pre_dst_st.st_mtime_ns):
             raise _MoveHaltError(
                 'Destination "%s" was replaced before removing "%s"; refusing to unlink source or competing file.'
                 % (dst, src)
@@ -485,19 +487,6 @@ def _move_file_exclusive(src, dst, expected_fp=None):
                     % dst
                 )
             try:
-                cur_st2 = os.lstat(dst)
-            except FileNotFoundError:
-                raise
-            except OSError as stat_err:
-                raise _MoveHaltError(
-                    'Move failed and could not re-inspect "%s" before cleanup: %s' % (dst, stat_err)
-                ) from stat_err
-            if (not stat.S_ISREG(cur_st2.st_mode)
-                    or (cur_st2.st_dev, cur_st2.st_ino) != created_dst_id):
-                raise _MoveHaltError(
-                    'Move failed and "%s" was replaced before cleanup; refusing to delete competing file.' % dst
-                )
-            try:
                 cur_src2 = os.lstat(src)
             except OSError as src_err:
                 raise _MoveHaltError(
@@ -512,6 +501,21 @@ def _move_file_exclusive(src, dst, expected_fp=None):
                 raise _MoveHaltError(
                     'Move failed and source "%s" changed before cleanup; preserving destination "%s".'
                     % (src, dst)
+                )
+            try:
+                cur_st2 = os.lstat(dst)
+            except FileNotFoundError:
+                raise
+            except OSError as stat_err:
+                raise _MoveHaltError(
+                    'Move failed and could not re-inspect "%s" before cleanup: %s' % (dst, stat_err)
+                ) from stat_err
+            if (not stat.S_ISREG(cur_st2.st_mode)
+                    or (cur_st2.st_dev, cur_st2.st_ino) != created_dst_id
+                    or cur_st2.st_size != cur_st.st_size
+                    or cur_st2.st_mtime_ns != cur_st.st_mtime_ns):
+                raise _MoveHaltError(
+                    'Move failed and "%s" was replaced before cleanup; refusing to delete competing file.' % dst
                 )
             try:
                 os.unlink(dst)
@@ -778,6 +782,8 @@ class _ClassifyMoves(list):
                 if type(raw_dict['dict_pending']) is not bool:
                     return None
                 if raw_dict['dict_pending']:
+                    if raw_dict['dict_owned']:
+                        return None
                     copied_dictionary['dict_pending'] = True
             if 'identity' in raw_dict:
                 raw_ident = raw_dict['identity']
@@ -1153,7 +1159,10 @@ def _cleanup_classify_dictionary_detailed(moves, restored):
     path = moves.copied_dictionary.get('path', '')
     if not path:
         return '', False
-    owned = bool(moves.copied_dictionary.get('dict_owned', False))
+    owned = (
+        bool(moves.copied_dictionary.get('dict_owned', False))
+        and not bool(moves.copied_dictionary.get('dict_pending', False))
+    )
     try:
         os.lstat(path)
     except FileNotFoundError:
