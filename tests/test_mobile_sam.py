@@ -1509,3 +1509,63 @@ def test_tier1a_real_ort_fixtures_and_startup_restore(tmp_path):
     finally:
         win.dirty = False
         win.close()
+
+
+def test_decoder_low_res_masks_symbolic_dynamic_spatial_dims():
+    import numpy as np
+
+    enc_in, enc_out = _valid_encoder_meta()
+    dec_in, _ = _valid_decoder_meta(with_masks=False, with_low_res=False)
+    sym_lr = _FakeMeta(
+        'low_res_masks',
+        [
+            'Slicelow_res_masks_dim_0',
+            'Slicelow_res_masks_dim_1',
+            'Slicelow_res_masks_dim_2',
+            'Slicelow_res_masks_dim_3',
+        ],
+        'tensor(float)',
+    )
+    iou_meta = _FakeMeta('iou_predictions', [1, 3], 'tensor(float)')
+    masks_meta = _FakeMeta('masks', [1, 3, 'orig_height', 'orig_width'], 'tensor(float)')
+    good_enc = _FakeSession(enc_in, enc_out, lambda _n, _f: [np.zeros((1, 256, 64, 64), dtype=np.float32)])
+
+    # Symbolic dynamic spatial dims accepted alongside 'masks'.
+    be_both = MobileSamBackend(
+        _encoder_session=good_enc,
+        _decoder_session=_FakeSession(dec_in, [masks_meta, iou_meta, sym_lr], None),
+    )
+    assert be_both._mask_output_name == 'masks'
+
+    # Symbolic dynamic spatial dims accepted as sole mask output when runtime shape is (256, 256).
+    def _run_lr_256(_n, _f):
+        lr = np.full((1, 3, 256, 256), -5.0, dtype=np.float32)
+        lr[0, 1, 40:120, 40:120] = 5.0
+        return [lr, np.array([[0.1, 0.9, 0.2]], dtype=np.float32)]
+
+    be_lr_ok = MobileSamBackend(
+        _encoder_session=good_enc,
+        _decoder_session=_FakeSession(dec_in, [iou_meta, sym_lr], _run_lr_256),
+    )
+    mask = be_lr_ok.segment(np.zeros((200, 333, 3), dtype=np.uint8), SegPrompt(points=[(100.0, 80.0, 1)]))
+    assert mask.polygon and is_simple_polygon(mask.polygon)
+
+    # Runtime shape mismatch on sole dynamic low_res_masks is still rejected.
+    be_lr_bad = MobileSamBackend(
+        _encoder_session=good_enc,
+        _decoder_session=_FakeSession(
+            dec_in,
+            [iou_meta, sym_lr],
+            lambda _n, _f: [np.zeros((1, 3, 128, 128), dtype=np.float32), np.array([[0.1, 0.9, 0.2]], dtype=np.float32)],
+        ),
+    )
+    with pytest.raises(ValueError, match=r'expected \(256, 256\)'):
+        be_lr_bad.segment(np.zeros((200, 333, 3), dtype=np.uint8), SegPrompt(points=[(100.0, 80.0, 1)]))
+
+    # Wrong static spatial int on low_res_masks is still rejected at load time.
+    bad_static_lr = _FakeMeta('low_res_masks', [1, 3, 128, 128], 'tensor(float)')
+    with pytest.raises(ValueError, match='low_res_masks'):
+        MobileSamBackend(
+            _encoder_session=good_enc,
+            _decoder_session=_FakeSession(dec_in, [iou_meta, bad_static_lr], None),
+        )

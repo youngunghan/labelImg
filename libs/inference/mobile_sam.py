@@ -301,11 +301,11 @@ def _validate_decoder_session(session: Any) -> str:
         if not (
             _is_batch_1_or_dyn(lr_shape[0])
             and _is_pos_int_or_dyn(lrk)
-            and _is_static_int(lr_shape[2], 256)
-            and _is_static_int(lr_shape[3], 256)
+            and (_is_static_int(lr_shape[2], 256) or _is_dyn(lr_shape[2]))
+            and (_is_static_int(lr_shape[3], 256) or _is_dyn(lr_shape[3]))
         ):
             raise ValueError(
-                "MobileSAM decoder output 'low_res_masks' must have shape (1|dyn, K>=1|dyn, 256, 256), got %r"
+                "MobileSAM decoder output 'low_res_masks' must have shape (1|dyn, K>=1|dyn, 256|dyn, 256|dyn), got %r"
                 % (lr_shape,)
             )
         if type(lrk) is int:
