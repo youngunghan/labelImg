@@ -25,7 +25,7 @@ def test_run_self_test_reports_runtime_state_and_preserves_settings(tmp_path, mo
     report = json.loads(report_path.read_text(encoding='utf-8'))
 
     assert result == 0
-    assert report['resources'] == report['main_window'] == report['strings'] == 'ok'
+    assert report['resources'] == report['main_window'] == report['strings'] == report['image_open'] == 'ok'
     assert report['bundled_class_file'] == 'ok'
     assert report['predefined_classes'] > 0
     assert report['frozen'] is False
@@ -243,6 +243,27 @@ def test_missing_representative_string_key_fails_self_test(tmp_path, monkeypatch
 
     assert result == 1
     assert 'aiModelSettings' in report['strings']
+    assert report['passed'] is False
+
+
+def test_image_open_failure_fails_self_test(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import labelImg
+
+    window = SimpleNamespace(
+        label_hist=['person'],
+        string_bundle=SimpleNamespace(get_string=lambda _string_id: 'resolved value'),
+        load_file=lambda _path: False,
+        dirty=False,
+    )
+    monkeypatch.setenv('LABELIMG_SELF_TEST_REQUIRE_AI', '0')
+    report_path = tmp_path / 'image-open-fail.json'
+    result = self_test.run_self_test(
+        report_path, lambda _argv: (None, window), labelImg.bundled_class_file_path())
+    report = json.loads(report_path.read_text(encoding='utf-8'))
+
+    assert result == 1
+    assert report['image_open'].startswith('error: ')
     assert report['passed'] is False
 
 

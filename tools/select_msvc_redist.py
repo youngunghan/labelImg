@@ -2,13 +2,17 @@
 
 Locates MSVC CRT DLL directories via ``vswhere.exe`` only (no ``System32``
 fallback), validates PE COFF x64 architecture (``0x8664``) and file version
-(``>= 14.40``) across every matching unmangled MSVC runtime DLL, and optionally
-removes stale Qt private runtime copies after verifying replacements exist.
+(``>= 14.40``) across every matching unmangled MSVC runtime DLL, computes each
+selected DLL's SHA-256 digest, and exports ``LABELIMG_MSVC_REDIST_DIR``,
+``LABELIMG_MSVC_REQUIRED_DLLS``, and ``LABELIMG_MSVC_SOURCE_HASHES`` without
+modifying any installed package directory.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -45,6 +49,17 @@ class MsvcRedistError(RuntimeError):
 
 def is_unmangled_msvc_runtime(filename: str) -> bool:
     return bool(MSVC_RUNTIME_RE.fullmatch(filename))
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open('rb') as handle:
+        while True:
+            chunk = handle.read(65536)
+            if not chunk:
+                break
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def read_pe_machine(path: Path) -> Optional[int]:
@@ -280,105 +295,46 @@ def select_msvc_redist(
     return best_dir, best_dlls
 
 
-def clean_pyqt5_msvc_dlls(
-    qt_bin: Path,
-    validated_dlls: Dict[str, Path],
-    *,
-    selected_dir: Optional[Path] = None,
-) -> List[str]:
-    """Verify replacements exist in ``validated_dlls`` before removing Qt's copies."""
-    redirected_qt = _has_symlink_or_reparse_ancestor(qt_bin)
-    if redirected_qt is not None:
-        raise MsvcRedistError(f'Refusing symlink/reparse point in PyQt5/Qt5/bin path: {redirected_qt}')
-    if not qt_bin.is_dir():
-        raise MsvcRedistError(f'Could not locate regular PyQt5/Qt5/bin directory: {qt_bin}')
-
-    protected_dirs = set()
-    if selected_dir is not None:
-        protected_dirs.add(selected_dir)
-    for dll_path in validated_dlls.values():
-        protected_dirs.add(dll_path.parent)
-    qt_norm = os.path.normcase(os.path.realpath(str(qt_bin)))
-    for prot in protected_dirs:
-        if os.path.normcase(os.path.realpath(str(prot))) == qt_norm:
-            raise MsvcRedistError(
-                f'Refusing to clean Qt directory because it matches selected MSVC Redist directory: {qt_bin}'
-            )
-        try:
-            if os.path.samefile(str(qt_bin), str(prot)):
-                raise MsvcRedistError(
-                    f'Refusing to clean Qt directory because it matches selected MSVC Redist directory: {qt_bin}'
-                )
-        except OSError:
-            pass
-
-    to_remove: List[Path] = []
-    for entry in sorted(qt_bin.iterdir(), key=lambda p: p.name.lower()):
-        if not is_unmangled_msvc_runtime(entry.name):
-            continue
-        if _is_symlink_or_reparse(entry) or not entry.is_file():
-            raise MsvcRedistError(f'Unexpected non-regular MSVC entry in PyQt5/Qt5/bin: {entry}')
-        to_remove.append(entry)
-
-    missing = sorted(entry.name.lower() for entry in to_remove if entry.name.lower() not in validated_dlls)
-    if missing:
-        raise MsvcRedistError(
-            'Refusing to remove PyQt5/Qt5/bin MSVC DLL(s) with no validated Redist counterpart: '
-            + ', '.join(missing)
-        )
-
-    removed: List[str] = []
-    for entry in to_remove:
-        entry.unlink()
-        removed.append(entry.name.lower())
-    return sorted(set(removed))
-
-
-def _default_pyqt5_qt_bin() -> Path:
-    import PyQt5
-
-    return Path(os.path.abspath(PyQt5.__file__)).parent / 'Qt5' / 'bin'
-
-
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description='Select a pinned VS x64 MSVC Redistributable CRT directory.')
     parser.add_argument('--vswhere', type=Path, default=None, help='Override path to vswhere.exe.')
     parser.add_argument('--github-env', type=Path, default=None, help='Append env vars to GITHUB_ENV file.')
     parser.add_argument('--github-path', type=Path, default=None, help='Append CRT directory to GITHUB_PATH file.')
-    parser.add_argument('--clean-pyqt5', action='store_true', help='Remove stale MSVC DLLs from PyQt5/Qt5/bin.')
-    parser.add_argument('--pyqt5-bin', type=Path, default=None, help='Override path to PyQt5/Qt5/bin.')
     args = parser.parse_args(argv)
 
     try:
         selected_dir, validated_dlls = select_msvc_redist(vswhere_path=args.vswhere)
-        required_dlls = set(CORE_MSVC_DLLS)
-        if args.clean_pyqt5:
-            qt_bin = args.pyqt5_bin if args.pyqt5_bin is not None else _default_pyqt5_qt_bin()
-            removed = clean_pyqt5_msvc_dlls(qt_bin, validated_dlls, selected_dir=selected_dir)
-            required_dlls.update(removed)
-            if removed:
-                print(f'Removed stale PyQt5/Qt5/bin MSVC DLLs: {", ".join(removed)}')
-            else:
-                print('No stale MSVC DLLs found in PyQt5/Qt5/bin.')
+        source_hashes = {
+            name: sha256_file(validated_dlls[name])
+            for name in sorted(validated_dlls)
+        }
     except MsvcRedistError as exc:
         print(f'ERROR: {exc}', file=sys.stderr)
         return 1
 
-    sorted_required = sorted(required_dlls)
+    sorted_required = sorted(CORE_MSVC_DLLS)
     print(f'Selected MSVC Redist CRT: {selected_dir}')
-    for name in sorted_required:
+    for name in sorted(validated_dlls):
         ver = read_windows_file_version(validated_dlls[name])
-        print(f'  {name}: version={ver}, path={validated_dlls[name]}')
+        print(f'  {name}: version={ver}, sha256={source_hashes[name]}, path={validated_dlls[name]}')
 
     selected_text = str(selected_dir)
-    if '\r' in selected_text or '\n' in selected_text:
-        print(f'ERROR: Invalid newline in selected MSVC Redist path: {selected_text!r}', file=sys.stderr)
-        return 1
+    required_csv = ','.join(sorted_required)
+    hashes_json = json.dumps(source_hashes, sort_keys=True, separators=(',', ':'))
+    for label, value in (
+        ('selected MSVC Redist path', selected_text),
+        ('LABELIMG_MSVC_REQUIRED_DLLS', required_csv),
+        ('LABELIMG_MSVC_SOURCE_HASHES', hashes_json),
+    ):
+        if '\r' in value or '\n' in value:
+            print(f'ERROR: Invalid newline in {label}: {value!r}', file=sys.stderr)
+            return 1
 
     if args.github_env is not None:
         with args.github_env.open('a', encoding='utf-8') as handle:
             handle.write(f'LABELIMG_MSVC_REDIST_DIR={selected_text}\n')
-            handle.write(f'LABELIMG_MSVC_REQUIRED_DLLS={",".join(sorted_required)}\n')
+            handle.write(f'LABELIMG_MSVC_REQUIRED_DLLS={required_csv}\n')
+            handle.write(f'LABELIMG_MSVC_SOURCE_HASHES={hashes_json}\n')
 
     if args.github_path is not None:
         with args.github_path.open('a', encoding='utf-8') as handle:

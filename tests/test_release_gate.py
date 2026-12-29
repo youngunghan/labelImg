@@ -98,7 +98,7 @@ def test_select_msvc_redist_highest_valid_and_rejections(tmp_path):
             version_reader=lambda p: all_versions.get(p),
         )
 
-    # Ancestor symlink/reparse point above install/CRT/qt_bin must fail closed.
+    # Ancestor symlink/reparse point above install/CRT must fail closed.
     import os as _os
     import types as _types
     real_lstat = _os.lstat
@@ -118,32 +118,22 @@ def test_select_msvc_redist_highest_valid_and_rejections(tmp_path):
                 install_paths=[vs_new],
                 version_reader=lambda p: all_versions.get(p),
             )
-        qt_dummy = tmp_path / 'qt_dummy'
-        qt_dummy.mkdir()
-        with pytest.raises(mod.MsvcRedistError, match='symlink/reparse point'):
-            mod.clean_pyqt5_msvc_dlls(qt_dummy, dlls, selected_dir=expected_crt)
     finally:
         _os.lstat = old_lstat
 
 
-def test_select_msvc_redist_clean_pyqt5_and_github_env(tmp_path, monkeypatch):
+def test_select_msvc_redist_non_destructive_and_source_hashes(tmp_path, monkeypatch):
+    import json
+
     mod = _load_select_msvc()
     vs_root = tmp_path / 'vs'
     crt, all_versions = _write_crt_dir(vs_root, '14.44.35211', _default_dll_specs((14, 44, 35211, 0)))
 
-    qt_bin = tmp_path / 'qt_bin'
-    qt_bin.mkdir()
-    # Add an extra runtime DLL with no counterpart in crt -> must fail closed BEFORE deleting anything.
-    (qt_bin / 'msvcp140.dll').write_bytes(b'old')
-    (qt_bin / 'msvcp140_atomic_wait.dll').write_bytes(b'old-extra')
-    with pytest.raises(mod.MsvcRedistError, match='msvcp140_atomic_wait.dll'):
-        mod.clean_pyqt5_msvc_dlls(qt_bin, {'msvcp140.dll': crt / 'msvcp140.dll'})
-    assert (qt_bin / 'msvcp140.dll').exists()
-    assert (qt_bin / 'msvcp140_atomic_wait.dll').exists()
-
-    # --pyqt5-bin pointing to the selected Redist directory itself must fail closed.
-    with pytest.raises(mod.MsvcRedistError, match='matches selected MSVC Redist directory'):
-        mod.clean_pyqt5_msvc_dlls(crt, {'msvcp140.dll': crt / 'msvcp140.dll'}, selected_dir=crt)
+    # Removed destructive Qt cleanup API and CLI flags must stay absent.
+    assert not hasattr(mod, 'clean_pyqt5_msvc_dlls')
+    assert not hasattr(mod, '_default_pyqt5_qt_bin')
+    with pytest.raises(SystemExit):
+        mod.main(['--clean-pyqt5'])
 
     # Case-colliding matching DLLs (simulated case-distinct directory listing) must fail closed.
     real_iterdir = Path.iterdir
@@ -161,7 +151,7 @@ def test_select_msvc_redist_clean_pyqt5_and_github_env(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, 'iterdir', real_iterdir)
     monkeypatch.setattr(Path, 'is_file', real_is_file)
 
-    # Now add the counterpart and verify clean + env export.
+    # Extra validated DLL is included in LABELIMG_MSVC_SOURCE_HASHES without touching any wheel dir.
     (crt / 'msvcp140_atomic_wait.dll').write_bytes(_synthetic_pe(0x8664))
     all_versions[crt / 'msvcp140_atomic_wait.dll'] = (14, 44, 35211, 0)
 
@@ -180,46 +170,15 @@ def test_select_msvc_redist_clean_pyqt5_and_github_env(tmp_path, monkeypatch):
         '--vswhere', str(vswhere),
         '--github-env', str(gh_env),
         '--github-path', str(gh_path),
-        '--clean-pyqt5',
-        '--pyqt5-bin', str(qt_bin),
     ])
     assert rc == 0
-    assert not (qt_bin / 'msvcp140.dll').exists()
-    assert not (qt_bin / 'msvcp140_atomic_wait.dll').exists()
-    env_text = gh_env.read_text(encoding='utf-8')
-    assert f'LABELIMG_MSVC_REDIST_DIR={crt}' in env_text
-    assert 'msvcp140_atomic_wait.dll' in env_text
-    assert 'vcruntime140_1.dll' in env_text
+    env_lines = dict(line.split('=', 1) for line in gh_env.read_text(encoding='utf-8').splitlines())
+    assert env_lines['LABELIMG_MSVC_REDIST_DIR'] == str(crt)
+    assert 'vcruntime140_1.dll' in env_lines['LABELIMG_MSVC_REQUIRED_DLLS'].split(',')
+    hashes = json.loads(env_lines['LABELIMG_MSVC_SOURCE_HASHES'])
+    assert hashes['msvcp140.dll'] == mod.sha256_file(crt / 'msvcp140.dll')
+    assert hashes['msvcp140_atomic_wait.dll'] == mod.sha256_file(crt / 'msvcp140_atomic_wait.dll')
     assert gh_path.read_text(encoding='utf-8').strip() == str(crt)
-
-    # Default --clean-pyqt5 route (without --pyqt5-bin) must preserve unresolved
-    # PyQt5.__file__ path so symlink/reparse ancestors are refused before deletion.
-    import os as _os
-    import sys as _sys
-    import types as _types
-    fake_pkg_dir = tmp_path / 'fake_pyqt5_parent' / 'PyQt5'
-    fake_qt_bin = fake_pkg_dir / 'Qt5' / 'bin'
-    fake_qt_bin.mkdir(parents=True)
-    fake_dll = fake_qt_bin / 'msvcp140.dll'
-    fake_dll.write_bytes(b'old')
-    fake_mod = _types.SimpleNamespace(__file__=str(fake_pkg_dir / '__init__.py'))
-    monkeypatch.setitem(_sys.modules, 'PyQt5', fake_mod)
-    assert mod._default_pyqt5_qt_bin() == fake_qt_bin
-
-    real_lstat = _os.lstat
-    monkeypatch.setattr(
-        _os,
-        'lstat',
-        lambda path: _types.SimpleNamespace(st_file_attributes=0x400)
-        if Path(path) == fake_pkg_dir.parent
-        else real_lstat(path),
-    )
-    rc_redirected = mod.main([
-        '--vswhere', str(vswhere),
-        '--clean-pyqt5',
-    ])
-    assert rc_redirected == 1
-    assert fake_dll.exists()
 
 
 def _load_spec_policy():
@@ -227,8 +186,9 @@ def _load_spec_policy():
     source = spec_path.read_text(encoding='utf-8')
     tree = ast.parse(source, filename=str(spec_path))
     wanted_names = {
+        '_EXCLUDED_QT_PLUGINS', '_EXCLUDED_WIN_QT_DLLS', '_filter_unused_qt_plugins',
         '_SELECT_MSVC_PATH', '_SELECT_MSVC_SPEC', '_select_msvc',
-        '_MSVC_RUNTIME_RE', '_CORE_MSVC_DLLS', '_PE_MACHINE_AMD64', '_QT_BIN',
+        '_MSVC_RUNTIME_RE', '_CORE_MSVC_DLLS', '_PE_MACHINE_AMD64', '_QT_BINS',
         '_basename', '_is_msvc_runtime', '_is_symlink_or_reparse',
         '_has_symlink_or_reparse_ancestor', '_pe_machine',
         '_file_version', '_apply_msvc_runtime_policy',
@@ -282,11 +242,15 @@ def test_labelimg_spec_upx_and_msvc_policy(tmp_path):
     numpy_mangled = tmp_path / 'msvcp140-0123456789abcdef0123456789abcdef.dll'
     numpy_mangled.write_bytes(_synthetic_pe(0x8664))
     binaries = [
-        ('PyQt5\\Qt5\\bin\\msvcp140.dll', str(tmp_path / 'old_msvcp140.dll'), 'BINARY'),
+        ('msvcp140.dll', str(tmp_path / 'python_msvcp140.dll'), 'BINARY'),
+        ('PySide6\\msvcp140.dll', str(tmp_path / 'pyside6_msvcp140.dll'), 'BINARY'),
+        ('shiboken6\\vcruntime140.dll', str(tmp_path / 'shiboken6_vcruntime140.dll'), 'BINARY'),
         ('numpy.libs/msvcp140-0123456789abcdef0123456789abcdef.dll', str(numpy_mangled), 'BINARY'),
     ]
 
-    # Pinned CI build preserves delvewheel-mangled numpy DLL and injects required + core DLLs from pinned dir.
+    # Pinned CI build strips competing unmangled copies from Python, PySide6/,
+    # and shiboken6/, preserves delvewheel-mangled numpy DLL, and injects
+    # validated copies exclusively at bundle root.
     result = apply_policy(
         binaries,
         is_windows=True,
@@ -300,7 +264,26 @@ def test_labelimg_spec_upx_and_msvc_policy(tmp_path):
     assert out_map['concrt140.dll'] == str(pinned / 'concrt140.dll')
     assert out_map['msvcp140.dll'] == str(pinned / 'msvcp140.dll')
     assert out_map['vcruntime140.dll'] == str(pinned / 'vcruntime140.dll')
-    assert 'PyQt5\\Qt5\\bin\\msvcp140.dll' not in out_map
+    assert 'PySide6\\msvcp140.dll' not in out_map
+    assert 'shiboken6\\vcruntime140.dll' not in out_map
+
+    # Verify unused Qt plugin and Windows Qt6Network.dll filter.
+    filter_fn = ns['_filter_unused_qt_plugins']
+    raw_qt = [
+        ('PySide6/plugins/imageformats/qpdf.dll', 'x', 'BINARY'),
+        ('PySide6/Qt/plugins/imageformats/libqpdf.so', 'x', 'BINARY'),
+        ('PySide6/plugins/platforminputcontexts/qtvirtualkeyboardplugin.dll', 'x', 'BINARY'),
+        ('PySide6/plugins/generic/qtuiotouchplugin.dll', 'x', 'BINARY'),
+        ('PySide6/Qt6Network.dll', 'x', 'BINARY'),
+        ('PySide6/plugins/imageformats/qjpeg.dll', 'x', 'BINARY'),
+        ('PySide6/Qt6Core.dll', 'x', 'BINARY'),
+    ]
+    win_filtered = [e[0] for e in filter_fn(raw_qt, is_windows=True)]
+    assert win_filtered == ['PySide6/plugins/imageformats/qjpeg.dll', 'PySide6/Qt6Core.dll']
+    lin_filtered = [e[0] for e in filter_fn(raw_qt, is_windows=False)]
+    assert 'PySide6/Qt6Network.dll' in lin_filtered
+    assert 'PySide6/Qt/plugins/imageformats/libqpdf.so' not in lin_filtered
+    assert 'PySide6.support.deprecated' in source
 
     # Pinned CI build fails closed if env_required_csv names a malformed, path-containing, or empty entry.
     for bad_csv in ('../evil.dll', '../msvcp140.dll', 'sub\\vcruntime140.dll', 'msvcp140.dll,,vcruntime140.dll', 'msvcp140.dll,'):
@@ -415,9 +398,25 @@ def _extract_release_provenance_helpers():
     marker = '      - name: Inventory the final exe and collect licences\n'
     block = rel_text.split(marker, 1)[1].split("          '@ | python -", 1)[0]
     py_src = '\n'.join(line[10:] for line in block.split("        run: |\n          @'\n", 1)[1].splitlines())
-    ns = {'re': __import__('re'), 'subprocess': __import__('subprocess')}
+    ns = {
+        're': __import__('re'),
+        'subprocess': __import__('subprocess'),
+        'json': __import__('json'),
+        'os': __import__('os'),
+        'sys': __import__('sys'),
+        'hashlib': __import__('hashlib'),
+        'posixpath': __import__('posixpath'),
+        'csv': __import__('csv'),
+        'Path': Path,
+        'metadata': __import__('importlib.metadata', fromlist=['metadata']),
+    }
     tree = ast.parse(py_src)
-    wanted = {'SHA40_RE', 'RELEASE_TAG_RE', 'resolve_release_ref', 'expand_and_validate_urls'}
+    wanted = {
+        'SHA40_RE', 'SHA64_RE', 'RELEASE_TAG_RE', 'EXPECTED_OPENGL32SW_SHA256',
+        'CORE_MSVC_DLLS', 'resolve_release_ref', 'expand_and_validate_urls',
+        'module_path', 'mesa_static_components', 'qt_static_components',
+        'verify_msvc_source_hashes', 'collect_module_owners',
+    }
     for node in tree.body:
         if isinstance(node, ast.FunctionDef) and node.name in wanted:
             exec(compile(ast.Module(body=[node], type_ignores=[]), 'release.yml', 'exec'), ns)
@@ -536,7 +535,7 @@ def test_collect_linux_notices_zip_and_fail_closed(tmp_path):
     (repo_root / 'LICENSE').write_text('MIT\n', encoding='utf-8')
     fallback_py = repo_root / 'third_party_licenses' / 'cpython-license-rst-3.12.10'
     fallback_py.mkdir(parents=True)
-    (fallback_py / 'license.rst').write_text('PSF\n', encoding='utf-8')
+    (fallback_py / 'license.rst').write_text('PSF\nSipHash24\nCopyright (c) 2008-2020 Stefan Krah\n', encoding='utf-8')
 
     req_file = tmp_path / 'reqs.txt'
     req_file.write_text('demo-pkg==1.0.0\naltgraph==0.17.5\n', encoding='utf-8')
@@ -1028,7 +1027,12 @@ def test_build_dist_wheel_smoke_test_runs_real_entrypoint():
     rel_text = (REPO_ROOT / '.github' / 'workflows' / 'release.yml').read_text(encoding='utf-8')
     marker = '  build-dist:\n'
     build_dist = rel_text.split(marker, 1)[1].split('\n  publish:\n', 1)[0]
+    assert 'libxcb-cursor0' in rel_text
+    assert '--clean-pyqt5' not in rel_text
+    assert '$report.image_open -ne \'ok\'' in rel_text
+    assert "d['image_open'] == 'ok'" in rel_text
     assert 'Install Qt runtime libraries (Linux)' in build_dist
+    assert 'libxcb-cursor0' in build_dist
     assert 'pip install dist/python/*.whl' in build_dist
     assert '--no-deps --no-index dist/python/*.whl' not in build_dist
     assert 'LABELIMG_SELF_TEST: ${{ runner.temp }}/selftest-wheel.json' in build_dist
@@ -1222,7 +1226,7 @@ def test_read_carchive_contents_scans_scripts_and_base_library(tmp_path, monkeyp
     (repo_root / 'LICENSE').write_text('MIT\n', encoding='utf-8')
     fb = repo_root / 'third_party_licenses' / 'cpython-license-rst-3.12.10'
     fb.mkdir(parents=True)
-    (fb / 'license.rst').write_text('PSF\n', encoding='utf-8')
+    (fb / 'license.rst').write_text('PSF\nSipHash24\nCopyright (c) 2008-2020 Stefan Krah\n', encoding='utf-8')
     req_file = tmp_path / 'reqs.txt'
     req_file.write_text('demo-pkg==1.0.0\n', encoding='utf-8')
     pkg_dir = tmp_path / 'site'
@@ -1309,7 +1313,7 @@ def test_collect_linux_notices_ubuntu24_fixes(tmp_path, monkeypatch):
     (repo_root / 'LICENSE').write_text('MIT\n', encoding='utf-8')
     fb = repo_root / 'third_party_licenses' / 'cpython-license-rst-3.12.10'
     fb.mkdir(parents=True)
-    (fb / 'license.rst').write_text('PSF\n', encoding='utf-8')
+    (fb / 'license.rst').write_text('PSF\nSipHash24\nCopyright (c) 2008-2020 Stefan Krah\n', encoding='utf-8')
 
     req_file = tmp_path / 'reqs.txt'
     req_file.write_text('demo-pkg==1.0.0\n', encoding='utf-8')
@@ -1506,3 +1510,356 @@ def test_third_party_sources_bidirectional_parity():
     assert not untracked, f'Unlisted file(s) under third_party_licenses/: {untracked}'
     missing = sorted(seen_paths - disk_paths)
     assert not missing, f'SOURCES.tsv row(s) missing on disk: {missing}'
+
+
+def test_qt6_enumeration_manifest_and_release_helpers(tmp_path):
+    import hashlib
+    import json
+
+    # 1. Verify QT_ATTRIBUTION_ENUMERATION.tsv has 12 columns and 61 rows (40 in, 2 pd-in, 19 out).
+    enum_path = REPO_ROOT / 'third_party_licenses' / 'QT_ATTRIBUTION_ENUMERATION.tsv'
+    with enum_path.open(encoding='utf-8', newline='') as handle:
+        reader = csv.DictReader(handle, delimiter='\t')
+        assert reader.fieldnames == [
+            'repo', 'json_path', 'id', 'name', 'license_id', 'license_files',
+            'decision', 'host_dlls', 'linux_decision', 'linux_host_libs',
+            'evidence_kind', 'evidence',
+        ]
+        enum_rows = list(reader)
+    assert len(enum_rows) == 61
+    assert sum(1 for r in enum_rows if r['decision'] == 'in') == 40
+    assert sum(1 for r in enum_rows if r['decision'] == 'pd-in') == 2
+    assert sum(1 for r in enum_rows if r['decision'] == 'out') == 19
+    by_id = {(r['repo'], r['id']): r for r in enum_rows}
+    assert by_id[('qtbase', 'xcb-xinput')]['linux_decision'] == 'in'
+    assert by_id[('qtbase', 'xcb-xinput')]['evidence_kind'] == 'uncertain-include'
+    assert by_id[('qtbase', 'forkfd')]['linux_decision'] == 'in'
+    assert by_id[('qtbase', 'libdbus-1-headers')]['linux_decision'] == 'in'
+    assert by_id[('qtbase', 'zlib')]['linux_decision'] == 'out'
+    assert by_id[('qtbase', 'grayraster')]['linux_decision'] == 'in'
+
+    # 2. Verify Windows manifest committed paths & hashes match SOURCES.tsv.
+    sources_path = REPO_ROOT / 'third_party_licenses' / 'SOURCES.tsv'
+    with sources_path.open(encoding='utf-8', newline='') as handle:
+        sources = {r['path']: r for r in csv.DictReader(handle, delimiter='\t')}
+    manifest_path = REPO_ROOT / 'requirements' / 'release-windows-py312-licenses.tsv'
+    with manifest_path.open(encoding='utf-8', newline='') as handle:
+        mrows = list(csv.DictReader((ln for ln in handle if not ln.startswith('#')), delimiter='\t'))
+    m_by_comp = {r['component']: r for r in mrows}
+    assert 'PySide6-Essentials' in m_by_comp and 'shiboken6' in m_by_comp
+    assert 'qt.conf' not in m_by_comp['PySide6-Essentials']['matches']
+    assert 'PySide6/' not in m_by_comp['MSVC-runtime']['matches']
+    assert 'shiboken6/' not in m_by_comp['MSVC-runtime']['matches']
+    assert 'd3dcompiler' not in m_by_comp and 'ANGLE' not in m_by_comp
+    assert m_by_comp['Mesa-llvmpipe']['matches'] == 'static/mesa/llvmpipe'
+    for row in mrows:
+        if row['source_kind'] in {'fetched', 'public-domain'}:
+            paths = row['license_paths'].split(';')
+            shas = row['sha256'].split(';')
+            assert len(paths) == len(shas)
+            for p_raw, sha in zip(paths, shas):
+                rel = p_raw.partition('#')[0]
+                assert rel in sources, f'Manifest path missing in SOURCES.tsv: {rel}'
+                assert sources[rel]['sha256'].lower() == sha.lower()
+
+    # 3. Verify release.yml embedded helpers: mesa SHA check, qt_static_components, MSVC source hashes, module_owners.
+    _rel_text, ns = _extract_release_provenance_helpers()
+    qt_hosts, qt_errs = ns['qt_static_components'](
+        mrows,
+        {
+            'PySide6/Qt6Core.dll': {'sha256': 'a' * 64},
+            'PySide6/Qt6Gui.dll': {'sha256': 'a' * 64},
+            'PySide6/Qt6Svg.dll': {'sha256': 'a' * 64},
+            'PySide6/plugins/platforms/qwindows.dll': {'sha256': 'a' * 64},
+            'PySide6/plugins/platforms/qdirect2d.dll': {'sha256': 'a' * 64},
+            'PySide6/plugins/imageformats/qjpeg.dll': {'sha256': 'a' * 64},
+            'PySide6/plugins/imageformats/qtiff.dll': {'sha256': 'a' * 64},
+            'PySide6/plugins/imageformats/qwebp.dll': {'sha256': 'a' * 64},
+        },
+        sources,
+    )
+    assert not qt_errs, f'Unexpected qt_static_components errors: {qt_errs}'
+    assert len(qt_hosts) == 42
+    assert 'static/qt/qtbase/emoji-segmenter' in qt_hosts
+    assert 'static/qt/qtbase/sha1' in qt_hosts
+    assert 'static/qt/qtbase/md4' in qt_hosts
+    mesa_ok, mesa_err = ns['mesa_static_components'](
+        {'PySide6/opengl32sw.dll': {'sha256': ns['EXPECTED_OPENGL32SW_SHA256']}}
+    )
+    assert mesa_ok and not mesa_err
+    mesa_bad, mesa_bad_err = ns['mesa_static_components'](
+        {'PySide6/opengl32sw.dll': {'sha256': '0' * 64}}
+    )
+    assert not mesa_bad and any('refusing to attribute Mesa/LLVM' in e for e in mesa_bad_err)
+
+    # verify_msvc_source_hashes fails closed when env missing or non-root copy leaked.
+    _v, missing_env_errs = ns['verify_msvc_source_hashes']({'MSVC-runtime': []}, {}, env={})
+    assert any('LABELIMG_MSVC_REDIST_DIR' in e for e in missing_env_errs)
+    assert any('LABELIMG_MSVC_SOURCE_HASHES' in e for e in missing_env_errs)
+
+    core_hashes = {name: hashlib.sha256(name.encode()).hexdigest() for name in ns['CORE_MSVC_DLLS']}
+    native_ok = {name: {'sha256': digest} for name, digest in core_hashes.items()}
+    env_ok = {
+        'LABELIMG_MSVC_REDIST_DIR': 'C:\\vs\\crt',
+        'LABELIMG_MSVC_SOURCE_HASHES': json.dumps(core_hashes),
+    }
+    verified, ok_errs = ns['verify_msvc_source_hashes'](
+        {'MSVC-runtime': list(ns['CORE_MSVC_DLLS'])}, native_ok, env=env_ok
+    )
+    assert not ok_errs and len(verified) == 5
+
+    _v2, leak_errs = ns['verify_msvc_source_hashes'](
+        {'MSVC-runtime': list(ns['CORE_MSVC_DLLS']) + ['PySide6/msvcp140.dll']},
+        {**native_ok, 'PySide6/msvcp140.dll': {'sha256': '1' * 64}},
+        env=env_ok,
+    )
+    assert any('unexpected non-root MSVC runtime copy' in e for e in leak_errs)
+
+    # collect_module_owners rejects builtin impersonation from carchive-script even alongside pyz/base_library.zip.
+    owners, o_errs = ns['collect_module_owners'](
+        {'sys': {'carchive-script'}, 'labelImg': {'carchive-script'}},
+        {'CPython': ['stdlib/sys'], 'labelImg': ['module/labelImg']},
+    )
+    assert 'labelImg' in owners and owners['labelImg']['owner'] == 'labelImg'
+    assert any('builtin' in e for e in o_errs)
+    _owners2, o_errs2 = ns['collect_module_owners'](
+        {'sys': {'carchive-script', 'base_library.zip'}},
+        {'CPython': ['stdlib/sys']},
+    )
+    assert any('builtin' in e for e in o_errs2)
+
+
+def test_collect_linux_notices_qt6_markers_owners_and_cpython_hashes(tmp_path):
+    import json
+    import sys
+    from zipfile import ZipFile
+
+    mod = _load_collect_linux_notices()
+    assert 'pyside6-essentials' in mod.REPO_FALLBACK_LICENCES
+    assert 'shiboken6' in mod.REPO_FALLBACK_LICENCES
+    head = 'f' * 40
+
+    # Use real REPO_ROOT for Qt 6.9.2 / ICU 73.2 SHA-256 verification.
+    req_file = tmp_path / 'reqs.txt'
+    req_file.write_text('lxml==6.2.1\nnumpy==2.5.5\n', encoding='utf-8')
+    binary = tmp_path / 'labelImg'
+    binary.write_bytes(b'ELF')
+    site = tmp_path / 'site'
+    (site / 'lxml-6.2.1.dist-info').mkdir(parents=True)
+    (site / 'lxml-6.2.1.dist-info' / 'LICENSES.txt').write_text('libxml2 libxslt zlib\n', encoding='utf-8')
+    (site / 'numpy-2.5.5.dist-info').mkdir(parents=True)
+    (site / 'numpy-2.5.5.dist-info' / 'LICENSE.txt').write_text('OpenBLAS GCC\n', encoding='utf-8')
+    py_lib = tmp_path / 'pylib'
+    py_lib.mkdir()
+    libpython = f'libpython{sys.version_info.major}.{sys.version_info.minor}.so.1.0'
+    (py_lib / libpython).write_bytes(b'PY')
+    libpy_sha = mod.sha256_file(py_lib / libpython)
+
+    class _FP:
+        def __init__(self, r):
+            self._r = r
+
+        def as_posix(self):
+            return self._r
+
+    class _Dist:
+        def __init__(self, ver, files):
+            self.version = ver
+            self.files = [_FP(f) for f in files]
+
+        def locate_file(self, e):
+            return site / e.as_posix()
+
+    dists = {
+        'lxml': _Dist('6.2.1', ['lxml-6.2.1.dist-info/LICENSES.txt', 'lxml/etree.py']),
+        'numpy': _Dist('2.5.5', ['numpy-2.5.5.dist-info/LICENSE.txt', 'numpy/__init__.py']),
+    }
+    qt_libs = [
+        'PySide6/Qt/lib/libQt6Core.so.6',
+        'PySide6/Qt/lib/libQt6Gui.so.6',
+        'PySide6/Qt/lib/libQt6DBus.so.6',
+        'PySide6/Qt/lib/libQt6XcbQpa.so.6',
+        'PySide6/Qt/lib/libQt6Svg.so.6',
+        'PySide6/Qt/plugins/imageformats/libqjpeg.so',
+        'PySide6/Qt/plugins/imageformats/libqtiff.so',
+        'PySide6/Qt/plugins/imageformats/libqwebp.so',
+        'PySide6/Qt/lib/libicudata.so.73',
+    ]
+    hashes = {b: 'a' * 64 for b in qt_libs}
+    hashes[libpython] = libpy_sha
+    sys_copy = tmp_path / 'usr' / 'share' / 'doc' / 'libqt6' / 'copyright'
+    sys_copy.parent.mkdir(parents=True)
+    sys_copy.write_text('Qt copyright stub\n', encoding='utf-8')
+
+    out_zip = tmp_path / 'linux.zip'
+    payload = mod.collect_linux_notices(
+        binary_path=binary,
+        output_zip=out_zip,
+        requirements_path=req_file,
+        repo_root=REPO_ROOT,
+        release_ref=head,
+        git_commit=head,
+        archive_reader=lambda _p: (
+            qt_libs + [libpython],
+            ['lxml.etree', 'numpy'],
+            hashes,
+            {'lxml.etree': {'pyz'}, 'numpy': {'pyz'}},
+        ),
+        dpkg_lookup=lambda _m, _sha=None: sys_copy,
+        dist_lookup=lambda name: dists[name],
+        libpython_dirs=(str(py_lib),),
+    )
+    assert payload['module_owners']['lxml.etree'] == {'owner': 'lxml', 'source': 'pyz'}
+    assert payload['cpython_binary_hashes'][libpython]['sha256'] == libpy_sha
+    with ZipFile(out_zip) as zf:
+        names = set(zf.namelist())
+        assert 'licenses/static/qt/icu-73.2/LICENSE' in names
+        assert 'licenses/static/qt/qtbase/forkfd/LICENSE' in names
+        assert 'licenses/static/qt/qtbase/xcb-xinput/LICENSE' in names
+        assert 'licenses/static/qt/qtbase/libdbus-1-headers/LICENSE.LIBDBUS-1.txt' in names
+        idx = json.loads(zf.read('index.json').decode('utf-8'))
+        assert 'module_owners' in idx and 'cpython_binary_hashes' in idx
+
+    # Missing numpy marker must fail closed.
+    (site / 'numpy-2.5.5.dist-info' / 'LICENSE.txt').write_text('BSD only\n', encoding='utf-8')
+    with pytest.raises(mod.LinuxNoticeError, match='required marker'):
+        mod.collect_linux_notices(
+            binary_path=binary,
+            output_zip=tmp_path / 'bad_marker.zip',
+            requirements_path=req_file,
+            repo_root=REPO_ROOT,
+            release_ref=head,
+            git_commit=head,
+            archive_reader=lambda _p: ([libpython], ['numpy'], {libpython: libpy_sha}, {'numpy': {'pyz'}}),
+            dpkg_lookup=lambda _m, _sha=None: None,
+            dist_lookup=lambda name: dists[name],
+            libpython_dirs=(str(py_lib),),
+        )
+
+    # Builtin impersonation from carchive-script must fail closed even when base_library.zip/pyz also lists it.
+    (site / 'numpy-2.5.5.dist-info' / 'LICENSE.txt').write_text('OpenBLAS GCC\n', encoding='utf-8')
+    for bad_sources in ({'carchive-script'}, {'carchive-script', 'base_library.zip'}, {'carchive-module', 'pyz'}):
+        with pytest.raises(mod.LinuxNoticeError, match='claims CPython builtin'):
+            mod.collect_linux_notices(
+                binary_path=binary,
+                output_zip=tmp_path / 'bad_builtin.zip',
+                requirements_path=req_file,
+                repo_root=REPO_ROOT,
+                release_ref=head,
+                git_commit=head,
+                archive_reader=lambda _p, bs=bad_sources: ([libpython], ['sys'], {libpython: libpy_sha}, {'sys': bs}),
+                dpkg_lookup=lambda _m, _sha=None: None,
+                dist_lookup=lambda name: dists[name],
+                libpython_dirs=(str(py_lib),),
+            )
+
+    # Truncated/invalid QT_ATTRIBUTION_ENUMERATION.tsv must fail closed on Linux.
+    bad_repo = tmp_path / 'bad_qt_repo'
+    (bad_repo / 'third_party_licenses').mkdir(parents=True)
+    (bad_repo / 'THIRD_PARTY_NOTICES.md').write_text('notices\n', encoding='utf-8')
+    (bad_repo / 'LICENSE').write_text('MIT\n', encoding='utf-8')
+    (bad_repo / 'third_party_licenses' / 'SOURCES.tsv').write_text(
+        'component\tversion\tpath\turl\tarchive_member\tupstream_ref\tsha256\tversion_evidence\n',
+        encoding='utf-8',
+    )
+    fb = bad_repo / 'third_party_licenses' / 'cpython-license-rst-3.12.10'
+    fb.mkdir()
+    (fb / 'license.rst').write_text('PSF\nSipHash24\nCopyright (c) 2008-2020 Stefan Krah\n', encoding='utf-8')
+    real_enum_text = (REPO_ROOT / 'third_party_licenses' / 'QT_ATTRIBUTION_ENUMERATION.tsv').read_text(encoding='utf-8')
+    full_header = '\t'.join(mod.QT_ATTRIBUTION_COLUMNS)
+    forkfd_row = next(
+        ln for ln in real_enum_text.splitlines()[1:]
+        if ln.startswith('qtbase\t') and '\tforkfd\t' in ln
+    )
+    flipped_forkfd_lines = [
+        ln.replace('\tout\t\tin\tlibQt6Core.so.6\t', '\tout\t\tout\tlibQt6Core.so.6\t', 1)
+        if ln == forkfd_row else ln
+        for ln in real_enum_text.splitlines()
+    ]
+    assert '\n'.join(flipped_forkfd_lines) != real_enum_text.rstrip('\n')
+    def _mutate_enum_row(target_id, mutate_fn):
+        lines = []
+        changed = False
+        for ln in real_enum_text.splitlines():
+            cols = ln.split('\t')
+            if len(cols) == 12 and cols[0] == 'qtbase' and cols[2] == target_id:
+                mutate_fn(cols)
+                changed = True
+            lines.append('\t'.join(cols))
+        assert changed, f'Row {target_id} not found'
+        return '\n'.join(lines) + '\n'
+
+    blank_md4_lic = _mutate_enum_row('md4', lambda c: c.__setitem__(5, ''))
+    blank_d3d_host = _mutate_enum_row('d3d12memoryallocator', lambda c: c.__setitem__(7, ''))
+    blank_d3d_lic = _mutate_enum_row('d3d12memoryallocator', lambda c: c.__setitem__(5, ''))
+    semi_d3d_lic = _mutate_enum_row('d3d12memoryallocator', lambda c: c.__setitem__(5, ';'))
+    sentinel_d3d_lic = _mutate_enum_row(
+        'd3d12memoryallocator', lambda c: c.__setitem__(5, mod.QT_ATTRIBUTION_PD_LICENSE_SENTINEL)
+    )
+    semi_d3d_host = _mutate_enum_row('d3d12memoryallocator', lambda c: c.__setitem__(7, ';'))
+    nonempty_forkfd_host = _mutate_enum_row('forkfd', lambda c: c.__setitem__(7, 'Qt6Core.dll'))
+
+    for bad_enum, expected_msg in (
+        (
+            'repo\tjson_path\tid\tlicense_files\tdecision\thost_dlls\tlinux_decision\tlinux_host_libs\tevidence_kind\n'
+            'qtbase\ta\tb\tLICENSE\tin\tQt6Core.dll\tin\tlibQt6Core.so.6\tstring\n',
+            'header mismatch',
+        ),
+        (
+            full_header + '\n' + forkfd_row + '\n',
+            'missing 60 expected Qt 6.9.2',
+        ),
+        (
+            full_header + '\n'
+            'qtbase\tsrc/3rdparty/forkfd/qt_attribution.json\tforkfd\tforkfd\tMIT\tLICENSE\tout\t\tbogus\tlibQt6Core.so.6\tstring\tevidence\n',
+            'invalid linux_decision',
+        ),
+        (
+            '\n'.join(flipped_forkfd_lines) + '\n',
+            'unexpected linux_decision',
+        ),
+        (blank_md4_lic, 'public-domain row requires'),
+        (blank_d3d_host, 'missing or invalid host_dlls for decision=in'),
+        (semi_d3d_host, 'missing or invalid host_dlls for decision=in'),
+        (blank_d3d_lic, 'invalid or empty license_files'),
+        (semi_d3d_lic, 'invalid or empty license_files'),
+        (sentinel_d3d_lic, 'public-domain sentinel is only valid on pd-in rows'),
+        (nonempty_forkfd_host, 'unexpected host_dlls for decision=out'),
+    ):
+        (bad_repo / 'third_party_licenses' / 'QT_ATTRIBUTION_ENUMERATION.tsv').write_text(
+            bad_enum, encoding='utf-8',
+        )
+        with pytest.raises(mod.LinuxNoticeError, match=expected_msg):
+            mod.collect_linux_notices(
+                binary_path=binary,
+                output_zip=tmp_path / 'bad_qt_enum.zip',
+                requirements_path=req_file,
+                repo_root=bad_repo,
+                release_ref=head,
+                git_commit=head,
+                archive_reader=lambda _p: (['PySide6/Qt/lib/libQt6Core.so.6', libpython], [], {'PySide6/Qt/lib/libQt6Core.so.6': 'a' * 64, libpython: libpy_sha}, {}),
+                dpkg_lookup=lambda _m, _sha=None: sys_copy,
+                dist_lookup=lambda name: dists[name],
+                libpython_dirs=(str(py_lib),),
+            )
+
+    # Qt fallback licences (pyside6-essentials, shiboken6) require SOURCES.tsv rows and matching SHA-256.
+    real_sources_by_path, _ = mod._load_sources_tsv(REPO_ROOT)
+    for qt_dist in ('pyside6-essentials', 'shiboken6'):
+        empty_dist = _Dist('6.9.2', [])
+        items_ok, errs_ok = mod._collect_dist_licences(
+            qt_dist, empty_dist, REPO_ROOT, sources_by_path=real_sources_by_path,
+        )
+        assert not errs_ok and {name for name, _ in items_ok} == {'LGPL-3.0-only.txt', 'GPL-3.0-only.txt'}
+        for missing_rel in mod.REPO_FALLBACK_LICENCES[qt_dist]:
+            reduced = {k: v for k, v in real_sources_by_path.items() if k != missing_rel}
+            _items, errs_missing = mod._collect_dist_licences(
+                qt_dist, empty_dist, REPO_ROOT, sources_by_path=reduced,
+            )
+            assert any('missing SOURCES.tsv entry for fallback licence' in e for e in errs_missing)
+            tampered = dict(real_sources_by_path)
+            tampered[missing_rel] = {**tampered[missing_rel], 'sha256': '0' * 64}
+            _items2, errs_sha = mod._collect_dist_licences(
+                qt_dist, empty_dist, REPO_ROOT, sources_by_path=tampered,
+            )
+            assert any('SHA-256 mismatch against SOURCES.tsv' in e for e in errs_sha)

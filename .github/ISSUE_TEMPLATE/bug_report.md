@@ -10,7 +10,7 @@ A clear and concise description of the bug.
 ## Environment
 - **OS:**
 - **Python version:**
-- **PyQt5 version:**
+- **PySide6 / Qt version:**
 - **Install mode:** source / pip wheel / Windows release exe
 - **Version / commit SHA:** (e.g. `1.8.6+fork.10`)
 - **Annotation format (if relevant):** PascalVOC / YOLO / CreateML / COCO

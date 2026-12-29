@@ -126,8 +126,8 @@ repository instead.
 Build from source
 ~~~~~~~~~~~~~~~~~
 
-This fork requires Python 3.8 or later and PyQt5. Python 2 and PyQt4 are not
-supported.
+This fork requires Python 3.8 or later and PySide6 (Qt 6). Python 2 and PyQt4
+are not supported.
 
 The upstream Python 2 / Qt4 Docker image cannot run this fork.
 
@@ -135,7 +135,7 @@ The **Python 3.8+** floor comes from ``[ai]``'s ``onnxruntime>=1.15`` (pip selec
 an older compatible wheel on 3.8). CI tests with base dependencies on 3.8, 3.9,
 3.12, and 3.13, and with ``[ai]`` only on 3.12.
 The AI-assisted auto-labeling *model backend* itself is an additional, optional
-extra on top of the ``pyqt5``/``lxml`` base install below:
+extra on top of the ``PySide6-Essentials``/``lxml`` base install below:
 
 .. code:: shell
 
@@ -155,11 +155,11 @@ disabled until the backend is ready. See `data/models/README.md <data/models/REA
 Ubuntu Linux
 ^^^^^^^^^^^^
 
-Python 3 + Qt5
+Python 3 + Qt6 (PySide6)
 
 .. code:: shell
 
-    sudo apt-get install pyqt5-dev-tools
+    sudo apt-get install libxcb-cursor0 libgl1 libegl1 libxkbcommon-x11-0
     python3 -m venv .venv
     . .venv/bin/activate
     pip install .
@@ -170,15 +170,11 @@ Python 3 + Qt5
 macOS
 ^^^^^
 
-Python 3 + Qt5
+Python 3 + Qt6 (PySide6)
 
 .. code:: shell
 
-    brew install qt  # Install qt-5.x.x by Homebrew
-    brew install libxml2
-
-    # or using pip
-    pip3 install pyqt5 lxml
+    pip3 install PySide6-Essentials lxml
 
     python -m libs.build_resources
     python3 labelImg.py
@@ -187,7 +183,7 @@ Windows
 ^^^^^^^
 
 Install `Python <https://www.python.org/downloads/windows/>`__,
-`PyQt5 <https://www.riverbankcomputing.com/software/pyqt/download5>`__
+`PySide6-Essentials <https://pypi.org/project/PySide6-Essentials/>`__
 and `lxml <http://lxml.de/installation.html>`__.
 
 Open a terminal in the repository directory:
@@ -207,20 +203,18 @@ To package into a standalone EXE file:
     pyinstaller labelImg.spec
 
 Use ``labelImg.spec`` for PyInstaller builds; it bundles ``data/`` and the
-onnxruntime runtime and fixes the MSVC runtime clash with onnxruntime.
-The source startup preload only protects entry points that import ``labelImg.py``
-(``labelImg`` and ``python labelImg.py``); on python.org Python for Windows, other
-code that imports PyQt5 before onnxruntime receives no protection.
+onnxruntime runtime, filters unused Qt plugins, and enforces a single verified
+MSVC runtime when ``LABELIMG_MSVC_REDIST_DIR`` is set.
 
-``pip install .`` compiles Qt resources during the build (the PyQt5 build
-requirement needs network access); running from source and editable installs
-use ``python -m libs.build_resources`` (or ``make qt5py3``). On Windows, AI
+``pip install .`` compiles Qt resources during the build; running from source
+and editable installs use ``python -m libs.build_resources``. On Windows, AI
 from source also requires the current Microsoft Visual C++ 2015-2022
 Redistributable (14.40 or newer).
 
 Set ``LABELIMG_SELF_TEST`` to a report path to check Qt resources, the main
-window, strings, the bundled predefined-classes file, and ONNX inference. The
-JSON report includes ``bundled_class_file`` (``ok`` or an ``error:`` message);
+window, strings, opening temporary PNG/JPEG images (``image_open``), the
+bundled predefined-classes file, and ONNX inference. The JSON report includes
+``bundled_class_file`` and ``image_open`` (``ok`` or an ``error:`` message);
 the ONNX smoke model is resolved from onnxruntime's bundled ``datasets`` data,
 and a missing model is reported as an error. It exits 0 on success, 1 on check
 failure, or 2 if it cannot write the report; set
@@ -235,8 +229,7 @@ Open the Anaconda Prompt and go to the repository directory:
 
 .. code:: shell
 
-    conda install pyqt=5
-    conda install -c anaconda lxml
+    pip install PySide6-Essentials lxml
     python -m libs.build_resources
     python labelImg.py
 
@@ -463,10 +456,10 @@ Third-party software
 
 The source code of this repository is MIT-licensed (``LICENSE``).
 ``THIRD_PARTY_NOTICES.md`` ships in both the repository and source
-distributions (via ``MANIFEST.in``). The packaged Windows executable bundles
-``PyQt5`` (GPL v3), ``Qt 5.15.2`` (LGPL v3), and the ``PyInstaller``
-bootloader (GPL v2 with exception), so the combined Windows binary is
-distributed under **GPL v3** terms — see
+distributions (via ``MANIFEST.in``). The packaged executable bundles
+``PySide6-Essentials`` and ``shiboken6`` (``Qt 6.9.2``, LGPL v3 / GPL v3 text
+also attached per LGPL v3 §0) and the ``PyInstaller`` bootloader (GPL v2 with
+exception), so the combined binary is distributed under **LGPL v3** terms — see
 `THIRD_PARTY_NOTICES.md <THIRD_PARTY_NOTICES.md>`__ for component notices,
 ``index.json`` provenance, and ``onefile`` rebuild notes (``upx=False``).
 

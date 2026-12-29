@@ -105,14 +105,13 @@ jobs:
               sys.exit('\n'.join(errors))
           print(f'All {len(pins)} build dependency pins match.')
           '@ | python - requirements/release-windows-py312.txt
-      - name: Pin Visual Studio x64 MSVC runtime and remove PyQt5's stale copy
+      - name: Pin Visual Studio x64 MSVC runtime
         # Fail closed if no VS x64 Redistributable CRT >= 14.40 is found via
-        # vswhere.exe (no System32 fallback). Verifies every stale Qt runtime
-        # DLL has a validated counterpart before deleting it and exports
-        # LABELIMG_MSVC_REDIST_DIR and LABELIMG_MSVC_REQUIRED_DLLS for
-        # labelImg.spec.
+        # vswhere.exe (no System32 fallback). Exports LABELIMG_MSVC_REDIST_DIR,
+        # LABELIMG_MSVC_REQUIRED_DLLS, and LABELIMG_MSVC_SOURCE_HASHES for
+        # labelImg.spec and the Windows licence gate without modifying wheels.
         shell: pwsh
-        run: python tools/select_msvc_redist.py --github-env "$env:GITHUB_ENV" --github-path "$env:GITHUB_PATH" --clean-pyqt5
+        run: python tools/select_msvc_redist.py --github-env "$env:GITHUB_ENV" --github-path "$env:GITHUB_PATH"
       - name: Check icon and dormant-notice finalization
         shell: pwsh
         run: python tools/finalize_icon_and_cleanup.py --check
@@ -207,9 +206,10 @@ jobs:
           $report = Get-Content $env:LABELIMG_SELF_TEST -Raw | ConvertFrom-Json
           if ($report.passed -ne $true -or $report.frozen -ne $true -or
               $report.resources -ne 'ok' -or $report.main_window -ne 'ok' -or
-              $report.strings -ne 'ok' -or $report.predefined_classes -le 0 -or
+              $report.strings -ne 'ok' -or $report.image_open -ne 'ok' -or
+              $report.predefined_classes -le 0 -or
               $report.ai -ne 'ok' -or $report.bundled_class_file -ne 'ok') {
-            throw 'Self-test did not confirm passed, resources, main_window, strings, frozen mode, ONNX runtime, and bundled classes'
+            throw 'Self-test did not confirm passed, resources, main_window, strings, image_open, frozen mode, ONNX runtime, and bundled classes'
           }
       - name: Verify artifact and write SHA256
         shell: pwsh
@@ -245,10 +245,19 @@ jobs:
 
           REPO_LICENCES = Path('third_party_licenses')
           SHA40_RE = re.compile(r'^[0-9a-f]{40}$')
+          SHA64_RE = re.compile(r'^[0-9a-f]{64}$')
           RELEASE_TAG_RE = re.compile(r'^[Vv][0-9A-Za-z._+-]+$')
+          EXPECTED_OPENGL32SW_SHA256 = '44c05806b21b8f72be646b915d3b8416924126642f1ffb32364cb14ca14133e7'
+          CORE_MSVC_DLLS = (
+              'msvcp140.dll',
+              'msvcp140_1.dll',
+              'msvcp140_2.dll',
+              'vcruntime140.dll',
+              'vcruntime140_1.dll',
+          )
           MICROSOFT_RUNTIME_PREFIXES = (
               'vcruntime', 'msvcp', 'msvcr', 'concrt', 'vccorlib', 'vcomp',
-              'vcamp', 'mfc', 'ucrtbase', 'api-ms-win-', 'd3dcompiler',
+              'vcamp', 'mfc', 'ucrtbase', 'api-ms-win-',
           )
 
           def git_rev_parse(target):
@@ -336,7 +345,17 @@ jobs:
                   pass
               return {'file_version': version, 'sha256': hashlib.sha256(data).hexdigest()}
 
-          def inventory(exe):
+          def _module_from_path(path):
+              mod = path
+              for ext in ('.pyc', '.pyo', '.py'):
+                  if mod.endswith(ext):
+                      mod = mod[:-len(ext)]
+                      break
+              if mod.endswith('/__init__'):
+                  mod = mod[:-len('/__init__')]
+              return mod.replace('/', '.')
+
+          def inventory_with_sources(exe):
               from PyInstaller.archive.readers import CArchiveReader
 
               # This reads the same final CArchive and PYZ as pyi-archive_viewer.
@@ -348,6 +367,12 @@ jobs:
               }
               entries = {'bootloader/runw.exe'}
               native = {}
+              module_sources = {}
+
+              def record_mod(mod_name, source_kind):
+                  if mod_name:
+                      module_sources.setdefault(mod_name, set()).add(source_kind)
+
               for name, (*_, typecode) in archive.toc.items():
                   path = name.replace('\\', '/')
                   suffix = Path(path).suffix.lower()
@@ -356,25 +381,178 @@ jobs:
                   if typecode == 'z':
                       entries.add(f'archive/{path}')
                       pyz = archive.open_embedded_archive(name)
-                      entries.update(module_path(module) for module in pyz.toc)
+                      for module in pyz.toc:
+                          entries.add(module_path(module))
+                          record_mod(str(module), 'pyz')
                   elif path == 'base_library.zip':
                       entries.add(path)
                       with ZipFile(io.BytesIO(archive.extract(name))) as library:
                           for member in library.infolist():
                               if member.filename.endswith('.pyc'):
-                                  module = member.filename.removesuffix('.pyc').removesuffix('/__init__')
-                                  entries.add(module_path(module.replace('/', '.')))
+                                  module = member.filename.removesuffix('.pyc').removesuffix('/__init__').replace('/', '.')
+                                  entries.add(module_path(module))
+                                  record_mod(module, 'base_library.zip')
                               elif not member.is_dir():
                                   entries.add(f'{path}/{member.filename}')
                   elif typecode == 's' and path.startswith('pyi_rth_') and path not in core_hooks:
                       entries.add(f'runtime-hook/{path}')
-                  elif typecode in {'s', 'm', 'M'}:
-                      entries.add(module_path(path))
+                      record_mod(_module_from_path(path), 'carchive-script')
+                  elif typecode == 's':
+                      mod = _module_from_path(path)
+                      entries.add(module_path(mod))
+                      record_mod(mod, 'carchive-script')
+                  elif typecode in {'m', 'M'}:
+                      mod = _module_from_path(path)
+                      entries.add(module_path(mod))
+                      record_mod(mod, 'carchive-module')
                   elif suffix == '.pyd' and '/' not in path and path.split('.')[0] in sys.stdlib_module_names:
                       entries.add(f'stdlib/{path}')
+                  elif suffix in {'.py', '.pyc', '.pyo'}:
+                      mod = _module_from_path(path)
+                      entries.add(module_path(mod))
+                      record_mod(mod, 'carchive-py-data')
                   else:
                       entries.add(path)
+              return entries, native, module_sources
+
+          def inventory(exe):
+              entries, native, _sources = inventory_with_sources(exe)
               return entries, native
+
+          def mesa_static_components(native):
+              matches_sw = [path for path in native if path.casefold() == 'pyside6/opengl32sw.dll']
+              if not matches_sw:
+                  return {}, []
+              if len(matches_sw) != 1:
+                  return {}, [f'ambiguous opengl32sw.dll entries: {matches_sw!r}']
+              sw_path = matches_sw[0]
+              actual_sha = (native[sw_path].get('sha256') or '').lower()
+              if actual_sha != EXPECTED_OPENGL32SW_SHA256:
+                  return {}, [
+                      f'{sw_path}: SHA256 {actual_sha!r} != expected Mesa 11.2.2 / LLVM 3.6.2 '
+                      f'digest {EXPECTED_OPENGL32SW_SHA256}; refusing to attribute Mesa/LLVM'
+                  ]
+              return {'static/mesa/llvmpipe': 'Mesa 11.2.2 / LLVM 3.6.2 (PySide6/opengl32sw.dll)'}, []
+
+          def verify_msvc_source_hashes(assignments, native, *, env=None, dist_lookup=metadata.distribution):
+              environ = os.environ if env is None else env
+              errors = []
+              verified = {}
+              redist_dir = (environ.get('LABELIMG_MSVC_REDIST_DIR') or '').strip()
+              raw_hashes = (environ.get('LABELIMG_MSVC_SOURCE_HASHES') or '').strip()
+              if not redist_dir:
+                  errors.append('LABELIMG_MSVC_REDIST_DIR is required on Windows release builds')
+              if not raw_hashes:
+                  errors.append('LABELIMG_MSVC_SOURCE_HASHES is required on Windows release builds')
+              expected_hashes = None
+              if raw_hashes:
+                  try:
+                      parsed = json.loads(raw_hashes)
+                  except ValueError as exc:
+                      errors.append(f'LABELIMG_MSVC_SOURCE_HASHES is not valid JSON: {exc}')
+                  else:
+                      if (not isinstance(parsed, dict) or not parsed or
+                              not all(isinstance(k, str) and k == k.lower() and isinstance(v, str) and SHA64_RE.fullmatch(v.lower())
+                                      for k, v in parsed.items())):
+                          errors.append('LABELIMG_MSVC_SOURCE_HASHES must be a non-empty {lower_name: sha256} JSON object')
+                      else:
+                          expected_hashes = {k: v.lower() for k, v in parsed.items()}
+
+              msvc_entries = assignments.get('MSVC-runtime', [])
+              root_names = {entry.lower() for entry in msvc_entries if '/' not in entry}
+              for core_name in CORE_MSVC_DLLS:
+                  if core_name not in root_names:
+                      errors.append(f'MSVC-runtime: missing required bundle-root core DLL {core_name}')
+
+              numpy_wheel_hashes = {}
+              if any(entry.casefold().startswith('numpy.libs/msvcp140-') for entry in msvc_entries):
+                  try:
+                      np_dist = dist_lookup('numpy')
+                  except metadata.PackageNotFoundError:
+                      errors.append('MSVC-runtime: numpy distribution not installed for numpy.libs verification')
+                  else:
+                      for f in np_dist.files or ():
+                          posix = f.as_posix().replace('\\', '/')
+                          if posix.casefold().startswith('numpy.libs/msvcp140-'):
+                              loc = Path(np_dist.locate_file(f))
+                              if loc.is_file():
+                                  numpy_wheel_hashes[posix.casefold()] = hashlib.sha256(loc.read_bytes()).hexdigest()
+
+              for entry in sorted(msvc_entries):
+                  actual = (native.get(entry, {}).get('sha256') or '').lower()
+                  if not SHA64_RE.fullmatch(actual):
+                      errors.append(f'MSVC-runtime: missing SHA256 for {entry}')
+                      continue
+                  if '/' not in entry:
+                      if expected_hashes is None:
+                          continue
+                      exp = expected_hashes.get(entry.lower())
+                      if exp is None:
+                          errors.append(f'MSVC-runtime: bundle-root {entry} missing from LABELIMG_MSVC_SOURCE_HASHES')
+                      elif actual != exp:
+                          errors.append(f'MSVC-runtime: bundle-root {entry} SHA256 {actual} != selected source {exp}')
+                      else:
+                          verified[entry] = {'source': 'vs-redist', 'sha256': actual}
+                  elif entry.casefold().startswith('numpy.libs/msvcp140-'):
+                      exp = numpy_wheel_hashes.get(entry.casefold())
+                      if exp is None:
+                          errors.append(f'MSVC-runtime: {entry} missing from installed numpy wheel')
+                      elif actual != exp:
+                          errors.append(f'MSVC-runtime: {entry} SHA256 {actual} != installed numpy wheel {exp}')
+                      else:
+                          verified[entry] = {'source': 'numpy-wheel', 'sha256': actual}
+                  else:
+                      errors.append(f'MSVC-runtime: unexpected non-root MSVC runtime copy {entry}')
+              return verified, errors
+
+          def collect_module_owners(
+              module_sources,
+              assignments,
+              *,
+              builtin_names=sys.builtin_module_names,
+              stdlib_names=sys.stdlib_module_names,
+          ):
+              entry_to_owner = {}
+              for owner, assigned in assignments.items():
+                  for entry in assigned:
+                      entry_to_owner.setdefault(entry, set()).add(owner)
+
+              module_owners = {}
+              errors = []
+              exec_sources = {'carchive-script', 'carchive-module', 'carchive-py-data'}
+              for mod in sorted(module_sources):
+                  sources = set(module_sources[mod])
+                  top = mod.partition('.')[0]
+                  candidates = set()
+                  for key in (
+                      module_path(mod),
+                      f'module/{mod.replace(".", "/")}',
+                      f'stdlib/{mod.replace(".", "/")}',
+                      f'vendored/{mod.replace(".", "/")}',
+                      f'runtime-hook/{mod}',
+                  ):
+                      candidates.update(entry_to_owner.get(key, set()))
+                  if len(candidates) > 1:
+                      errors.append(f'module_owners: ambiguous owners for {mod}: {sorted(candidates)}')
+                      continue
+                  if not candidates:
+                      errors.append(f'module_owners: unmapped module {mod} (sources={sorted(sources)})')
+                      continue
+                  owner = next(iter(candidates))
+                  if (
+                      owner == 'CPython'
+                      and top in builtin_names
+                      and (sources & exec_sources)
+                  ):
+                      errors.append(
+                          f'module_owners: {mod} claims CPython builtin from archive executable source {sorted(sources)}'
+                      )
+                      continue
+                  module_owners[mod] = {
+                      'owner': owner,
+                      'source': ','.join(sorted(sources)),
+                  }
+              return module_owners, errors
 
           def static_components(entries):
               # The bundled lxml extensions expose their compiled dependency versions.
@@ -442,7 +620,7 @@ jobs:
                             for key in sorted(manifest.keys() - included.keys()))
               qt_dlls = {}
               for path in native:
-                  if path.casefold().startswith('pyqt5/qt5/') and path.casefold().endswith('.dll'):
+                  if path.casefold().startswith('pyside6/') and path.casefold().endswith('.dll'):
                       qt_dlls.setdefault(Path(path).name.casefold(), []).append(path)
               hosts = {}
               for key in sorted(included.keys() & manifest.keys()):
@@ -455,10 +633,14 @@ jobs:
                       continue
                   files = (['qt_attribution.json'] if kind == 'public-domain'
                            else attribution['license_files'].split(';'))
-                  root = f"https://raw.githubusercontent.com/qt/{attribution['repo']}/v5.15.2/"
+                  root = f"https://raw.githubusercontent.com/qt/{attribution['repo']}/v6.9.2/"
                   folder = posixpath.dirname(attribution['json_path'])
-                  expected = [root + posixpath.normpath(posixpath.join(folder, file.strip()))
-                              for file in files]
+                  expected = [
+                      root + file.strip()
+                      if file.strip().startswith('LICENSES/')
+                      else root + posixpath.normpath(posixpath.join(folder, file.strip()))
+                      for file in files
+                  ]
                   actual = [sources.get(path.partition('#')[0], {}).get('url')
                             for path in row['license_paths'].split(';')]
                   if actual != expected:
@@ -706,9 +888,12 @@ jobs:
               rows = expand_and_validate_urls(rows, release_ref)
               with Path('third_party_licenses/SOURCES.tsv').open(encoding='utf-8', newline='') as handle:
                   sources = {row['path']: row for row in csv.DictReader(handle, delimiter='\t')}
-              entries, native = inventory(Path('dist/labelImg.exe'))
+              entries, native, module_sources = inventory_with_sources(Path('dist/labelImg.exe'))
               versions = static_components(entries)
-              qt_hosts, errors = qt_static_components(rows, native, sources)
+              mesa_versions, errors = mesa_static_components(native)
+              versions.update(mesa_versions)
+              qt_hosts, qt_errors = qt_static_components(rows, native, sources)
+              errors.extend(qt_errors)
               versions.update(dict.fromkeys(qt_hosts, 'see Qt attribution enumeration'))
               assignments = {}
               for entry in sorted(entries | versions.keys()):
@@ -730,6 +915,10 @@ jobs:
                           errors.append(f'{entry}: Microsoft runtime requires a notice-only owner '
                                         f'({owner["component"]} is {owner["source_kind"]})')
                       assignments.setdefault(owner['component'], []).append(entry)
+              msvc_source_hashes, msvc_errors = verify_msvc_source_hashes(assignments, native)
+              errors.extend(msvc_errors)
+              module_owners, mod_errors = collect_module_owners(module_sources, assignments)
+              errors.extend(mod_errors)
               errors.extend(check_build_only_pins(assignments))
 
               print(f'CPython: {sys.version}')
@@ -755,6 +944,8 @@ jobs:
                       'release_ref': release_ref,
                       'components': components,
                       'native_files': native,
+                      'msvc_source_hashes': msvc_source_hashes,
+                      'module_owners': module_owners,
                   }, indent=2) + '\n', encoding='utf-8')
                   with ZipFile('dist/labelImg-third-party-notices.zip', 'w', ZIP_DEFLATED) as notices:
                       notices.write('THIRD_PARTY_NOTICES.md')
@@ -803,7 +994,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             libgl1 libegl1 libdbus-1-3 libxkbcommon-x11-0 \
-            libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 \
+            libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 \
             libxcb-render-util0 libxcb-shape0 libxcb-xinerama0
       - name: Create the Linux release virtual environment
         shell: bash
@@ -899,7 +1090,7 @@ jobs:
           d = json.loads(open(os.environ['LABELIMG_SELF_TEST'], encoding='utf-8').read())
           assert (
               d['passed'] is True and d['frozen'] is True
-              and d['resources'] == d['main_window'] == d['strings'] == 'ok'
+              and d['resources'] == d['main_window'] == d['strings'] == d['image_open'] == 'ok'
               and d['bundled_class_file'] == 'ok' and d['predefined_classes'] > 0
               and d['ai'] == 'ok'
           ), d
@@ -950,7 +1141,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             libgl1 libegl1 libdbus-1-3 libxkbcommon-x11-0 \
-            libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 \
+            libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 \
             libxcb-render-util0 libxcb-shape0 libxcb-xinerama0
       - name: Check tag matches version
         shell: bash
@@ -990,7 +1181,7 @@ jobs:
           d = json.loads(open(os.environ['LABELIMG_SELF_TEST'], encoding='utf-8').read())
           assert (
               d['passed'] is True and d['frozen'] is False
-              and d['resources'] == d['main_window'] == d['strings'] == 'ok'
+              and d['resources'] == d['main_window'] == d['strings'] == d['image_open'] == 'ok'
               and d['bundled_class_file'] == 'ok' and d['predefined_classes'] > 0
           ), d
           EOF

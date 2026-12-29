@@ -3,7 +3,7 @@
 The inherited Python 2 / Qt4 / PyInstaller v2.1 build scripts (`run-in-container.sh`,
 `envsetup.sh`, `build-for-pypi.sh`, `build-windows-binary.sh`,
 `build-ubuntu-binary.sh`, `build-for-macos.sh`) have been removed because this
-fork supports Python 3.8+ and PyQt5 only.
+fork supports Python 3.8+ and PySide6 (Qt6) only.
 
 Use the current packaging and release definitions instead:
 

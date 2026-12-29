@@ -7,16 +7,17 @@ of the components in the final `labelImg.exe`, including the CPython build
 version and the Windows DLL file versions and SHA256 hashes. The index also
 records version evidence for the fetched licence files.
 
-The release pins Windows Python 3.12.10 and the dependencies resolved for
-`v1.8.6-fork.7`. The licence manifest records the archive match patterns and
-licence sources used by the release workflow.
-[Release workflow run 47286832806](https://github.com/youngunghan/labelImg/actions/runs/47286832806)
+The release pins Windows Python 3.12.10 and `PySide6-Essentials==6.9.2` /
+`shiboken6==6.9.2` (Qt 6.9.2). The licence manifest records the archive match
+patterns and licence sources used by the release workflow.
 
-The ZIP attaches Qt 5.15.2 bundled-code notices for the entries included in
-`QT_ATTRIBUTION_ENUMERATION.tsv`. The index records each entry's host DLLs.
-The enumeration and its cross-engine review identify the bundled code. The
-release gate checks the manifest and final executable for consistency with
-that enumeration.
+The ZIP attaches Qt 6.9.2 bundled-code notices for the entries included in
+`QT_ATTRIBUTION_ENUMERATION.tsv` (covering both Windows and Linux decisions).
+The index records each entry's host DLLs/SOs, `module_owners`, and
+`msvc_source_hashes` (Windows) or `cpython_binary_hashes` (Linux). The
+enumeration and its cross-engine review identify the bundled code. The release
+gate checks the manifest and final executable for consistency with that
+enumeration.
 
 | Component | Version | License | Upstream and corresponding source |
 | --- | --- | --- | --- |
@@ -26,9 +27,9 @@ that enumeration.
 | bzip2 via CPython | 1.0.8 (inferred from CPython build inputs) | See the attached licence file | [bzip2 source](https://github.com/python/cpython-source-deps/tree/bzip2-1.0.8) |
 | libmpdec via CPython | Bundled version (inferred from CPython source) | BSD-2-Clause | [libmpdec in CPython](https://github.com/python/cpython/tree/v3.12.10/Modules/_decimal/libmpdec) |
 | liblzma (XZ Utils) via CPython | 5.2.5 (inferred from CPython build inputs) | public domain (upstream attribution record attached) | [XZ Utils source](https://github.com/python/cpython-source-deps/tree/xz-5.2.5) |
-| PyQt5 | 5.15.11 | GPL v3 / Riverbank commercial | [Riverbank PyQt](https://www.riverbankcomputing.com/software/pyqt/), [PyQt5 5.15.11 release files](https://pypi.org/project/PyQt5/5.15.11/#files) |
-| PyQt5-sip | 12.20.1 | See the attached licence files | [Riverbank SIP](https://www.riverbankcomputing.com/software/sip/), [PyQt5-sip 12.20.1 release files](https://pypi.org/project/PyQt5-sip/12.20.1/#files) |
-| Qt via PyQt5-Qt5 | 5.15.2 | LGPL v3 for Qt. The index lists attached notices for enumerated bundled code, including public domain (upstream attribution record attached) entries. | [Qt 5.15.2 source archive](https://download.qt.io/archive/qt/5.15/5.15.2/single/) |
+| PySide6-Essentials | 6.9.2 | LGPL v3 / GPL v3 (commercial optional) | [Qt for Python](https://doc.qt.io/qtforpython-6/), [PySide6-Essentials 6.9.2 release files](https://pypi.org/project/PySide6-Essentials/6.9.2/#files), [Qt 6.9.2 source archive](https://download.qt.io/archive/qt/6.9/6.9.2/single/) |
+| shiboken6 | 6.9.2 | LGPL v3 / GPL v3 | [Qt for Python](https://doc.qt.io/qtforpython-6/), [shiboken6 6.9.2 release files](https://pypi.org/project/shiboken6/6.9.2/#files) |
+| Qt via PySide6-Essentials | 6.9.2 | LGPL v3 for Qt. The index lists attached notices for enumerated bundled code (Windows and Linux, including Linux ICU 73.2 and `public-domain` `qt_attribution.json` entries `md4`/`md5`). | [Qt 6.9.2 source archive](https://download.qt.io/archive/qt/6.9/6.9.2/single/) |
 | lxml, including its Schematron resources | 6.2.1 | BSD-3-Clause, with exceptions for ElementTree-derived code and ISO Schematron resources | [lxml](https://lxml.de/), [lxml 6.2.1 release files](https://pypi.org/project/lxml/6.2.1/#files) |
 | libxml2 and libxslt via lxml | See the index | See the attached licence files | [lxml 6.2.1 release files](https://pypi.org/project/lxml/6.2.1/#files) |
 | libiconv via lxml | 1.19 (inferred from lxml wheel build inputs) | GNU Lesser General Public License v2.1 | [libiconv 1.19 source archive](https://ftp.gnu.org/pub/gnu/libiconv/libiconv-1.19.tar.gz) |
@@ -39,9 +40,8 @@ that enumeration.
 | ONNX Runtime | 1.32.0 | MIT. Its attached `ThirdPartyNotices.txt` covers bundled components, including C++ FlatBuffers. | [ONNX Runtime](https://onnxruntime.ai/), [ONNX Runtime v1.32.0 source](https://github.com/microsoft/onnxruntime/tree/v1.32.0) |
 | Microsoft Visual C++ runtime (`msvcp140*.dll`, `vcruntime140*.dll` and related DLLs) | Pinned VS x64 Redistributable (`>= 14.40`, see the index) | Notice-only. No licence text attached. | [Visual Studio 2022 redistribution terms](https://learn.microsoft.com/en-us/visualstudio/releases/2022/redistribution) |
 | Microsoft Universal CRT (`ucrtbase.dll`) and Windows API shims | See the index | Notice-only. No licence text attached. | [Microsoft Universal CRT deployment](https://learn.microsoft.com/en-us/cpp/windows/universal-crt-deployment) |
-| Microsoft Direct3D shader compiler (`d3dcompiler_47.dll`) | See the index | Notice-only. No licence text attached. | [Windows SDK redistribution terms](https://learn.microsoft.com/en-us/legal/windows-sdk/redist) |
-| ANGLE (`libEGL.dll`, `libGLESv2.dll`) | Bundled version (inferred from Qt 5.15.2 attribution) | See the attached licence files | [Qt 5.15.2 source archive, `qtbase/src/3rdparty/angle`](https://download.qt.io/archive/qt/5.15/5.15.2/single/) |
-| Mesa llvmpipe and LLVM (`opengl32sw.dll`) | Mesa 12.0.0-rc2 / LLVM 3.6.2 (inferred from Qt build evidence) | See the attached licence files | [Mesa 12.0.0-rc2 source](https://gitlab.freedesktop.org/mesa/mesa/-/tree/mesa-12.0.0-rc2), [LLVM 3.6.2 source](https://github.com/llvm/llvm-project/tree/llvmorg-3.6.2/llvm) |
+| Mesa llvmpipe and LLVM (`PySide6/opengl32sw.dll`) | Mesa 11.2.2 / LLVM 3.6.2 (verified by `opengl32sw.dll` SHA-256 `44c05806...`) | See the attached licence files | [Mesa 11.2.2 source](https://gitlab.freedesktop.org/mesa/mesa/-/tree/mesa-11.2.2), [LLVM 3.6.2 source](https://github.com/llvm/llvm-project/tree/llvmorg-3.6.2/llvm) |
+| ICU (Linux Qt 6.9.2 wheel only) | 73.2 | Unicode-3.0 | [ICU release-73-2 source](https://github.com/unicode-org/icu/tree/release-73-2/icu4c) |
 | OpenSSL | 3.0.16 (inferred from CPython build inputs, checked against PE file versions when present) | Apache-2.0 | [OpenSSL 3.0.16 source](https://github.com/openssl/openssl/tree/openssl-3.0.16) |
 | libffi (`libffi-8.dll`) | 3.4.4 (inferred from CPython build inputs, checked against the PE file version when present) | See the attached licence file | [libffi 3.4.4 source](https://github.com/libffi/libffi/tree/v3.4.4) |
 | PyInstaller bootloader | 6.22.3 | GPL v2 with the PyInstaller bootloader exception | [PyInstaller](https://pyinstaller.org/), [PyInstaller v6.22.3 bootloader source](https://github.com/pyinstaller/pyinstaller/tree/v6.22.3/bootloader) |
@@ -66,16 +66,26 @@ Public License, version 2.1 (GNU LGPL 2.1).** The licence text is in
 ## Combined Windows binary license and Corresponding Source
 
 The source code of this repository (`youngunghan/labelImg`) is licensed under
-the MIT License (`LICENSE`). Because the packaged Windows executable
-(`labelImg.exe`) bundles `PyQt5` (GPL v3), `Qt 5.15.2` (LGPL v3), and the
-`PyInstaller` bootloader (GPL v2 with the PyInstaller bootloader exception),
-the combined Windows binary is distributed under **GPL v3** terms.
+the MIT License (`LICENSE`). Because the packaged executable (`labelImg.exe` /
+`labelImg`) bundles `PySide6-Essentials` and `shiboken6` (`Qt 6.9.2`, LGPL v3 /
+GPL v3 option), `lxml` `libiconv` (LGPL v2.1), and the `PyInstaller` bootloader
+(GPL v2 with the PyInstaller bootloader exception), the combined binary is
+distributed under **LGPL v3** terms (with the `GPL-3.0-only.txt` text also
+attached as incorporated by LGPL v3 §0).
 
-For each CI-built release, `index.json` inside
-`labelImg-third-party-notices.zip` records the exact `git_commit` (40-hex SHA
-verified against `HEAD`) and `release_ref` (validated `v*` tag matching
-`HEAD^{commit}`, or `git_commit` for non-tag builds). The fork's
-corresponding source URL is pinned to that exact ref:
+Note on `libjpeg-turbo`: `qjpeg.dll` embeds an unbumped `jconfigint.h` string
+`VERSION="3.0.3"`, while `qt/qtbase@v6.9.2` `qt_attribution.json` declares
+`3.1.1` and `LICENSE` matches upstream `3.1.1/LICENSE.md` (the only diff vs
+`3.0.3` is the copyright year `2009-2023` to `2009-2024`; both are BSD-3-Clause
++ IJG). `SOURCES.tsv` records this discrepancy candidly.
+
+For each CI-built release, `index.json` inside the notices ZIP records the
+exact `git_commit` (40-hex SHA verified against `HEAD`), `release_ref`
+(validated `v*` tag matching `HEAD^{commit}`, or `git_commit` for non-tag
+builds), `module_owners` (mapping every dotted Python module in PYZ,
+`base_library.zip`, and CArchive scripts/modules to one owner), and platform
+binary hashes (`msvc_source_hashes` on Windows; `cpython_binary_hashes` on
+Linux). The fork's corresponding source URL is pinned to that exact ref:
 `https://github.com/youngunghan/labelImg/tree/<release_ref>`. Upstream
 dependency URLs in `requirements/release-windows-py312-licenses.tsv` link to
 version-specific upstream releases where available (including CPython 3.12.10),
@@ -90,21 +100,23 @@ redistribution).
 
 `labelImg.spec` builds with `upx=False` so executable bytes are not packed
 with UPX. To rebuild `labelImg.exe` from source with modified or compatible
-dependencies (including Qt 5.15.2):
+dependencies (including Qt 6.9.2 / PySide6 6.9.2):
 
 1. Check out the exact `git_commit` recorded in `index.json`.
 2. Install the pinned Windows Python 3.12.10 build dependencies from
    `requirements/release-windows-py312.txt` and `pip install --no-deps --no-build-isolation .`.
 3. Select a Visual Studio x64 MSVC Redistributable CRT (`>= 14.40`) via
-   `python tools/select_msvc_redist.py --clean-pyqt5` and export
-   `LABELIMG_MSVC_REDIST_DIR` and `LABELIMG_MSVC_REQUIRED_DLLS`.
+   `python tools/select_msvc_redist.py` and export
+   `LABELIMG_MSVC_REDIST_DIR`, `LABELIMG_MSVC_REQUIRED_DLLS`, and
+   `LABELIMG_MSVC_SOURCE_HASHES`.
 4. Run `python -m libs.build_resources --force` and `pyinstaller labelImg.spec`.
 
 Note: disabling UPX and documenting rebuild steps are technical enablers only.
-A PyInstaller `onefile` executable bundles Qt DLLs inside a single archive
+A PyInstaller `onefile` executable bundles Qt DLLs/SOs inside a single archive
 rather than as user-replaceable adjacent files; legal sufficiency of `onefile`
 versus `onedir` under LGPL v3 §4(d)(0)/(1) is not established by this file
-alone and requires independent review before public redistribution.
+alone, and the **public release-tag hold remains active** until the maintainer
+completes independent LGPL v3 §4(d) review before public redistribution.
 
 ## Application icon artwork and dormant notice cleanup
 

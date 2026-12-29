@@ -18,6 +18,7 @@ attestation is performed by ``actions/attest-build-provenance`` in the
 from __future__ import annotations
 
 import argparse
+import csv
 import hashlib
 from importlib import metadata
 import io
@@ -55,12 +56,95 @@ BUILD_ONLY_IMPORT_PREFIXES: Dict[str, Tuple[str, ...]] = {
     'setuptools': ('setuptools', 'pkg_resources'),
 }
 LICENCE_NAME_RE = re.compile(
-    r'^(license|licence|copying|notice|third[_ -]?party[_ -]?notices)([._-][a-z0-9._-]+)?$',
+    r'^(licen[cs]es?|copying|notice|third[_ -]?party[_ -]?notices)([._-][a-z0-9._-]+)?$',
     re.IGNORECASE,
 )
 REPO_FALLBACK_LICENCES: Dict[str, Tuple[str, ...]] = {
-    'pyqt5': ('third_party_licenses/PyQt5-5.15.11/LICENSE',),
+    'pyside6-essentials': (
+        'third_party_licenses/pyside6-6.9.2/LGPL-3.0-only.txt',
+        'third_party_licenses/pyside6-6.9.2/GPL-3.0-only.txt',
+    ),
+    'shiboken6': (
+        'third_party_licenses/pyside6-6.9.2/LGPL-3.0-only.txt',
+        'third_party_licenses/pyside6-6.9.2/GPL-3.0-only.txt',
+    ),
     'cpython': ('third_party_licenses/cpython-license-rst-3.12.10/license.rst',),
+}
+COMPONENT_NOTICE_MARKERS: Dict[str, Tuple[str, ...]] = {
+    'lxml': ('libxml2', 'libxslt', 'zlib'),
+    'numpy': ('openblas', 'gcc'),
+}
+CPYTHON_NOTICE_MARKERS: Tuple[str, ...] = ('siphash24', 'stefan krah')
+EXEC_ARCHIVE_SOURCES = frozenset({'carchive-script', 'carchive-module', 'carchive-py-data'})
+QT_ATTRIBUTION_COLUMNS: Tuple[str, ...] = (
+    'repo', 'json_path', 'id', 'name', 'license_id', 'license_files',
+    'decision', 'host_dlls', 'linux_decision', 'linux_host_libs',
+    'evidence_kind', 'evidence',
+)
+QT_ATTRIBUTION_EMPTY_LICENSE_ALLOWED = frozenset({('qtbase', 'sqlite')})
+QT_ATTRIBUTION_PD_LICENSE_SENTINEL = '(none; the qt_attribution.json itself)'
+EXPECTED_QT692_DECISIONS: Dict[Tuple[str, str], Tuple[str, str]] = {
+    ('qtbase', 'extra-cmake-modules'): ('out', 'out'),
+    ('qtbase', 'kwin'): ('out', 'out'),
+    ('qtbase', 'd3d12memoryallocator'): ('in', 'out'),
+    ('qtbase', 'vulkanmemoryallocator'): ('in', 'in'),
+    ('qtbase', 'android-native-style'): ('out', 'out'),
+    ('qtbase', 'blake2'): ('in', 'in'),
+    ('qtbase', 'doubleconversion'): ('in', 'in'),
+    ('qtbase', 'easing'): ('in', 'in'),
+    ('qtbase', 'emoji-segmenter'): ('in', 'in'),
+    ('qtbase', 'forkfd'): ('out', 'in'),
+    ('qtbase', 'freetype'): ('in', 'out'),
+    ('qtbase', 'freetype-zlib'): ('in', 'out'),
+    ('qtbase', 'freetype-bdf'): ('in', 'out'),
+    ('qtbase', 'freetype-pcf'): ('in', 'out'),
+    ('qtbase', 'android-gradle-wrapper'): ('out', 'out'),
+    ('qtbase', 'harfbuzz-ng'): ('in', 'in'),
+    ('qtbase', 'icc-srgb-color-profile'): ('in', 'in'),
+    ('qtbase', 'libjpeg'): ('in', 'in'),
+    ('qtbase', 'libpng'): ('in', 'in'),
+    ('qtbase', 'psl-data'): ('out', 'out'),
+    ('qtbase', 'libpsl'): ('out', 'out'),
+    ('qtbase', 'md4'): ('pd-in', 'pd-in'),
+    ('qtbase', 'md4c'): ('in', 'in'),
+    ('qtbase', 'md5'): ('pd-in', 'pd-in'),
+    ('qtbase', 'pcre2'): ('in', 'in'),
+    ('qtbase', 'pcre2-sljit'): ('in', 'in'),
+    ('qtbase', 'pixman'): ('out', 'out'),
+    ('qtbase', 'rfc6234'): ('in', 'in'),
+    ('qtbase', 'sha1'): ('in', 'in'),
+    ('qtbase', 'sha3_endian'): ('in', 'in'),
+    ('qtbase', 'sha3_keccak'): ('in', 'in'),
+    ('qtbase', 'siphash'): ('in', 'in'),
+    ('qtbase', 'sqlite'): ('out', 'out'),
+    ('qtbase', 'tinycbor'): ('in', 'in'),
+    ('qtbase', 'dejayvu'): ('out', 'out'),
+    ('qtbase', 'wintab'): ('in', 'out'),
+    ('qtbase', 'xcb-xinput'): ('out', 'in'),
+    ('qtbase', 'zlib'): ('in', 'out'),
+    ('qtbase', 'qeventdispatcher_cf'): ('out', 'out'),
+    ('qtbase', 'tika-mimetypes'): ('in', 'in'),
+    ('qtbase', 'unicode-character-database'): ('in', 'in'),
+    ('qtbase', 'unicode-cldr'): ('in', 'in'),
+    ('qtbase', 'libdbus-1-headers'): ('out', 'in'),
+    ('qtbase', 'opengl-headers'): ('in', 'in'),
+    ('qtbase', 'opengl-es2-headers'): ('in', 'in'),
+    ('qtbase', 'grayraster'): ('in', 'in'),
+    ('qtbase', 'smooth-scaling-algorithm'): ('in', 'in'),
+    ('qtbase', 'xserverhelper'): ('in', 'in'),
+    ('qtbase', 'rhi-miniengine-d3d12-mipmap'): ('in', 'out'),
+    ('qtbase', 'aglfn'): ('in', 'in'),
+    ('qtbase', 'vulkan-xml-spec'): ('in', 'in'),
+    ('qtbase', 'cocoa-platform-plugin'): ('out', 'out'),
+    ('qtbase', 'cmake-runcmake-test-modules'): ('out', 'out'),
+    ('qtbase', 'catch2'): ('out', 'out'),
+    ('qtbase', 'cycle'): ('out', 'out'),
+    ('qtbase', 'linuxperf'): ('out', 'out'),
+    ('qtbase', 'valgrind'): ('out', 'out'),
+    ('qtbase', 'webgradients'): ('in', 'in'),
+    ('qtsvg', 'xsvg'): ('in', 'in'),
+    ('qtimageformats', 'libtiff'): ('in', 'in'),
+    ('qtimageformats', 'libwebp'): ('in', 'in'),
 }
 SYSTEM_LIB_SEARCH_DIRS = (
     '/usr/lib/x86_64-linux-gnu',
@@ -269,8 +353,10 @@ def _collect_repo_modules(repo_root: Path) -> set:
     return modules
 
 
-def read_carchive_contents(binary_path: Path) -> Tuple[List[str], List[str], Dict[str, str]]:
-    """Return sorted ``(bundled_binaries, bundled_modules, binary_hashes)`` from a PyInstaller binary."""
+def read_carchive_contents_with_sources(
+    binary_path: Path,
+) -> Tuple[List[str], List[str], Dict[str, str], Dict[str, set]]:
+    """Return ``(bundled_binaries, bundled_modules, binary_hashes, module_sources)``."""
     from PyInstaller.archive.readers import CArchiveReader
 
     reader = CArchiveReader(str(binary_path))
@@ -279,6 +365,13 @@ def read_carchive_contents(binary_path: Path) -> Tuple[List[str], List[str], Dic
     all_entries = set()
     symlinks: Dict[str, str] = {}
     modules = set()
+    module_sources: Dict[str, set] = {}
+
+    def record_module(mod_name: str, source_kind: str) -> None:
+        if mod_name:
+            modules.add(mod_name)
+            module_sources.setdefault(mod_name, set()).add(source_kind)
+
     for name, entry in reader.toc.items():
         # PyInstaller 6 CArchive TOC tuple: (pos, dlen, ulen, flag, typcd, name)
         typcd = entry[4] if len(entry) > 4 else ''
@@ -293,7 +386,8 @@ def read_carchive_contents(binary_path: Path) -> Tuple[List[str], List[str], Dic
         elif typcd in ('z', b'z'):
             all_entries.add(norm)
             pyz = reader.open_embedded_archive(name)
-            modules.update(str(mod) for mod in pyz.toc.keys())
+            for mod in pyz.toc.keys():
+                record_module(str(mod), 'pyz')
         elif typcd in ('n', b'n'):
             norm_link = _normalize_archive_path(norm)
             if norm_link is None:
@@ -308,10 +402,10 @@ def read_carchive_contents(binary_path: Path) -> Tuple[List[str], List[str], Dic
             symlinks[norm_link] = target_str
         elif typcd in ('m', b'm', 'M', b'M'):
             all_entries.add(norm)
-            modules.add(_module_name_from_carchive_entry(norm))
+            record_module(_module_name_from_carchive_entry(norm), 'carchive-module')
         elif typcd in ('s', b's'):
             all_entries.add(norm)
-            modules.add(_module_name_from_carchive_entry(norm))
+            record_module(_module_name_from_carchive_entry(norm), 'carchive-script')
         elif typcd in ('o', b'o'):
             all_entries.add(norm)
         else:
@@ -333,7 +427,7 @@ def read_carchive_contents(binary_path: Path) -> Tuple[List[str], List[str], Dic
                                     f'unsafe base_library.zip entry: {member.filename!r}'
                                 )
                             if m_norm.endswith(('.pyc', '.pyo', '.py')):
-                                modules.add(_module_name_from_carchive_entry(m_norm))
+                                record_module(_module_name_from_carchive_entry(m_norm), 'base_library.zip')
                             else:
                                 raise LinuxNoticeError(
                                     f'unexpected non-bytecode entry in base_library.zip: {m_norm!r}'
@@ -348,7 +442,7 @@ def read_carchive_contents(binary_path: Path) -> Tuple[List[str], List[str], Dic
                 norm_py = _normalize_archive_path(norm)
                 if norm_py is None:
                     raise LinuxNoticeError(f'unsafe bundled Python data entry: {norm!r}')
-                modules.add(_module_name_from_carchive_entry(norm_py))
+                record_module(_module_name_from_carchive_entry(norm_py), 'carchive-py-data')
 
     binaries_set = set(binaries)
     for link_name, raw_target in sorted(symlinks.items()):
@@ -376,7 +470,13 @@ def read_carchive_contents(binary_path: Path) -> Tuple[List[str], List[str], Dic
         if resolved not in all_entries or (is_shared_library_name(link_name) and resolved not in binaries_set):
             raise LinuxNoticeError(f'dangling archive symlink {link_name!r} -> {raw_target!r}')
 
-    return sorted(binaries_set), sorted(modules), binary_hashes
+    return sorted(binaries_set), sorted(modules), binary_hashes, module_sources
+
+
+def read_carchive_contents(binary_path: Path) -> Tuple[List[str], List[str], Dict[str, str]]:
+    """Return sorted ``(bundled_binaries, bundled_modules, binary_hashes)`` from a PyInstaller binary."""
+    binaries, modules, binary_hashes, _sources = read_carchive_contents_with_sources(binary_path)
+    return binaries, modules, binary_hashes
 
 
 def read_carchive_binaries(binary_path: Path) -> List[str]:
@@ -424,6 +524,7 @@ def is_wheel_bundled_binary(
     *,
     stdlib_dynload_dir: Optional[Path] = None,
     libpython_dirs: Optional[Sequence[str]] = None,
+    cpython_binary_hashes: Optional[Dict[str, Dict[str, str]]] = None,
 ) -> bool:
     if not expected_sha256:
         return False
@@ -454,6 +555,11 @@ def is_wheel_bundled_binary(
             if candidate.is_file():
                 try:
                     if sha256_file(candidate) == expected_sha256:
+                        if cpython_binary_hashes is not None:
+                            cpython_binary_hashes[norm] = {
+                                'path': str(candidate),
+                                'sha256': expected_sha256,
+                            }
                         return True
                 except OSError:
                     continue
@@ -478,6 +584,11 @@ def is_wheel_bundled_binary(
             if candidate.is_file():
                 try:
                     if sha256_file(candidate) == expected_sha256:
+                        if cpython_binary_hashes is not None:
+                            cpython_binary_hashes[norm] = {
+                                'path': str(candidate),
+                                'sha256': expected_sha256,
+                            }
                         return True
                 except OSError:
                     continue
@@ -601,10 +712,244 @@ def _default_dpkg_lookup(
     return None
 
 
+def _load_sources_tsv(repo_root: Path) -> Tuple[Dict[str, Dict[str, str]], Dict[str, Dict[str, str]]]:
+    sources_path = repo_root / 'third_party_licenses' / 'SOURCES.tsv'
+    if not sources_path.is_file():
+        return {}, {}
+    with sources_path.open(encoding='utf-8', newline='') as handle:
+        rows = list(csv.DictReader(handle, delimiter='\t'))
+    return (
+        {row['path']: row for row in rows if row.get('path')},
+        {row['url']: row for row in rows if row.get('url')},
+    )
+
+
+def _resolve_qt_v692_url(repo: str, json_path: str, file_entry: str) -> str:
+    clean = file_entry.strip()
+    root = f'https://raw.githubusercontent.com/qt/{repo}/v6.9.2/'
+    if clean.startswith('LICENSES/'):
+        return root + clean
+    folder = posixpath.dirname(json_path)
+    return root + posixpath.normpath(posixpath.join(folder, clean))
+
+
+def _collect_linux_qt_attributions(
+    repo_root: Path,
+    bundled_binaries: Sequence[str],
+    staging: Path,
+) -> Tuple[List[Dict[str, object]], List[str]]:
+    qt_binaries = [
+        b for b in bundled_binaries
+        if b.replace('\\', '/').casefold().startswith('pyside6/')
+    ]
+    icu_binaries = sorted(
+        b for b in bundled_binaries
+        if re.fullmatch(r'libicu[a-z0-9]+\.so\.73(?:\.[0-9]+)*', b.replace('\\', '/').rsplit('/', 1)[-1], re.IGNORECASE)
+    )
+    if not qt_binaries and not icu_binaries:
+        return [], []
+
+    errors: List[str] = []
+    components: List[Dict[str, object]] = []
+    enum_path = repo_root / 'third_party_licenses' / 'QT_ATTRIBUTION_ENUMERATION.tsv'
+    sources_path = repo_root / 'third_party_licenses' / 'SOURCES.tsv'
+    if not sources_path.is_file():
+        return [], ['third_party_licenses/SOURCES.tsv is missing for Linux Qt/ICU notice verification']
+    sources_by_path, sources_by_url = _load_sources_tsv(repo_root)
+
+    if qt_binaries:
+        if not enum_path.is_file():
+            return [], ['third_party_licenses/QT_ATTRIBUTION_ENUMERATION.tsv is missing for Linux Qt notice verification']
+        qt_basenames = {b.replace('\\', '/').rsplit('/', 1)[-1].casefold() for b in qt_binaries}
+        valid_decisions = {'in', 'pd-in', 'out'}
+        with enum_path.open(encoding='utf-8', newline='') as handle:
+            reader = csv.DictReader(handle, delimiter='\t')
+            actual_columns = tuple(reader.fieldnames or ())
+            if actual_columns != QT_ATTRIBUTION_COLUMNS:
+                return [], [
+                    f'QT_ATTRIBUTION_ENUMERATION.tsv header mismatch: expected {list(QT_ATTRIBUTION_COLUMNS)!r}, '
+                    f'got {list(actual_columns)!r}'
+                ]
+            enum_rows = list(reader)
+        if not enum_rows:
+            return [], ['QT_ATTRIBUTION_ENUMERATION.tsv is empty']
+        seen_ids = set()
+        included_linux_rows = 0
+        for row in enum_rows:
+            if None in row or any(v is None for v in row.values()):
+                errors.append(f'QT_ATTRIBUTION_ENUMERATION.tsv malformed row: {row!r}')
+                continue
+            repo = row['repo'].strip()
+            cid = row['id'].strip()
+            json_path = row['json_path'].strip()
+            name = row['name'].strip()
+            license_id = row['license_id'].strip()
+            evidence_kind = row['evidence_kind'].strip()
+            evidence = row['evidence'].strip()
+            decision = row['decision'].strip()
+            linux_decision = row['linux_decision'].strip()
+            if not all((repo, cid, json_path, name, license_id, evidence_kind, evidence)):
+                errors.append(f'QT_ATTRIBUTION_ENUMERATION.tsv row missing required metadata field(s): {row!r}')
+                continue
+            key = (repo, cid)
+            if key in seen_ids:
+                errors.append(f'QT_ATTRIBUTION_ENUMERATION.tsv duplicate entry: {repo}/{cid}')
+                continue
+            seen_ids.add(key)
+            if key not in EXPECTED_QT692_DECISIONS:
+                errors.append(f'QT_ATTRIBUTION_ENUMERATION.tsv unexpected entry: {repo}/{cid}')
+                continue
+            license_files = row['license_files'].strip()
+            host_dlls = row['host_dlls'].strip()
+            linux_host_libs = row['linux_host_libs'].strip()
+            if decision not in valid_decisions:
+                errors.append(f'static/qt/{repo}/{cid}: invalid decision {decision!r}')
+                continue
+            if linux_decision not in valid_decisions:
+                errors.append(f'static/qt/{repo}/{cid}: invalid linux_decision {linux_decision!r}')
+                continue
+            expected_win, expected_linux = EXPECTED_QT692_DECISIONS[key]
+            if decision != expected_win:
+                errors.append(
+                    f'static/qt/{repo}/{cid}: unexpected decision {decision!r} '
+                    f'(expected {expected_win!r})'
+                )
+                continue
+            if linux_decision != expected_linux:
+                errors.append(
+                    f'static/qt/{repo}/{cid}: unexpected linux_decision {linux_decision!r} '
+                    f'(expected {expected_linux!r})'
+                )
+                continue
+            parsed_license_files: List[str] = []
+            if key in QT_ATTRIBUTION_EMPTY_LICENSE_ALLOWED:
+                if license_files:
+                    errors.append(f'static/qt/{repo}/{cid}: expected empty license_files, got {license_files!r}')
+                    continue
+            elif decision == 'pd-in' or linux_decision == 'pd-in':
+                if license_files != QT_ATTRIBUTION_PD_LICENSE_SENTINEL:
+                    errors.append(
+                        f'static/qt/{repo}/{cid}: public-domain row requires '
+                        f'{QT_ATTRIBUTION_PD_LICENSE_SENTINEL!r}, got {license_files!r}'
+                    )
+                    continue
+            else:
+                if QT_ATTRIBUTION_PD_LICENSE_SENTINEL in license_files:
+                    errors.append(
+                        f'static/qt/{repo}/{cid}: public-domain sentinel is only valid on pd-in rows'
+                    )
+                    continue
+                parsed_license_files = [f.strip() for f in license_files.split(';')]
+                if not parsed_license_files or any(not f for f in parsed_license_files):
+                    errors.append(
+                        f'static/qt/{repo}/{cid}: invalid or empty license_files: {license_files!r}'
+                    )
+                    continue
+            if decision in {'in', 'pd-in'}:
+                parsed_host_dlls = [
+                    h.strip().removesuffix(' (uncertain)').strip()
+                    for h in host_dlls.split(';')
+                ]
+                if not parsed_host_dlls or any(not h for h in parsed_host_dlls):
+                    errors.append(f'static/qt/{repo}/{cid}: missing or invalid host_dlls for decision={decision}: {host_dlls!r}')
+                    continue
+            elif host_dlls:
+                errors.append(f'static/qt/{repo}/{cid}: unexpected host_dlls for decision=out: {host_dlls!r}')
+                continue
+            parsed_linux_hosts: List[str] = []
+            if linux_decision in {'in', 'pd-in'}:
+                parsed_linux_hosts = [
+                    h.strip().removesuffix(' (uncertain)').strip()
+                    for h in linux_host_libs.split(';')
+                ]
+                if not parsed_linux_hosts or any(not h for h in parsed_linux_hosts):
+                    errors.append(f'static/qt/{repo}/{cid}: missing or invalid linux_host_libs for linux_decision={linux_decision}: {linux_host_libs!r}')
+                    continue
+            elif linux_host_libs:
+                errors.append(f'static/qt/{repo}/{cid}: unexpected linux_host_libs for linux_decision=out: {linux_host_libs!r}')
+                continue
+            if linux_decision not in {'in', 'pd-in'}:
+                continue
+            included_linux_rows += 1
+            comp_name = f'static/qt/{repo}/{cid}'
+            host_list = parsed_linux_hosts
+            missing_hosts = [h for h in host_list if h.casefold() not in qt_basenames]
+            if missing_hosts:
+                errors.append(f'{comp_name}: missing Linux Qt host lib(s) in archive: {missing_hosts}')
+                continue
+            if linux_decision == 'pd-in':
+                file_entries = ['qt_attribution.json']
+            else:
+                file_entries = parsed_license_files
+            copied_files: List[str] = []
+            for file_entry in file_entries:
+                url = _resolve_qt_v692_url(repo, row['json_path'], file_entry)
+                srow = sources_by_url.get(url)
+                if not srow:
+                    errors.append(f'{comp_name}: missing SOURCES.tsv entry for {url}')
+                    continue
+                src_path = repo_root / srow['path']
+                if not src_path.is_file():
+                    errors.append(f'{comp_name}: missing committed licence file {srow["path"]}')
+                    continue
+                data = src_path.read_bytes()
+                actual_sha = hashlib.sha256(data).hexdigest()
+                if actual_sha != (srow.get('sha256') or '').lower():
+                    errors.append(f'{comp_name}: SHA-256 mismatch for {srow["path"]}')
+                    continue
+                dest = staging / 'licenses' / 'static' / 'qt' / repo / cid / src_path.name
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(data)
+                copied_files.append(dest.relative_to(staging).as_posix())
+            if copied_files:
+                components.append({
+                    'component': comp_name,
+                    'version': 'via Qt 6.9.2',
+                    'source_kind': 'public-domain' if linux_decision == 'pd-in' else 'fetched',
+                    'host_libs': host_list,
+                    'evidence_kind': row.get('evidence_kind', ''),
+                    'files': sorted(copied_files),
+                })
+        missing_keys = sorted(set(EXPECTED_QT692_DECISIONS) - seen_ids)
+        if missing_keys:
+            errors.append(
+                f'QT_ATTRIBUTION_ENUMERATION.tsv missing {len(missing_keys)} expected Qt 6.9.2 entry(ies): '
+                + ', '.join(f'{r}/{c}' for r, c in missing_keys[:5])
+            )
+        if included_linux_rows == 0:
+            errors.append('QT_ATTRIBUTION_ENUMERATION.tsv has no linux_decision in/pd-in entries for bundled Qt libraries')
+
+    if icu_binaries:
+        icu_rel = 'third_party_licenses/icu-73.2/LICENSE'
+        icu_src = repo_root / icu_rel
+        srow = sources_by_path.get(icu_rel)
+        if not srow or not icu_src.is_file():
+            errors.append(f'static/qt/icu-73.2: missing committed file or SOURCES.tsv row for {icu_rel}')
+        else:
+            data = icu_src.read_bytes()
+            if hashlib.sha256(data).hexdigest() != (srow.get('sha256') or '').lower():
+                errors.append(f'static/qt/icu-73.2: SHA-256 mismatch for {icu_rel}')
+            else:
+                dest = staging / 'licenses' / 'static' / 'qt' / 'icu-73.2' / 'LICENSE'
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(data)
+                components.append({
+                    'component': 'static/qt/icu-73.2',
+                    'version': '73.2',
+                    'source_kind': 'fetched',
+                    'host_libs': icu_binaries,
+                    'files': ['licenses/static/qt/icu-73.2/LICENSE'],
+                })
+
+    return components, errors
+
+
 def _collect_dist_licences(
     dist_name: str,
     dist: metadata.Distribution,
     repo_root: Path,
+    *,
+    sources_by_path: Optional[Dict[str, Dict[str, str]]] = None,
 ) -> Tuple[List[Tuple[str, bytes]], List[str]]:
     collected: List[Tuple[str, bytes]] = []
     errors: List[str] = []
@@ -652,16 +997,25 @@ def _collect_dist_licences(
 
     for rel_fallback in REPO_FALLBACK_LICENCES.get(normalize_distribution(dist_name), ()):
         fallback_path = repo_root / rel_fallback
-        if fallback_path.is_file():
-            try:
-                data = fallback_path.read_bytes()
-            except OSError as exc:
-                errors.append(f'{dist_name}: unreadable fallback licence file {rel_fallback}: {exc}')
-                continue
-            if not data.strip():
-                errors.append(f'{dist_name}: empty fallback licence file: {rel_fallback}')
-                continue
-            add(fallback_path.name, data)
+        if not fallback_path.is_file():
+            errors.append(f'{dist_name}: missing fallback licence file {rel_fallback}')
+            continue
+        try:
+            data = fallback_path.read_bytes()
+        except OSError as exc:
+            errors.append(f'{dist_name}: unreadable fallback licence file {rel_fallback}: {exc}')
+            continue
+        if not data.strip():
+            errors.append(f'{dist_name}: empty fallback licence file: {rel_fallback}')
+            continue
+        if sources_by_path is None or rel_fallback not in sources_by_path:
+            errors.append(f'{dist_name}: missing SOURCES.tsv entry for fallback licence {rel_fallback}')
+            continue
+        expected_sha = (sources_by_path[rel_fallback].get('sha256') or '').lower()
+        if not expected_sha or hashlib.sha256(data).hexdigest() != expected_sha:
+            errors.append(f'{dist_name}: SHA-256 mismatch against SOURCES.tsv for {rel_fallback}')
+            continue
+        add(fallback_path.name, data)
     return collected, errors
 
 
@@ -727,11 +1081,18 @@ def collect_linux_notices(
     get_dist = metadata.distribution if dist_lookup is None else dist_lookup
 
     binary_hashes: Dict[str, str] = {}
+    module_sources: Dict[str, set] = {}
     if archive_reader is None:
-        bundled_binaries, scanned_modules, binary_hashes = read_carchive_contents(binary_path)
+        bundled_binaries, scanned_modules, binary_hashes, module_sources = (
+            read_carchive_contents_with_sources(binary_path)
+        )
     else:
         raw_archive = archive_reader(binary_path)
-        if isinstance(raw_archive, tuple) and len(raw_archive) == 3:
+        if isinstance(raw_archive, tuple) and len(raw_archive) == 4:
+            bundled_binaries, scanned_modules, binary_hashes, module_sources = (
+                list(raw_archive[0]), list(raw_archive[1]), dict(raw_archive[2]), dict(raw_archive[3])
+            )
+        elif isinstance(raw_archive, tuple) and len(raw_archive) == 3:
             bundled_binaries, scanned_modules, binary_hashes = list(raw_archive[0]), list(raw_archive[1]), dict(raw_archive[2])
         elif isinstance(raw_archive, tuple) and len(raw_archive) == 2:
             bundled_binaries, scanned_modules = list(raw_archive[0]), list(raw_archive[1])
@@ -740,17 +1101,28 @@ def collect_linux_notices(
     if module_reader is not None:
         scanned_modules = list(module_reader(binary_path))
     wheel_file_hashes: Dict[str, str] = {}
-    allowed_modules = (
-        _collect_stdlib_modules()
-        | _collect_repo_modules(repo_root)
-        | {
-            'pyiboot01_bootstrap',
-            'pyimod01_archive',
-            'pyimod02_importers',
-            'pyimod03_ctypes',
-            'pyimod04_pywin32',
-        }
-    )
+    sources_by_path, _sources_by_url = _load_sources_tsv(repo_root)
+
+    stdlib_modules = _collect_stdlib_modules()
+    repo_modules = _collect_repo_modules(repo_root)
+    pyi_bootstrap_modules = {
+        'pyiboot01_bootstrap',
+        'pyimod01_archive',
+        'pyimod02_importers',
+        'pyimod03_ctypes',
+        'pyimod04_pywin32',
+    }
+    mod_to_owners: Dict[str, set] = {}
+
+    def register_owner(owner: str, mods: Iterable[str]) -> None:
+        for mod in mods:
+            mod_to_owners.setdefault(mod, set()).add(owner)
+
+    register_owner('CPython', stdlib_modules)
+    register_owner('labelImg', repo_modules)
+    register_owner('pyinstaller', pyi_bootstrap_modules)
+    allowed_modules = set(stdlib_modules) | set(repo_modules) | set(pyi_bootstrap_modules)
+
     bundled_binary_set = {
         norm for norm in (_normalize_archive_path(m) for m in bundled_binaries) if norm is not None
     }
@@ -758,6 +1130,8 @@ def collect_linux_notices(
     errors: List[str] = list(find_bundled_build_only_modules(scanned_modules))
     if not bundled_binaries:
         errors.append('archive binary inventory is empty')
+    cpython_binary_hashes: Dict[str, Dict[str, str]] = {}
+    module_owners: Dict[str, Dict[str, str]] = {}
 
     with tempfile.TemporaryDirectory() as tmp_dir:
         staging = Path(tmp_dir)
@@ -790,6 +1164,12 @@ def collect_linux_notices(
         if not cpython_items:
             errors.append('CPython: no licence file found')
         else:
+            for item_name, item_bytes in cpython_items:
+                if item_name == 'license.rst':
+                    lower_rst = item_bytes.decode('utf-8', errors='replace').casefold()
+                    for marker in CPYTHON_NOTICE_MARKERS:
+                        if marker not in lower_rst:
+                            errors.append(f'CPython: license.rst lacks required marker {marker!r}')
             components.append({
                 'component': 'CPython',
                 'version': sys.version.split()[0],
@@ -809,7 +1189,9 @@ def collect_linux_notices(
                     f'{norm_name}: expected version {expected_version}, found {dist.version}'
                 )
                 continue
-            allowed_modules.update(_collect_dist_modules(norm_name, dist))
+            dist_mods = _collect_dist_modules(norm_name, dist)
+            allowed_modules.update(dist_mods)
+            register_owner(norm_name, dist_mods)
             for file_entry in dist.files or ():
                 posix = _normalize_archive_path(file_entry.as_posix())
                 if posix is None:
@@ -821,11 +1203,21 @@ def collect_linux_notices(
                             wheel_file_hashes[posix] = sha256_file(located)
                     except OSError:
                         continue
-            items, dist_errors = _collect_dist_licences(norm_name, dist, repo_root)
+            items, dist_errors = _collect_dist_licences(
+                norm_name, dist, repo_root, sources_by_path=sources_by_path,
+            )
             errors.extend(dist_errors)
             if not items:
                 errors.append(f'{norm_name}=={expected_version}: no licence/notice file collected')
                 continue
+            required_markers = COMPONENT_NOTICE_MARKERS.get(norm_name, ())
+            if required_markers:
+                combined_text = '\n'.join(
+                    data.decode('utf-8', errors='replace') for _, data in items
+                ).casefold()
+                for marker in required_markers:
+                    if marker not in combined_text:
+                        errors.append(f'{norm_name}: collected notices lack required marker {marker!r}')
             components.append({
                 'component': norm_name,
                 'version': dist.version,
@@ -833,15 +1225,44 @@ def collect_linux_notices(
                 'files': write_licences(norm_name, items),
             })
 
-        # 3b. Enforce exact dotted module ownership allowlist on all bundled Python modules.
+        # 3b. Enforce exact dotted module ownership allowlist and record module_owners.
         build_only_prefixes = tuple(
             prefix for prefixes in BUILD_ONLY_IMPORT_PREFIXES.values() for prefix in prefixes
         )
+        builtin_set = set(sys.builtin_module_names)
         for mod in sorted(set(scanned_modules)):
-            if mod not in allowed_modules and not any(
-                mod == prefix or mod.startswith(prefix + '.') for prefix in build_only_prefixes
-            ):
+            if any(mod == prefix or mod.startswith(prefix + '.') for prefix in build_only_prefixes):
+                continue
+            owners = sorted(mod_to_owners.get(mod, set()))
+            if mod not in allowed_modules or not owners:
                 errors.append(f'unmapped bundled Python module: {mod}')
+                continue
+            if len(owners) > 1:
+                errors.append(f'ambiguous bundled Python module owner for {mod}: {owners}')
+                continue
+            owner = owners[0]
+            src_kinds = set(module_sources.get(mod, ()))
+            top = mod.partition('.')[0]
+            if (
+                owner == 'CPython'
+                and top in builtin_set
+                and (src_kinds & EXEC_ARCHIVE_SOURCES)
+            ):
+                errors.append(
+                    f'bundled Python module {mod} claims CPython builtin from executable archive source {sorted(src_kinds)}'
+                )
+                continue
+            module_owners[mod] = {
+                'owner': owner,
+                'source': ','.join(sorted(src_kinds)) if src_kinds else 'unspecified',
+            }
+
+        # 3c. Collect Qt 6.9.2 static attributions and ICU 73.2 notice when bundled on Linux.
+        qt_components, qt_errors = _collect_linux_qt_attributions(
+            repo_root, bundled_binaries, staging,
+        )
+        errors.extend(qt_errors)
+        components.extend(qt_components)
 
         # 4. Verify provenance for every bundled binary entry (not just .so files).
         system_mapped: Dict[str, List[str]] = {}
@@ -859,6 +1280,7 @@ def collect_linux_notices(
                 wheel_file_hashes,
                 expected_sha,
                 libpython_dirs=libpython_dirs,
+                cpython_binary_hashes=cpython_binary_hashes,
             ):
                 continue
             if _is_repo_data_file(norm_member, expected_sha, repo_root):
@@ -907,6 +1329,8 @@ def collect_linux_notices(
             'build_only_pins': build_only,
             'bundled_binaries': bundled_binaries,
             'bundled_binary_hashes': binary_hashes,
+            'cpython_binary_hashes': cpython_binary_hashes,
+            'module_owners': module_owners,
             'components': components,
         }
         index_path = staging / 'index.json'

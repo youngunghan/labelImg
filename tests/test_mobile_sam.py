@@ -1512,6 +1512,7 @@ def test_tier1a_real_ort_fixtures_and_startup_restore(tmp_path):
 
 
 def test_decoder_low_res_masks_symbolic_dynamic_spatial_dims():
+    _require_numpy()
     import numpy as np
 
     enc_in, enc_out = _valid_encoder_meta()

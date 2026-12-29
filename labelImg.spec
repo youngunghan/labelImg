@@ -7,7 +7,7 @@ import os
 
 binaries = []
 datas = [(os.path.join(SPECPATH, 'data'), 'data')]
-hiddenimports = ['xml', 'xml.etree', 'xml.etree.ElementTree', 'lxml.etree']
+hiddenimports = ['xml', 'xml.etree', 'xml.etree.ElementTree', 'lxml.etree', 'PySide6.support.deprecated']
 
 # onnxruntime ships native artifacts -- onnxruntime_pybind11_state*.pyd, its
 # DLLs, the onnxruntime/capi data payload -- that PyInstaller's static import
@@ -92,15 +92,46 @@ a = Analysis(
     optimize=0,
 )
 
-# PyQt5-Qt5 5.15.2 (the last PyQt5-Qt5 wheel for Windows) ships a private MSVC
-# C++ runtime in PyQt5/Qt5/bin (msvcp140*.dll / vcruntime140*.dll, 14.26).
-# PyInstaller bundles it there, and in the frozen app that copy is the one the
-# whole process binds to: Qt5Core.dll and its runtime are already loaded before
-# labelImg.py runs, and PyQt5/Qt5/bin precedes the bundle root on the DLL search
-# path. onnxruntime's native module needs a newer msvcp140.dll (>= 14.40, the
-# VS 2022 17.10 std::mutex change); bound to 14.26 it dies with an access
-# violation inside MSVCP140.dll while onnxruntime_pybind11_state.pyd loads, so
-# the exe crashes instead of degrading.
+# Exclude unused Qt plugins that pull in unbundled Qt modules (e.g. Qt6Pdf,
+# Qt6VirtualKeyboard, Qt6Network via qtuiotouchplugin). On Windows, also drop
+# Qt6Network.dll directly so unused network dependencies do not ship.
+_EXCLUDED_QT_PLUGINS = frozenset({
+    'qpdf',
+    'libqpdf',
+    'qtvirtualkeyboardplugin',
+    'libqtvirtualkeyboardplugin',
+    'qtuiotouchplugin',
+    'libqtuiotouchplugin',
+})
+_EXCLUDED_WIN_QT_DLLS = frozenset({'qt6network.dll'})
+
+
+def _filter_unused_qt_plugins(entries, *, is_windows):
+    kept = []
+    for entry in entries:
+        norm_path = entry[0].replace('\\', '/').lower()
+        base = os.path.basename(norm_path)
+        if '/plugins/' in ('/' + norm_path):
+            stem = base.split('.', 1)[0]
+            if stem in _EXCLUDED_QT_PLUGINS:
+                continue
+        if is_windows and base in _EXCLUDED_WIN_QT_DLLS:
+            continue
+        kept.append(entry)
+    return kept
+
+
+a.binaries = _filter_unused_qt_plugins(a.binaries, is_windows=(os.name == 'nt'))
+a.datas = _filter_unused_qt_plugins(a.datas, is_windows=(os.name == 'nt'))
+
+# PySide6-Essentials 6.9.2 and shiboken6 6.9.2 ship private MSVC C++ runtime
+# DLLs under PySide6/ and shiboken6/ (PE x64 14.44.35211.0). On pinned CI builds
+# (LABELIMG_MSVC_REDIST_DIR set), strip every unmangled MSVC runtime DLL from
+# a.binaries—eliminating competing copies from Python, PySide6/, and shiboken6/
+# while preserving delvewheel-mangled numpy.libs/msvcp140-*.dll—and append
+# validated LABELIMG_MSVC_REDIST_DIR copies exclusively at bundle root so Qt and
+# onnxruntime share one verified runtime. On local builds without a pinned
+# directory, deduplicate Qt's private copies against the bundle root.
 #
 # Load the shared unmangled MSVC runtime matcher and PE helpers directly from
 # tools/select_msvc_redist.py so CI selection and PyInstaller bundling use the
@@ -118,7 +149,7 @@ _SELECT_MSVC_SPEC.loader.exec_module(_select_msvc)
 _MSVC_RUNTIME_RE = _select_msvc.MSVC_RUNTIME_RE
 _CORE_MSVC_DLLS = _select_msvc.CORE_MSVC_DLLS
 _PE_MACHINE_AMD64 = _select_msvc.PE_MACHINE_AMD64
-_QT_BIN = os.path.normcase(os.path.join('PyQt5', 'Qt5', 'bin'))
+_QT_BINS = frozenset({os.path.normcase('PySide6'), os.path.normcase('shiboken6')})
 
 
 def _basename(name):
@@ -264,7 +295,7 @@ def _apply_msvc_runtime_policy(
     for entry in binaries:
         norm_dir = os.path.normcase(os.path.dirname(entry[0].replace('\\', '/')))
         name = _basename(entry[0]).lower()
-        if norm_dir == _QT_BIN and _is_msvc_runtime(entry[0]):
+        if norm_dir in _QT_BINS and _is_msvc_runtime(entry[0]):
             if name in root:
                 continue
             source = entry[1]

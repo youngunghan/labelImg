@@ -3,6 +3,7 @@
 import json
 import os
 import sys
+import tempfile
 
 
 def run_self_test(report_path, get_main_app, bundled_class_file):
@@ -12,6 +13,7 @@ def run_self_test(report_path, get_main_app, bundled_class_file):
         'bundled_class_file': 'error: not checked',
         'predefined_classes': 0,
         'strings': 'error: not checked',
+        'image_open': 'error: not checked',
         'ai': 'error: not checked',
         'frozen': bool(getattr(sys, 'frozen', False)),
         'python': sys.version,
@@ -62,6 +64,29 @@ def run_self_test(report_path, get_main_app, bundled_class_file):
             except Exception as exc:
                 report['strings'] = 'error: %s' % exc
 
+            try:
+                from PySide6.QtGui import QColor, QImage
+
+                with tempfile.TemporaryDirectory() as tmp_dir:
+                    img = QImage(32, 24, QImage.Format_RGB32)
+                    img.fill(QColor(24, 128, 200))
+                    for ext, fmt in (('png', 'PNG'), ('jpg', 'JPEG')):
+                        img_path = os.path.join(tmp_dir, 'smoke.' + ext)
+                        if not img.save(img_path, fmt):
+                            raise RuntimeError('failed to save smoke %s image' % fmt)
+                        if not os.path.isfile(img_path) or os.path.getsize(img_path) <= 0:
+                            raise RuntimeError('smoke %s image missing or empty' % fmt)
+                        if not window.load_file(img_path):
+                            raise RuntimeError('window.load_file returned False for %s' % fmt)
+                        if window.image.isNull() or window.image.width() != 32 or window.image.height() != 24:
+                            raise RuntimeError('unexpected loaded %s image dimensions' % fmt)
+                        if window.canvas.pixmap is None or window.canvas.pixmap.isNull():
+                            raise RuntimeError('canvas pixmap is null after loading %s' % fmt)
+                        window.dirty = False
+                report['image_open'] = 'ok'
+            except Exception as exc:
+                report['image_open'] = 'error: %s' % exc
+
         try:
             from libs.inference.yolo_onnx import _require
             from libs.inference.backend import MissingDependency
@@ -101,6 +126,7 @@ def run_self_test(report_path, get_main_app, bundled_class_file):
               and report['main_window'] == 'ok'
               and report['bundled_class_file'] == 'ok'
               and report['strings'] == 'ok'
+              and report['image_open'] == 'ok'
               and report['predefined_classes'] > 0
               and (report['ai'] == 'ok' or not ai_required))
     report['passed'] = bool(passed)

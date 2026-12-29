@@ -318,17 +318,24 @@ def test_third_party_notices_and_readme_disclosures():
     for required in (
         'GPL v3',
         'LGPL v3',
+        'PySide6-Essentials',
+        'shiboken6',
         'upx=False',
         'git_commit',
         'release_ref',
+        'module_owners',
+        'msvc_source_hashes',
+        'cpython_binary_hashes',
         'tools/finalize_icon_and_cleanup.py',
         'does not self-host',
         '§4(d)(0)',
+        'public release-tag hold remains active',
         'have been rendered from `app.svg`',
         'has been removed via `tools/finalize_icon_and_cleanup.py`',
         'unconditionally enforces',
     ):
         assert required in notices, f'Missing disclosure in THIRD_PARTY_NOTICES.md: {required}'
+    assert '--clean-pyqt5' not in notices
     assert 'still pending' not in notices.lower()
     assert 'remain pending' not in notices.lower()
 
@@ -338,7 +345,9 @@ def test_third_party_notices_and_readme_disclosures():
     assert 'pending replacement' not in readme
     assert 'kept in\nthe repository only' not in readme
     assert 'THIRD_PARTY_NOTICES.md' in readme
-    assert 'GPL v3' in readme
+    assert 'LGPL v3' in readme
+    assert 'PySide6-Essentials' in readme
+    assert 'libxcb-cursor0' in readme
     assert 'with binary ``app.png`` and ``app.icns`` rendered from it via ``tools/finalize_icon_and_cleanup.py``.' in readme_ws
     assert 'resources/icons/app.svg' in readme
     assert 'app.png' in readme
