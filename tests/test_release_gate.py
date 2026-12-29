@@ -1465,3 +1465,44 @@ def test_collect_linux_notices_ubuntu24_fixes(tmp_path, monkeypatch):
         'libfoo1:amd64: /usr/lib/x86_64-linux-gnu/libfoo.so.1\n'
     )
     assert len(mod._parse_dpkg_s_owners(non_usrmerge_div_stdout)) > 1
+
+
+def test_third_party_sources_bidirectional_parity():
+    import hashlib
+
+    lic_root = REPO_ROOT / 'third_party_licenses'
+    sources_path = lic_root / 'SOURCES.tsv'
+    assert sources_path.is_file()
+
+    with sources_path.open(encoding='utf-8', newline='') as handle:
+        rows = list(csv.DictReader(handle, delimiter='\t'))
+
+    assert rows, 'SOURCES.tsv must not be empty'
+    seen_paths = set()
+    for row in rows:
+        rel_path = row['path']
+        assert rel_path, f'Empty path in SOURCES.tsv row: {row!r}'
+        assert rel_path not in seen_paths, f'Duplicate path in SOURCES.tsv: {rel_path}'
+        seen_paths.add(rel_path)
+
+        target = REPO_ROOT / rel_path
+        assert target.is_file(), f'SOURCES.tsv entry missing on disk: {rel_path}'
+        actual_sha = hashlib.sha256(target.read_bytes()).hexdigest()
+        assert actual_sha == row['sha256'].lower(), (
+            f'SHA-256 mismatch for {rel_path}: {actual_sha} != {row["sha256"]}'
+        )
+        assert row['version_evidence'].strip(), f'Empty version_evidence for {rel_path}'
+
+    excluded_meta = {
+        'third_party_licenses/SOURCES.tsv',
+        'third_party_licenses/QT_ATTRIBUTION_ENUMERATION.tsv',
+    }
+    disk_paths = {
+        p.relative_to(REPO_ROOT).as_posix()
+        for p in lic_root.rglob('*')
+        if p.is_file() and p.relative_to(REPO_ROOT).as_posix() not in excluded_meta
+    }
+    untracked = sorted(disk_paths - seen_paths)
+    assert not untracked, f'Unlisted file(s) under third_party_licenses/: {untracked}'
+    missing = sorted(seen_paths - disk_paths)
+    assert not missing, f'SOURCES.tsv row(s) missing on disk: {missing}'
