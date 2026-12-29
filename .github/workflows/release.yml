@@ -322,7 +322,8 @@ jobs:
 
           def module_path(name):
               top_level = name.partition('.')[0]
-              kind = 'stdlib' if top_level in sys.stdlib_module_names else 'module'
+              stdlib_names = getattr(sys, 'stdlib_module_names', sys.builtin_module_names)
+              kind = 'stdlib' if top_level in stdlib_names else 'module'
               if name.startswith('setuptools._vendor.'):
                   kind = 'vendored'
               return f'{kind}/{name.replace(".", "/")}'
@@ -389,7 +390,7 @@ jobs:
                       with ZipFile(io.BytesIO(archive.extract(name))) as library:
                           for member in library.infolist():
                               if member.filename.endswith('.pyc'):
-                                  module = member.filename.removesuffix('.pyc').removesuffix('/__init__').replace('/', '.')
+                                  module = _module_from_path(member.filename)
                                   entries.add(module_path(module))
                                   record_mod(module, 'base_library.zip')
                               elif not member.is_dir():
@@ -405,7 +406,7 @@ jobs:
                       mod = _module_from_path(path)
                       entries.add(module_path(mod))
                       record_mod(mod, 'carchive-module')
-                  elif suffix == '.pyd' and '/' not in path and path.split('.')[0] in sys.stdlib_module_names:
+                  elif suffix == '.pyd' and '/' not in path and path.split('.')[0] in getattr(sys, 'stdlib_module_names', sys.builtin_module_names):
                       entries.add(f'stdlib/{path}')
                   elif suffix in {'.py', '.pyc', '.pyo'}:
                       mod = _module_from_path(path)
@@ -510,7 +511,6 @@ jobs:
               assignments,
               *,
               builtin_names=sys.builtin_module_names,
-              stdlib_names=sys.stdlib_module_names,
           ):
               entry_to_owner = {}
               for owner, assigned in assignments.items():
@@ -648,7 +648,7 @@ jobs:
                       continue
                   paths = []
                   for host in row['host_dlls'].split(';'):
-                      name = host.removesuffix(' (uncertain)')
+                      name = host[:-len(' (uncertain)')] if host.endswith(' (uncertain)') else host
                       candidates = qt_dlls.get(name.casefold(), [])
                       if len(candidates) != 1:
                           errors.append(f'{key}: stale or ambiguous Qt host DLL {name!r}')

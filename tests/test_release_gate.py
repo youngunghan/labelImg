@@ -274,6 +274,14 @@ def test_labelimg_spec_upx_and_msvc_policy(tmp_path):
         ('PySide6/Qt/plugins/imageformats/libqpdf.so', 'x', 'BINARY'),
         ('PySide6/plugins/platforminputcontexts/qtvirtualkeyboardplugin.dll', 'x', 'BINARY'),
         ('PySide6/plugins/generic/qtuiotouchplugin.dll', 'x', 'BINARY'),
+        ('PySide6/plugins/tls/qopensslbackend.dll', 'x', 'BINARY'),
+        ('PySide6/Qt/plugins/tls/libqopensslbackend.so', 'x', 'BINARY'),
+        ('PySide6/plugins/tls/qcertonlybackend.dll', 'x', 'BINARY'),
+        ('PySide6/Qt/plugins/tls/libqcertonlybackend.so', 'x', 'BINARY'),
+        ('PySide6/plugins/tls/qschannelbackend.dll', 'x', 'BINARY'),
+        ('PySide6/Qt/plugins/tls/libqschannelbackend.so', 'x', 'BINARY'),
+        ('PySide6/plugins/networkinformation/qnetworklistmanager.dll', 'x', 'BINARY'),
+        ('PySide6/Qt/plugins/networkinformation/libqnetworklistmanager.so', 'x', 'BINARY'),
         ('PySide6/Qt6Network.dll', 'x', 'BINARY'),
         ('PySide6/plugins/imageformats/qjpeg.dll', 'x', 'BINARY'),
         ('PySide6/Qt6Core.dll', 'x', 'BINARY'),
@@ -282,8 +290,40 @@ def test_labelimg_spec_upx_and_msvc_policy(tmp_path):
     assert win_filtered == ['PySide6/plugins/imageformats/qjpeg.dll', 'PySide6/Qt6Core.dll']
     lin_filtered = [e[0] for e in filter_fn(raw_qt, is_windows=False)]
     assert 'PySide6/Qt6Network.dll' in lin_filtered
-    assert 'PySide6/Qt/plugins/imageformats/libqpdf.so' not in lin_filtered
+    for excluded_lin in (
+        'PySide6/Qt/plugins/imageformats/libqpdf.so',
+        'PySide6/Qt/plugins/tls/libqopensslbackend.so',
+        'PySide6/Qt/plugins/tls/libqcertonlybackend.so',
+        'PySide6/Qt/plugins/tls/libqschannelbackend.so',
+        'PySide6/Qt/plugins/networkinformation/libqnetworklistmanager.so',
+        'PySide6/plugins/tls/qopensslbackend.dll',
+        'PySide6/plugins/networkinformation/qnetworklistmanager.dll',
+    ):
+        assert excluded_lin not in lin_filtered
     assert 'PySide6.support.deprecated' in source
+    assert "excludes += ['PySide6.QtNetwork']" in source
+    spec_tree = ast.parse(source, filename=str(REPO_ROOT / 'labelImg.spec'))
+    qt_net_idx = None
+    analysis_idx = None
+    for idx, stmt in enumerate(spec_tree.body):
+        if (
+            isinstance(stmt, ast.AugAssign)
+            and isinstance(stmt.target, ast.Name)
+            and stmt.target.id == 'excludes'
+            and isinstance(stmt.op, ast.Add)
+            and isinstance(stmt.value, ast.List)
+            and [getattr(elt, 'value', None) for elt in stmt.value.elts] == ['PySide6.QtNetwork']
+        ):
+            qt_net_idx = idx
+        if (
+            isinstance(stmt, ast.Assign)
+            and any(isinstance(t, ast.Name) and t.id == 'a' for t in stmt.targets)
+            and isinstance(stmt.value, ast.Call)
+            and isinstance(stmt.value.func, ast.Name)
+            and stmt.value.func.id == 'Analysis'
+        ):
+            analysis_idx = idx
+    assert qt_net_idx is not None and analysis_idx is not None and qt_net_idx < analysis_idx
 
     # Pinned CI build fails closed if env_required_csv names a malformed, path-containing, or empty entry.
     for bad_csv in ('../evil.dll', '../msvcp140.dll', 'sub\\vcruntime140.dll', 'msvcp140.dll,,vcruntime140.dll', 'msvcp140.dll,'):
@@ -1512,9 +1552,10 @@ def test_third_party_sources_bidirectional_parity():
     assert not missing, f'SOURCES.tsv row(s) missing on disk: {missing}'
 
 
-def test_qt6_enumeration_manifest_and_release_helpers(tmp_path):
+def test_qt6_enumeration_manifest_and_release_helpers(tmp_path, monkeypatch):
     import hashlib
     import json
+    import sys
 
     # 1. Verify QT_ATTRIBUTION_ENUMERATION.tsv has 12 columns and 61 rows (40 in, 2 pd-in, 19 out).
     enum_path = REPO_ROOT / 'third_party_licenses' / 'QT_ATTRIBUTION_ENUMERATION.tsv'
@@ -1563,7 +1604,23 @@ def test_qt6_enumeration_manifest_and_release_helpers(tmp_path):
                 assert sources[rel]['sha256'].lower() == sha.lower()
 
     # 3. Verify release.yml embedded helpers: mesa SHA check, qt_static_components, MSVC source hashes, module_owners.
-    _rel_text, ns = _extract_release_provenance_helpers()
+    rel_text, ns = _extract_release_provenance_helpers()
+    inv_marker = '      - name: Inventory the final exe and collect licences\n'
+    inv_block = rel_text.split(inv_marker, 1)[1].split("          '@ | python -", 1)[0]
+    inv_py = '\n'.join(line[10:] for line in inv_block.split("        run: |\n          @'\n", 1)[1].splitlines())
+    assert '.removesuffix(' not in inv_py
+    assert '.removeprefix(' not in inv_py
+    assert 'sys.stdlib_module_names' not in inv_py
+    monkeypatch.delattr(sys, 'stdlib_module_names', raising=False)
+    assert ns['module_path']('sys') == 'stdlib/sys'
+    assert ns['module_path']('labelImg') == 'module/labelImg'
+    owners_38, o_errs_38 = ns['collect_module_owners'](
+        {'sys': {'pyz'}, 'labelImg': {'carchive-script'}},
+        {'CPython': ['stdlib/sys'], 'labelImg': ['module/labelImg']},
+    )
+    assert not o_errs_38
+    assert owners_38['sys']['owner'] == 'CPython'
+    assert owners_38['labelImg']['owner'] == 'labelImg'
     qt_hosts, qt_errs = ns['qt_static_components'](
         mrows,
         {
@@ -1615,7 +1672,10 @@ def test_qt6_enumeration_manifest_and_release_helpers(tmp_path):
     )
     assert any('unexpected non-root MSVC runtime copy' in e for e in leak_errs)
 
-    # collect_module_owners rejects builtin impersonation from carchive-script even alongside pyz/base_library.zip.
+    # collect_module_owners remains Python 3.8/3.9 importable (no sys.stdlib_module_names default)
+    # and rejects builtin impersonation from carchive-script even alongside pyz/base_library.zip.
+    import inspect
+    assert 'stdlib_names' not in inspect.signature(ns['collect_module_owners']).parameters
     owners, o_errs = ns['collect_module_owners'](
         {'sys': {'carchive-script'}, 'labelImg': {'carchive-script'}},
         {'CPython': ['stdlib/sys'], 'labelImg': ['module/labelImg']},
@@ -1635,6 +1695,8 @@ def test_collect_linux_notices_qt6_markers_owners_and_cpython_hashes(tmp_path):
     from zipfile import ZipFile
 
     mod = _load_collect_linux_notices()
+    assert mod._strip_uncertain_suffix(' libfoo.so (uncertain) ') == 'libfoo.so'
+    assert mod._strip_uncertain_suffix('Qt6Core.dll') == 'Qt6Core.dll'
     assert 'pyside6-essentials' in mod.REPO_FALLBACK_LICENCES
     assert 'shiboken6' in mod.REPO_FALLBACK_LICENCES
     head = 'f' * 40

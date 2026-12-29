@@ -35,6 +35,14 @@ from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 from zipfile import BadZipFile, ZIP_DEFLATED, ZipFile
 
 
+def _strip_uncertain_suffix(value: str) -> str:
+    stripped = value.strip()
+    suffix = ' (uncertain)'
+    if stripped.endswith(suffix):
+        return stripped[:-len(suffix)].strip()
+    return stripped
+
+
 SHA40_RE = re.compile(r'^[0-9a-f]{40}$')
 RELEASE_TAG_RE = re.compile(r'^[Vv][0-9A-Za-z._+-]+$')
 HEAD_REF_RE = re.compile(r'^refs/heads/[A-Za-z0-9._/-]+$')
@@ -847,7 +855,7 @@ def _collect_linux_qt_attributions(
                     continue
             if decision in {'in', 'pd-in'}:
                 parsed_host_dlls = [
-                    h.strip().removesuffix(' (uncertain)').strip()
+                    _strip_uncertain_suffix(h)
                     for h in host_dlls.split(';')
                 ]
                 if not parsed_host_dlls or any(not h for h in parsed_host_dlls):
@@ -859,7 +867,7 @@ def _collect_linux_qt_attributions(
             parsed_linux_hosts: List[str] = []
             if linux_decision in {'in', 'pd-in'}:
                 parsed_linux_hosts = [
-                    h.strip().removesuffix(' (uncertain)').strip()
+                    _strip_uncertain_suffix(h)
                     for h in linux_host_libs.split(';')
                 ]
                 if not parsed_linux_hosts or any(not h for h in parsed_linux_hosts):

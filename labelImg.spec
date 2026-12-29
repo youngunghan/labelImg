@@ -78,6 +78,12 @@ else:
         'onnxruntime.transformers',
     ]
 
+# labelImg never uses QtNetwork; PySide6/__init__.py has a conditional
+# `from . import QtNetwork` for Windows SSL probing that would otherwise pull
+# PySide6.QtNetwork + hook-PySide6.QtNetwork.py (which collects TLS/network
+# plugins and runner-side OpenSSL libcrypto-3-x64.dll / libssl-3-x64.dll).
+excludes += ['PySide6.QtNetwork']
+
 a = Analysis(
     [os.path.join(SPECPATH, 'labelImg.py')],
     pathex=[os.path.join(SPECPATH, 'libs'), SPECPATH],
@@ -93,8 +99,10 @@ a = Analysis(
 )
 
 # Exclude unused Qt plugins that pull in unbundled Qt modules (e.g. Qt6Pdf,
-# Qt6VirtualKeyboard, Qt6Network via qtuiotouchplugin). On Windows, also drop
-# Qt6Network.dll directly so unused network dependencies do not ship.
+# Qt6VirtualKeyboard, Qt6Network via qtuiotouchplugin / networkinformation / tls)
+# or runner-side OpenSSL (libcrypto-3-x64.dll / libssl-3-x64.dll via
+# qopensslbackend). On Windows, also drop Qt6Network.dll directly so unused
+# network dependencies do not ship.
 _EXCLUDED_QT_PLUGINS = frozenset({
     'qpdf',
     'libqpdf',
@@ -102,6 +110,14 @@ _EXCLUDED_QT_PLUGINS = frozenset({
     'libqtvirtualkeyboardplugin',
     'qtuiotouchplugin',
     'libqtuiotouchplugin',
+    'qopensslbackend',
+    'libqopensslbackend',
+    'qcertonlybackend',
+    'libqcertonlybackend',
+    'qschannelbackend',
+    'libqschannelbackend',
+    'qnetworklistmanager',
+    'libqnetworklistmanager',
 })
 _EXCLUDED_WIN_QT_DLLS = frozenset({'qt6network.dll'})
 
