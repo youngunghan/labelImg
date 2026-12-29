@@ -4,8 +4,8 @@ import os
 from types import SimpleNamespace
 
 import pytest
-from PyQt5.QtGui import QImage
-from PyQt5.QtWidgets import QApplication, QDialog, QDialogButtonBox
+from PySide6.QtGui import QImage
+from PySide6.QtWidgets import QApplication, QDialog, QDialogButtonBox
 
 import resources
 from libs.assist import controller as assist_controller
@@ -167,7 +167,7 @@ def test_choose_annotation_load_button_has_exact_text(tmp_path, monkeypatch):
         seen['labels'] = [button.text() for button in buttons.buttons()]
         return QDialog.Rejected
 
-    monkeypatch.setattr(QDialog, 'exec_', inspect_dialog)
+    monkeypatch.setattr(QDialog, 'exec', inspect_dialog)
     try:
         assert window._choose_annotation() is None
         assert 'Load selected' in seen['labels']
@@ -192,12 +192,12 @@ def test_unavailable_hints_and_annotation_states_use_string_bundle(tmp_path, mon
         captured = []
 
         def inspect_dialog(dialog):
-            from PyQt5.QtWidgets import QListWidget
+            from PySide6.QtWidgets import QListWidget
             lw = dialog.findChild(QListWidget)
             captured.extend(lw.item(i).text() for i in range(lw.count()))
             return QDialog.Rejected
 
-        monkeypatch.setattr(QDialog, 'exec_', inspect_dialog)
+        monkeypatch.setattr(QDialog, 'exec', inspect_dialog)
         assert window._choose_annotation() is None
         assert captured[0].endswith(', readable)')
         assert captured[1].endswith(', legacy, masked by primary)')

@@ -1,7 +1,7 @@
 import json
 import pytest
 
-from PyQt5.QtGui import QImage
+from PySide6.QtGui import QImage
 
 from libs.create_ml_io import CreateMLReader
 from libs.pascal_voc_io import PascalVocReader, PascalVocWriter

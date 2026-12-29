@@ -3,9 +3,9 @@ import os
 from pathlib import Path
 
 import pytest
-from PyQt5.QtCore import QPointF
-from PyQt5.QtGui import QImage
-from PyQt5.QtWidgets import QDialog, QFileDialog, QLabel, QListWidget, QMessageBox
+from PySide6.QtCore import QPointF
+from PySide6.QtGui import QImage
+from PySide6.QtWidgets import QDialog, QFileDialog, QLabel, QListWidget, QMessageBox
 
 import labelImg as labelimg
 from libs.coco_io import COCOReader, COCOWriter, dataset_relative_name, load_coco_dataset
@@ -355,7 +355,7 @@ def test_conflict_chooser_preserves_state_and_releases_only_repaired_choice(data
         items.setCurrentRow(next(i for i, text in enumerate(texts) if text.startswith(str(xml))))
         return result
 
-    monkeypatch.setattr(QDialog, 'exec_', choose)
+    monkeypatch.setattr(QDialog, 'exec', choose)
     assert window.open_annotation_dialog() is False and _annotation_state(window) == before
     result = QDialog.Accepted
     assert window.open_annotation_dialog() is False and _annotation_state(window) == before

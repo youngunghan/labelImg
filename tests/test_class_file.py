@@ -6,7 +6,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from PyQt5.QtWidgets import QAction, QApplication, QInputDialog, QMessageBox
+from PySide6.QtGui import QAction
+from PySide6.QtWidgets import QApplication, QInputDialog, QMessageBox
 
 import labelImg
 from libs.labelDialog import LabelDialog
@@ -32,8 +33,8 @@ def class_files(qt_app, tmp_path, monkeypatch):
         monkeypatch.setattr(QMessageBox, method,
                             lambda parent, title, message, *args, method=method:
                             messages.append((method, title, message)) or QMessageBox.Ok)
-    monkeypatch.setattr(QMessageBox, 'exec_', lambda box: messages.append(
-        ('exec_', box.windowTitle(), box.text())) or QMessageBox.Cancel)
+    monkeypatch.setattr(QMessageBox, 'exec', lambda box: messages.append(
+        ('exec', box.windowTitle(), box.text())) or QMessageBox.Cancel)
     monkeypatch.setattr(sys, 'excepthook', lambda _, error, __: slot_errors.append(error))
 
     def launch(path=None, *, cli=False):
@@ -118,7 +119,7 @@ def test_main_missing_explicit_file_stays_missing_until_editor_save(class_files,
     monkeypatch.delenv('LABELIMG_SELF_TEST', raising=False)
     monkeypatch.setattr(sys, 'argv', ['labelImg', '', str(explicit)])
     monkeypatch.setattr(labelImg, 'get_main_app', record_app)
-    monkeypatch.setattr(QApplication, 'exec_', lambda *args: 0)
+    monkeypatch.setattr(QApplication, 'exec', lambda *args: 0)
 
     assert labelImg.main() == 0
     [window] = windows

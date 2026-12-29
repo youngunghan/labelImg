@@ -9,7 +9,7 @@ sys.path.insert(0, os.path.join(dir_name, '..'))
 
 from unittest import mock
 
-from PyQt5.QtGui import QImage
+from PySide6.QtGui import QImage
 
 from libs.create_ml_io import CreateMLReader, CreateMLWriter, load_create_ml_annotations
 from libs.labelFile import LabelFile

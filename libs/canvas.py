@@ -1,7 +1,7 @@
 
-from PyQt5.QtGui import *
-from PyQt5.QtCore import *
-from PyQt5.QtWidgets import *
+from PySide6.QtGui import *
+from PySide6.QtCore import *
+from PySide6.QtWidgets import *
 
 import math
 
@@ -19,19 +19,19 @@ CURSOR_GRAB = Qt.OpenHandCursor
 
 
 class Canvas(QWidget):
-    zoomRequest = pyqtSignal(int)
-    lightRequest = pyqtSignal(int)
-    scrollRequest = pyqtSignal(int, int)
-    newShape = pyqtSignal(object)
-    selectionChanged = pyqtSignal(bool)
-    shapeMoved = pyqtSignal(object, object)
-    drawingPolygon = pyqtSignal(bool)
-    drawingFinished = pyqtSignal()
-    focusLost = pyqtSignal()
-    samPromptClicked = pyqtSignal(float, float, int)
-    samPromptUndo = pyqtSignal()
-    samPromptCancelled = pyqtSignal()
-    samPromptAccepted = pyqtSignal()
+    zoomRequest = Signal(int)
+    lightRequest = Signal(int)
+    scrollRequest = Signal(int, object)
+    newShape = Signal(object)
+    selectionChanged = Signal(bool)
+    shapeMoved = Signal(object, object)
+    drawingPolygon = Signal(bool)
+    drawingFinished = Signal()
+    focusLost = Signal()
+    samPromptClicked = Signal(float, float, int)
+    samPromptUndo = Signal()
+    samPromptCancelled = Signal()
+    samPromptAccepted = Signal()
 
     CREATE, EDIT = list(range(2))
 
@@ -380,7 +380,7 @@ class Canvas(QWidget):
         if ev.button() == Qt.RightButton:
             menu = self.menus[bool(self.selected_shape_copy)]
             self.restore_cursor()
-            if not menu.exec_(self.mapToGlobal(ev.pos()))\
+            if not menu.exec(self.mapToGlobal(ev.pos()))\
                and self.selected_shape_copy:
                 # Cancel the move by deleting the shadow copy.
                 self.selected_shape_copy = None
@@ -652,7 +652,7 @@ class Canvas(QWidget):
         p = self._painter
         p.begin(self)
         p.setRenderHint(QPainter.Antialiasing)
-        p.setRenderHint(QPainter.HighQualityAntialiasing)
+        p.setRenderHint(QPainter.Antialiasing)
         p.setRenderHint(QPainter.SmoothPixmapTransform)
 
         p.scale(self.scale, self.scale)
@@ -725,7 +725,7 @@ class Canvas(QWidget):
 
     def transform_pos(self, point):
         """Convert from widget-logical coordinates to painter-logical coordinates."""
-        return point / self.scale - self.offset_to_center()
+        return QPointF(point / self.scale) - self.offset_to_center()
 
     def offset_to_center(self):
         s = self.scale
@@ -797,9 +797,9 @@ class Canvas(QWidget):
                 h_delta = ev.delta()
                 v_delta = 0
         mods = ev.modifiers()
-        if int(Qt.ControlModifier) | int(Qt.ShiftModifier) == int(mods) and v_delta:
+        if mods == (Qt.ControlModifier | Qt.ShiftModifier) and v_delta:
             self.lightRequest.emit(v_delta)
-        elif Qt.ControlModifier == int(mods) and v_delta:
+        elif mods == Qt.ControlModifier and v_delta:
             delta = self._wheel_step('zoom', v_delta)
             if delta:
                 self.zoomRequest.emit(delta)

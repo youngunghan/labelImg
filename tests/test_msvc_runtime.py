@@ -13,7 +13,7 @@ def test_pytest_preloads_msvc_runtime_before_collection():
 
     text = Path(__file__).with_name('conftest.py').read_text(encoding='utf-8')
     preload = re.search(r'(?m)^import libs\.msvc_runtime\b', text)
-    first_pyqt_import = re.search(r'(?m)^\s*(from|import)\s+PyQt5', text)
+    first_pyqt_import = re.search(r'(?m)^\s*(from|import)\s+PySide6', text)
 
     assert preload is not None
     assert first_pyqt_import is None or preload.start() < first_pyqt_import.start()
@@ -35,7 +35,7 @@ def _prepare_runtime(monkeypatch, tmp_path, versions=None, missing=()):
     system32.mkdir(parents=True)
     monkeypatch.setattr(msvc_runtime.sys, 'platform', 'win32')
     monkeypatch.setattr(msvc_runtime.sys, 'frozen', False, raising=False)
-    monkeypatch.delitem(sys.modules, 'PyQt5.QtCore', raising=False)
+    monkeypatch.delitem(sys.modules, 'PySide6.QtCore', raising=False)
     monkeypatch.setenv('SystemRoot', str(tmp_path / 'Windows'))
     process_calls = []
 
@@ -86,7 +86,7 @@ def test_preload_skips_frozen_build(monkeypatch, tmp_path):
 def test_preload_skips_when_pyqt_core_is_imported(monkeypatch, tmp_path):
     _process_dir, _system32, loaded, process_calls = _prepare_runtime(
         monkeypatch, tmp_path)
-    monkeypatch.setitem(sys.modules, 'PyQt5.QtCore', object())
+    monkeypatch.setitem(sys.modules, 'PySide6.QtCore', object())
 
     assert msvc_runtime.preload() == []
     assert loaded == []
@@ -187,7 +187,7 @@ def test_labelimg_preloads_runtime_before_first_pyqt_import():
     source = Path(__file__).resolve().parents[1].joinpath('labelImg.py').read_text(
         encoding='utf-8')
     preload = source.index('import libs.msvc_runtime')
-    first_pyqt_import = re.search(r'(?m)^\s*(?:from|import)\s+PyQt5\b', source)
+    first_pyqt_import = re.search(r'(?m)^\s*(?:from|import)\s+PySide6\b', source)
 
     assert first_pyqt_import is not None
     assert preload < first_pyqt_import.start()

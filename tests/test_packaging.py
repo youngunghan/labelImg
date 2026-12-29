@@ -78,33 +78,31 @@ def test_is_stdlib_module_fallback_without_stdlib_module_names(monkeypatch):
     monkeypatch.setattr(sys.modules[__name__], 'STDLIB_NAMES', None)
     assert _is_stdlib_module('os') is True
     assert _is_stdlib_module('unicodedata') is True
-    assert _is_stdlib_module('PyQt5') is False
+    assert _is_stdlib_module('PySide6') is False
     assert _is_stdlib_module('libs') is False
 
 
 def test_ast_import_audit_matches_declared_dependencies():
     build_resources = REPO_ROOT / 'libs' / 'build_resources.py'
     build_top_imports = set(_top_level_imports(build_resources))
-    assert 'PyQt5' not in build_top_imports, 'build_resources.py must import PyQt5 lazily'
+    assert 'PySide6' not in build_top_imports, 'build_resources.py must import PySide6 lazily'
 
     build_imports = set(_all_imports(build_resources))
     pyproject_text = (REPO_ROOT / 'pyproject.toml').read_text(encoding='utf-8')
-    assert 'pyqt5' in pyproject_text.lower()
+    assert 'pyside6' in pyproject_text.lower()
     # Cross-check every non-stdlib import inside build_resources.py (including lazy imports).
     for mod in build_imports:
         if _is_stdlib_module(mod):
             continue
-        assert mod == 'PyQt5', f'build_resources.py has undeclared non-stdlib import {mod!r}'
+        assert mod == 'PySide6', f'build_resources.py has undeclared non-stdlib import {mod!r}'
 
-    # Also ensure build_resources.py only imports pyrcc_main from PyQt5.
+    # Also ensure build_resources.py only imports the top-level PySide6 package.
     tree = ast.parse(build_resources.read_text(encoding='utf-8'), filename=str(build_resources))
     for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and node.module == 'PyQt5':
-            assert {alias.name for alias in node.names} == {'pyrcc_main'}
-        elif isinstance(node, ast.ImportFrom) and node.module and node.module.startswith('PyQt5.'):
-            assert node.module == 'PyQt5.pyrcc_main'
+        if isinstance(node, ast.ImportFrom) and node.module and node.module.startswith('PySide6'):
+            raise AssertionError(f'Unexpected PySide6 submodule import: {node.module}')
 
-    allowed_non_stdlib = {'PyQt5', 'lxml', 'libs', 'labelImg', 'resources'}
+    allowed_non_stdlib = {'PySide6', 'shiboken6', 'lxml', 'libs', 'labelImg', 'resources'}
     py_files = [REPO_ROOT / 'labelImg.py'] + sorted((REPO_ROOT / 'libs').rglob('*.py'))
     for py_file in py_files:
         if py_file.name == 'resources.py':
@@ -233,7 +231,7 @@ def test_sdist_to_extracted_wheel_and_offline_clean_venv(tmp_path):
         assert meta['Requires-Python'] == '>=3.8'
         assert meta['Home-page'] == 'https://github.com/youngunghan/labelImg'
         requires = meta.get_all('Requires-Dist', [])
-        assert any(r.lower().replace(' ', '') in {'pyqt5!=5.15.12,!=5.15.13', 'pyqt5!=5.15.13,!=5.15.12'} for r in requires)
+        assert any(r.lower().replace(' ', '') == 'pyside6>=6.5' for r in requires)
         assert any(r.lower().startswith('lxml') for r in requires)
         assert 'ai' in meta.get_all('Provides-Extra', [])
 
@@ -358,10 +356,10 @@ def test_publish_checksum_bash_snippet_and_workflow_structure(tmp_path):
     assert 'docutils' in ci_text
     assert 'pygments' in ci_text
     assert 'pip install pyqt5 ' not in ci_text
-    assert ci_text.count("'pyqt5!=5.15.12,!=5.15.13'") == 2
-    assert 'pyqt5!=5.15.12,!=5.15.13' in (REPO_ROOT / 'setup.py').read_text(encoding='utf-8')
-    assert 'pyqt5!=5.15.12,!=5.15.13' in (REPO_ROOT / 'pyproject.toml').read_text(encoding='utf-8')
-    assert 'pyqt5!=5.15.12,!=5.15.13' in (REPO_ROOT / 'requirements' / 'requirements-linux-python3.txt').read_text(encoding='utf-8')
+    assert ci_text.count("'PySide6>=6.5'") == 2
+    assert 'PySide6>=6.5' in (REPO_ROOT / 'setup.py').read_text(encoding='utf-8')
+    assert 'PySide6>=6.5' in (REPO_ROOT / 'pyproject.toml').read_text(encoding='utf-8')
+    assert 'PySide6>=6.5' in (REPO_ROOT / 'requirements' / 'requirements-linux-python3.txt').read_text(encoding='utf-8')
 
     for expected_path in (
         'resources/**', 'requirements/**', 'third_party_licenses/**',

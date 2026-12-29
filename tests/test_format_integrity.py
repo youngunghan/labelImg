@@ -3,7 +3,7 @@ import os
 import re
 
 import pytest
-from PyQt5.QtWidgets import QFileDialog, QMessageBox
+from PySide6.QtWidgets import QFileDialog, QMessageBox
 
 from labelImg import __appname__
 from libs import atomic_io

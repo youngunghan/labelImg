@@ -62,10 +62,88 @@ class TestSettings(unittest.TestCase):
                     f.write(b'\x80\x04\x95' + b'\xff' * 8)
                 self.assertFalse(settings.load())
 
-                with mock.patch('pickle.load', side_effect=RuntimeError('boom')):
+                with mock.patch('settings._LegacyQtUnpickler.load', side_effect=RuntimeError('boom')):
                     with self.assertRaises(RuntimeError):
                         settings.load()
 
 
 if __name__ == '__main__':
     unittest.main()
+
+
+def test_legacy_pyqt5_pickle_loads_into_pyside6_and_roundtrips_cleanly(tmp_path, monkeypatch):
+    import io
+    import pickle
+    import sys
+    from PySide6.QtCore import QByteArray, QPoint, QSize
+    from PySide6.QtGui import QColor
+
+    # Block any attempt to import PyQt5 or sip during legacy load.
+    monkeypatch.setitem(sys.modules, 'PyQt5', None)
+    monkeypatch.setitem(sys.modules, 'PyQt5.QtCore', None)
+    monkeypatch.setitem(sys.modules, 'PyQt5.QtGui', None)
+    monkeypatch.setitem(sys.modules, 'sip', None)
+
+    def _encode_legacy_pair(module, name, args):
+        # Match PyQt5's sip._unpickle_type(module, name, args) reduce payload.
+        class _Shim:
+            def __reduce__(self):
+                import types
+                fn = types.FunctionType(lambda: None, {})
+                fn.__module__ = 'sip'
+                fn.__qualname__ = '_unpickle_type'
+                return (fn, (module, name, args))
+        return _Shim()
+
+    # Craft exact raw pickle bytes referencing sip._unpickle_type (no sip import).
+    def _build_legacy_dict(items):
+        # Build via protocol 4 opcodes: GLOBAL 'sip _unpickle_type' + (mod, cls, args) + REDUCE
+        buf = bytearray(b'\x80\x04}')
+        for key, mod, cls, args in items:
+            buf += pickle.dumps(key, protocol=4)[2:-1]
+            buf += b'csip\n_unpickle_type\n'
+            buf += pickle.dumps((mod, cls, args), protocol=4)[2:-1]
+            buf += b'Rs'
+        buf += b'.'
+        return bytes(buf)
+
+    legacy_bytes = _build_legacy_dict([
+        ('window/size', 'PyQt5.QtCore', 'QSize', (1024, 768)),
+        ('window/position', 'PyQt5.QtCore', 'QPoint', (42, 84)),
+        ('line/color', 'PyQt5.QtGui', 'QColor', (10, 20, 30, 128)),
+        ('window/state', 'PyQt5.QtCore', 'QByteArray', (b'state-bytes',)),
+    ])
+    path = tmp_path / 'legacy.pkl'
+    path.write_bytes(legacy_bytes)
+
+    s = Settings()
+    s.path = str(path)
+    assert s.load() is True
+    assert isinstance(s.get('window/size'), QSize) and s.get('window/size') == QSize(1024, 768)
+    assert isinstance(s.get('window/position'), QPoint) and s.get('window/position') == QPoint(42, 84)
+    assert isinstance(s.get('line/color'), QColor) and s.get('line/color') == QColor(10, 20, 30, 128)
+    assert isinstance(s.get('window/state'), QByteArray) and bytes(s.get('window/state')) == b'state-bytes'
+
+    # First PySide6 save must preserve exact values and drop PyQt5/sip tokens.
+    assert s.save() is True
+    resaved = path.read_bytes()
+    assert b'PyQt5' not in resaved and b'sip' not in resaved
+
+    s2 = Settings()
+    s2.path = str(path)
+    assert s2.load() is True
+    assert s2.get('window/size') == QSize(1024, 768)
+    assert s2.get('window/position') == QPoint(42, 84)
+    assert s2.get('line/color') == QColor(10, 20, 30, 128)
+    assert bytes(s2.get('window/state')) == b'state-bytes'
+
+    # Non-allowlisted PyQt5 type must fail closed.
+    bad_bytes = _build_legacy_dict([
+        ('bad', 'PyQt5.QtWidgets', 'QWidget', ()),
+    ])
+    bad_path = tmp_path / 'bad_legacy.pkl'
+    bad_path.write_bytes(bad_bytes)
+    s_bad = Settings()
+    s_bad.path = str(bad_path)
+    assert s_bad.load() is False
+    assert s_bad.data == {}

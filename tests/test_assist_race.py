@@ -3,9 +3,9 @@
 from xml.etree import ElementTree
 
 import pytest
-from PyQt5.QtCore import QEvent, QPointF, Qt
-from PyQt5.QtGui import QImage, QKeyEvent, QMouseEvent
-from PyQt5.QtWidgets import QApplication, QFileDialog, QMessageBox
+from PySide6.QtCore import QEvent, QPointF, Qt
+from PySide6.QtGui import QImage, QKeyEvent, QMouseEvent
+from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
 
 from labelImg import get_main_app
 from libs.coco_io import COCOWriter
@@ -39,7 +39,7 @@ def session(tmp_path, monkeypatch):
             return answer
         return record
 
-    for method in ('exec_', 'warning', 'critical', 'information', 'question', 'about', 'aboutQt'):
+    for method in ('exec', 'warning', 'critical', 'information', 'question', 'about', 'aboutQt'):
         monkeypatch.setattr(QMessageBox, method, record_and_return(QMessageBox.Cancel))
     monkeypatch.setattr(QFileDialog, 'getExistingDirectory', record_and_return(''))
     monkeypatch.setattr(QFileDialog, 'getOpenFileName', record_and_return(('', '')))

@@ -40,9 +40,9 @@ from collections import OrderedDict, deque
 
 from .types import SegPrompt
 
-from PyQt5.QtCore import (QMetaObject, QObject, QRunnable, Qt, QThread,
-                          QThreadPool, QTimer, pyqtSignal, pyqtSlot)
-from PyQt5.QtGui import QImage
+from PySide6.QtCore import (QMetaObject, QObject, QRunnable, Qt, QThread,
+                          QThreadPool, QTimer, Signal, Slot)
+from PySide6.QtGui import QImage
 
 __all__ = [
     'InferenceService',
@@ -55,7 +55,7 @@ __all__ = [
 
 logger = logging.getLogger(__name__)
 
-# Max signed 32-bit int safely round-trippable through PyQt pyqtSignal(int, ...).
+# Max signed 32-bit int safely round-trippable through PySide6 Signal(int, ...).
 MAX_SEG_REQUEST_ID = 2_147_483_647
 
 # Shutdown detaches the service from the window. Keep the Qt emitter and its
@@ -91,9 +91,8 @@ def _rgb888_bytes(qimage):
     stride = image.bytesPerLine()
 
     bits = image.constBits()
-    size = image.sizeInBytes() if hasattr(image, 'sizeInBytes') else image.byteCount()
-    bits.setsize(size)
-    buffer = bytes(bits)  # copy — the worker must not alias Qt-owned memory
+    size = image.sizeInBytes()
+    buffer = bytes(bits[:size])  # copy — the worker must not alias Qt-owned memory
 
     row_bytes = width * 3
     if stride == row_bytes:
@@ -207,17 +206,17 @@ class InferenceService(QObject):
     """Runs a ``ModelBackend`` off the UI thread and reports back by signal."""
 
     # (image_path, list[Detection])
-    predictionReady = pyqtSignal(str, object)
+    predictionReady = Signal(str, object)
     # (image_path, human-readable reason)
-    predictionFailed = pyqtSignal(str, str)
+    predictionFailed = Signal(str, str)
     # (request_id, image_path, Mask)
-    segmentationReady = pyqtSignal(int, str, object)
+    segmentationReady = Signal(int, str, object)
     # (request_id, image_path, human-readable reason)
-    segmentationFailed = pyqtSignal(int, str, str)
+    segmentationFailed = Signal(int, str, str)
     # Emitted with zero locks held after a non-no-op set_backend() commits.
-    backendChanged = pyqtSignal()
+    backendChanged = Signal()
     # Internal relay: (lease, kind, args) -> _on_worker_delivery on UI thread.
-    _workerDelivery = pyqtSignal(object)
+    _workerDelivery = Signal(object)
 
     def __init__(self, parent=None, backend=None, executor=None, max_cached_embeddings=4):
         super(InferenceService, self).__init__(parent)
@@ -399,7 +398,7 @@ class InferenceService(QObject):
 
     # -- inference ---------------------------------------------------------
 
-    @pyqtSlot()
+    @Slot()
     def _cleanup_qt_on_owner_thread(self):
         self.blockSignals(True)
         self._failure_timer.stop()

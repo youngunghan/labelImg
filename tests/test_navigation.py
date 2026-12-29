@@ -2,8 +2,8 @@ import sys
 from types import SimpleNamespace
 
 import pytest
-from PyQt5.QtGui import QImage, QImageReader, QKeySequence
-from PyQt5.QtWidgets import QFileDialog, QMessageBox, QToolButton
+from PySide6.QtGui import QImage, QImageReader, QKeySequence
+from PySide6.QtWidgets import QFileDialog, QMessageBox, QToolButton
 
 from labelImg import get_main_app
 from libs.constants import SETTING_RECENT_FILES
@@ -24,7 +24,7 @@ def navigation(qt_app, monkeypatch):
 
     for name, answer in [('warning', QMessageBox.No), ('critical', QMessageBox.Ok),
                          ('question', QMessageBox.No), ('information', QMessageBox.Ok),
-                         ('exec_', QMessageBox.Cancel)]:
+                         ('exec', QMessageBox.Cancel)]:
         monkeypatch.setattr(QMessageBox, name, reply(name, answer))
     monkeypatch.setattr(QFileDialog, 'getOpenFileName', reply('file picker', ('', '')))
     monkeypatch.setattr(QFileDialog, 'getExistingDirectory', reply('directory picker', ''))

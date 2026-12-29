@@ -5,8 +5,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from PyQt5.QtGui import QColor
-from PyQt5.QtWidgets import QFileDialog, QListWidgetItem, QMessageBox
+from PySide6.QtGui import QColor
+from PySide6.QtWidgets import QFileDialog, QListWidgetItem, QMessageBox
 
 from libs.constants import FORMAT_YOLO
 from libs.pascal_voc_io import PascalVocReader
@@ -61,7 +61,7 @@ def record_file_op_dialogs(monkeypatch):
 
         for name, answer in [('question', QMessageBox.Yes), ('warning', warning),
                              ('critical', QMessageBox.Ok), ('information', QMessageBox.Ok),
-                             ('exec_', QMessageBox.Cancel)]:
+                             ('exec', QMessageBox.Cancel)]:
             monkeypatch.setattr(QMessageBox, name, record(name, answer))
         return calls
 

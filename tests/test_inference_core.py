@@ -329,11 +329,11 @@ class TestRegistry(unittest.TestCase):
 
 class TestZeroDependencyImport(unittest.TestCase):
 
-    HEAVY_MODULES = ('numpy', 'onnxruntime', 'cv2', 'PyQt5', 'torch', 'lxml')
+    HEAVY_MODULES = ('numpy', 'onnxruntime', 'cv2', 'PySide6', 'torch', 'lxml')
 
     def test_package_imports_without_optional_deps(self):
         # Must run in a subprocess: other tests in this suite (test_qt.py) import
-        # PyQt5 into *this* interpreter, so inspecting sys.modules here would
+        # PySide6 into *this* interpreter, so inspecting sys.modules here would
         # prove nothing.  A clean interpreter is the only honest check that
         # `import libs.inference` drags in nothing heavy.
         source = (

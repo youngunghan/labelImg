@@ -1,4 +1,4 @@
-"""Bind the process to a current MSVC C++ runtime before PyQt5 loads its own.
+"""Bind the process to a current MSVC C++ runtime before PySide6 loads its own.
 
 PyQt5-Qt5 5.15.2 (the last PyQt5-Qt5 wheel for Windows) ships msvcp140.dll
 14.26 in PyQt5/Qt5/bin, and PyQt5 adds that directory to the DLL search path.
@@ -15,7 +15,7 @@ already ships a current runtime at the bundle root), when the interpreter's
 directory supplies msvcp140.dll itself, when Qt is already imported, or when the
 system copy is missing or older than 14.40.
 
-Import this module before the first PyQt5 import.
+Import this module before the first PySide6 import.
 """
 
 import os
@@ -58,7 +58,7 @@ def preload():
     """
     if sys.platform != 'win32' or getattr(sys, 'frozen', False):
         return []
-    if 'PyQt5.QtCore' in sys.modules:
+    if 'PySide6.QtCore' in sys.modules:
         return []
     handles = []
     try:

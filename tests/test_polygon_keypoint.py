@@ -2,9 +2,9 @@ import json
 from copy import deepcopy
 
 import pytest
-from PyQt5.QtCore import QEvent, QPointF, Qt
-from PyQt5.QtGui import QImage, QKeyEvent, QMouseEvent, QPainter
-from PyQt5.QtWidgets import QFileDialog
+from PySide6.QtCore import QEvent, QPointF, Qt
+from PySide6.QtGui import QImage, QKeyEvent, QMouseEvent, QPainter
+from PySide6.QtWidgets import QFileDialog
 
 from libs.canvas import Canvas
 from libs.coco_io import (COCOParseError, COCOReader, COCOWriter,
@@ -53,8 +53,8 @@ def _key_event(key):
 
 
 def _make_canvas(qt_app, width=200, height=200):  # noqa: F811
-    from PyQt5.QtGui import QPixmap
-    from PyQt5.QtWidgets import QLabel, QMainWindow
+    from PySide6.QtGui import QPixmap
+    from PySide6.QtWidgets import QLabel, QMainWindow
 
     win = QMainWindow()
     win.file_path = None
@@ -1053,8 +1053,8 @@ def test_sam_prompt_overlay_seam_and_mainwindow_guards(dataset, open_session, mo
     canvas.samPromptAccepted.connect(lambda: events.append(('accept',)))
 
     canvas.set_prompt_mode(True)
-    from PyQt5.QtCore import QPoint
-    from PyQt5.QtGui import QContextMenuEvent
+    from PySide6.QtCore import QPoint
+    from PySide6.QtGui import QContextMenuEvent
     ctx_ev = QContextMenuEvent(QContextMenuEvent.Mouse, QPoint(20, 20))
     ctx_ev.ignore()
     canvas.contextMenuEvent(ctx_ev)
@@ -1093,7 +1093,7 @@ def test_sam_prompt_overlay_seam_and_mainwindow_guards(dataset, open_session, mo
     assert list(canvas.shapes) == before_shapes
 
     # Suppressed keys during prompt_mode must be accepted so Qt never propagates them to parents
-    from PyQt5.QtWidgets import QApplication
+    from PySide6.QtWidgets import QApplication
     for key in (Qt.Key_Left, Qt.Key_Delete):
         k_ev = QKeyEvent(QEvent.KeyPress, key, Qt.NoModifier)
         k_ev.ignore()

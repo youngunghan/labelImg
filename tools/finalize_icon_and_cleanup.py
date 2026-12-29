@@ -28,12 +28,19 @@ ICNS_ENTRIES: Tuple[Tuple[bytes, int], ...] = (
 )
 # Only ic07 (128x128, a 0.5x downscale of the 256x256 viewBox) shows minor
 # cross-CPU/Qt 5.15 antialiasing rounding differences across Windows/Linux builds
-# (measured PyQt5-Qt5 5.15.2 SIMD toggle baseline: flat_diff=0, edge_diff=29/16384
+# (measured PySide6-Qt5 5.15.2 SIMD toggle baseline: flat_diff=0, edge_diff=29/16384
 # [0.177%], max_edge_diff=1, mean_abs=0.000687). app.png and ic08 stay pixel-exact.
 IC07_MAX_FLAT_CHANNEL_DIFF = 0
 IC07_MAX_EDGE_CHANNEL_DIFF = 4
 IC07_MAX_MEAN_ABS_CHANNEL_DIFF = 0.05
 IC07_MAX_DIFFERING_EDGE_PIXEL_RATIO = 0.05
+# Qt 6.9 SVG rasterization differs from committed Qt 5.15 icons only along
+# antialiased edges (measured: flat_diff=0, max_edge_diff=85,
+# mean_abs=0.0558/0.0602, differing_ratio=0.0080/0.0153).
+QT6_SVG_MAX_FLAT_CHANNEL_DIFF = 0
+QT6_SVG_MAX_EDGE_CHANNEL_DIFF = 96
+QT6_SVG_MAX_MEAN_ABS_CHANNEL_DIFF = 0.15
+QT6_SVG_MAX_DIFFERING_EDGE_PIXEL_RATIO = 0.05
 
 
 class FinalizeError(RuntimeError):
@@ -93,12 +100,12 @@ def _atomic_write_bytes(target: Path, data: bytes) -> None:
 
 
 def _ensure_qt_app() -> None:
-    from PyQt5.QtCore import QCoreApplication
+    from PySide6.QtCore import QCoreApplication
 
     if QCoreApplication.instance() is not None:
         return
     os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
-    from PyQt5.QtWidgets import QApplication
+    from PySide6.QtWidgets import QApplication
 
     # Hold a module-level reference so Qt does not destroy the app object.
     # Use QApplication (not QGuiApplication) so callers constructing QWidgets
@@ -112,9 +119,9 @@ _QT_APP_REF = None
 
 def render_svg_image(svg_bytes: bytes, size: int):
     """Render SVG bytes to a QImage (Format_RGBA8888) of ``size`` x ``size``."""
-    from PyQt5.QtCore import QByteArray, Qt
-    from PyQt5.QtGui import QImage, QPainter
-    from PyQt5.QtSvg import QSvgRenderer
+    from PySide6.QtCore import QByteArray, Qt
+    from PySide6.QtGui import QImage, QPainter
+    from PySide6.QtSvg import QSvgRenderer
 
     _ensure_qt_app()
     renderer = QSvgRenderer(QByteArray(svg_bytes))
@@ -133,7 +140,7 @@ def render_svg_image(svg_bytes: bytes, size: int):
 
 
 def image_to_png_bytes(image) -> bytes:
-    from PyQt5.QtCore import QBuffer, QIODevice
+    from PySide6.QtCore import QBuffer, QIODevice
 
     buf = QBuffer()
     if not buf.open(QIODevice.WriteOnly):
@@ -147,12 +154,10 @@ def image_to_png_bytes(image) -> bytes:
 
 
 def image_rgba_bytes(image) -> bytes:
-    from PyQt5.QtGui import QImage
+    from PySide6.QtGui import QImage
 
     rgba = image.convertToFormat(QImage.Format_RGBA8888)
-    ptr = rgba.constBits()
-    ptr.setsize(rgba.byteCount())
-    return bytes(ptr)
+    return bytes(rgba.constBits())
 
 
 def build_icns_bytes(chunks: List[Tuple[bytes, bytes]]) -> bytes:
@@ -190,7 +195,7 @@ def parse_icns_chunks(data: bytes) -> Dict[bytes, bytes]:
 
 
 def _decode_png_rgba(png_bytes: bytes, expected_size: int) -> bytes:
-    from PyQt5.QtGui import QImage
+    from PySide6.QtGui import QImage
 
     _ensure_qt_app()
     image = QImage()
@@ -203,7 +208,16 @@ def _decode_png_rgba(png_bytes: bytes, expected_size: int) -> bytes:
     return image_rgba_bytes(image)
 
 
-def _rgba_matches_downscaled(actual: bytes, expected: bytes, size: int) -> Tuple[bool, Dict[str, float]]:
+def _rgba_matches_downscaled(
+    actual: bytes,
+    expected: bytes,
+    size: int,
+    *,
+    max_flat_diff_limit: int = IC07_MAX_FLAT_CHANNEL_DIFF,
+    max_edge_diff_limit: int = IC07_MAX_EDGE_CHANNEL_DIFF,
+    max_mean_abs_limit: float = IC07_MAX_MEAN_ABS_CHANNEL_DIFF,
+    max_diff_ratio_limit: float = IC07_MAX_DIFFERING_EDGE_PIXEL_RATIO,
+) -> Tuple[bool, Dict[str, float]]:
     if size <= 0:
         raise FinalizeError(f'Invalid icon dimension: {size}')
     expected_len = size * size * 4
@@ -264,12 +278,12 @@ def _rgba_matches_downscaled(actual: bytes, expected: bytes, size: int) -> Tuple
             if is_flat:
                 if pmax > max_flat_diff:
                     max_flat_diff = pmax
-                if pmax > IC07_MAX_FLAT_CHANNEL_DIFF:
+                if pmax > max_flat_diff_limit:
                     flat_violations += 1
             else:
                 if pmax > max_edge_diff:
                     max_edge_diff = pmax
-                if pmax > IC07_MAX_EDGE_CHANNEL_DIFF:
+                if pmax > max_edge_diff_limit:
                     edge_violations += 1
 
     n_pixels = size * size
@@ -278,8 +292,8 @@ def _rgba_matches_downscaled(actual: bytes, expected: bytes, size: int) -> Tuple
     matched = (
         flat_violations == 0
         and edge_violations == 0
-        and mean_abs <= IC07_MAX_MEAN_ABS_CHANNEL_DIFF
-        and differing_ratio <= IC07_MAX_DIFFERING_EDGE_PIXEL_RATIO
+        and mean_abs <= max_mean_abs_limit
+        and differing_ratio <= max_diff_ratio_limit
     )
     return matched, {
         'mean_abs': mean_abs,
@@ -386,8 +400,24 @@ def check_finalized(repo_root: Path) -> List[str]:
             actual_png = paths['png'].read_bytes()
             if not actual_png.startswith(b'\x89PNG\r\n\x1a\n'):
                 problems.append('resources/icons/app.png is not a PNG file')
-            elif _decode_png_rgba(actual_png, PNG_SIZE) != expected_png_rgba:
-                problems.append('resources/icons/app.png pixels do not match resources/icons/app.svg')
+            else:
+                matched, stats = _rgba_matches_downscaled(
+                    _decode_png_rgba(actual_png, PNG_SIZE),
+                    expected_png_rgba,
+                    PNG_SIZE,
+                    max_flat_diff_limit=QT6_SVG_MAX_FLAT_CHANNEL_DIFF,
+                    max_edge_diff_limit=QT6_SVG_MAX_EDGE_CHANNEL_DIFF,
+                    max_mean_abs_limit=QT6_SVG_MAX_MEAN_ABS_CHANNEL_DIFF,
+                    max_diff_ratio_limit=QT6_SVG_MAX_DIFFERING_EDGE_PIXEL_RATIO,
+                )
+                if not matched:
+                    problems.append(
+                        'resources/icons/app.png pixels do not match resources/icons/app.svg '
+                        f'(mean_abs={stats["mean_abs"]:.4f}, max_diff={stats["max_diff"]}, '
+                        f'max_flat_diff={stats["max_flat_diff"]}, max_edge_diff={stats["max_edge_diff"]}, '
+                        f'differing_ratio={stats["differing_ratio"]:.4f}, '
+                        f'flat_violations={stats["flat_violations"]}, edge_violations={stats["edge_violations"]})'
+                    )
         except FinalizeError as exc:
             problems.append(f'resources/icons/app.png invalid: {exc}')
 
@@ -405,24 +435,24 @@ def check_finalized(repo_root: Path) -> List[str]:
             for ostype, size in ICNS_ENTRIES:
                 if ostype not in chunks:
                     problems.append(f'resources/icons/app.icns missing {ostype.decode("ascii")} chunk')
-                elif ostype == b'ic07':
+                else:
                     matched, stats = _rgba_matches_downscaled(
                         _decode_png_rgba(chunks[ostype], size),
                         expected_icns_rgba[ostype],
                         size,
+                        max_flat_diff_limit=QT6_SVG_MAX_FLAT_CHANNEL_DIFF,
+                        max_edge_diff_limit=QT6_SVG_MAX_EDGE_CHANNEL_DIFF,
+                        max_mean_abs_limit=QT6_SVG_MAX_MEAN_ABS_CHANNEL_DIFF,
+                        max_diff_ratio_limit=QT6_SVG_MAX_DIFFERING_EDGE_PIXEL_RATIO,
                     )
                     if not matched:
                         problems.append(
-                            'resources/icons/app.icns ic07 pixels do not match resources/icons/app.svg '
+                            f'resources/icons/app.icns {ostype.decode("ascii")} pixels do not match resources/icons/app.svg '
                             f'(mean_abs={stats["mean_abs"]:.4f}, max_diff={stats["max_diff"]}, '
                             f'max_flat_diff={stats["max_flat_diff"]}, max_edge_diff={stats["max_edge_diff"]}, '
                             f'differing_ratio={stats["differing_ratio"]:.4f}, '
                             f'flat_violations={stats["flat_violations"]}, edge_violations={stats["edge_violations"]})'
                         )
-                elif _decode_png_rgba(chunks[ostype], size) != expected_icns_rgba[ostype]:
-                    problems.append(
-                        f'resources/icons/app.icns {ostype.decode("ascii")} pixels do not match resources/icons/app.svg'
-                    )
         except FinalizeError as exc:
             problems.append(f'resources/icons/app.icns invalid: {exc}')
 

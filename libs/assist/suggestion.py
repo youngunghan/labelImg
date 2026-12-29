@@ -14,8 +14,8 @@ scale, no letterbox arithmetic.  Any scaling math appearing in this file is a
 bug -- either here or in the backend that produced the box.
 """
 
-from PyQt5.QtCore import QPointF
-from PyQt5.QtGui import QColor
+from PySide6.QtCore import QPointF
+from PySide6.QtGui import QColor
 
 from libs.coco_io import is_simple_polygon
 from libs.shape import Shape

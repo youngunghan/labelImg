@@ -7,7 +7,7 @@ path(s) and hands them to ``AssistController.apply_model_settings``, which owns
 every actual decision (validate, persist, rebuild the backend live).
 """
 
-from PyQt5.QtWidgets import (QComboBox, QDialog, QDialogButtonBox,
+from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox,
                              QFileDialog, QFormLayout, QHBoxLayout,
                              QLabel, QLineEdit, QPushButton, QVBoxLayout,
                              QWidget)

@@ -3,6 +3,45 @@ import pickle
 
 from libs.atomic_io import atomic_write_bytes
 
+_LEGACY_QT_VALUE_TYPES = {
+    ('PyQt5.QtCore', 'QSize'): ('PySide6.QtCore', 'QSize'),
+    ('PyQt5.QtCore', 'QSizeF'): ('PySide6.QtCore', 'QSizeF'),
+    ('PyQt5.QtCore', 'QPoint'): ('PySide6.QtCore', 'QPoint'),
+    ('PyQt5.QtCore', 'QPointF'): ('PySide6.QtCore', 'QPointF'),
+    ('PyQt5.QtCore', 'QByteArray'): ('PySide6.QtCore', 'QByteArray'),
+    ('PyQt5.QtCore', 'QRect'): ('PySide6.QtCore', 'QRect'),
+    ('PyQt5.QtCore', 'QRectF'): ('PySide6.QtCore', 'QRectF'),
+    ('PyQt5.QtGui', 'QColor'): ('PySide6.QtGui', 'QColor'),
+}
+
+
+def _legacy_unpickle_qt_type(module_name, type_name, args):
+    target = _LEGACY_QT_VALUE_TYPES.get((module_name, type_name))
+    if target is None:
+        raise pickle.UnpicklingError(
+            'Refusing non-allowlisted legacy Qt type: %s.%s' % (module_name, type_name)
+        )
+    qt_mod_name, qt_cls_name = target
+    qt_mod = __import__(qt_mod_name, fromlist=[qt_cls_name])
+    qt_cls = getattr(qt_mod, qt_cls_name)
+    return qt_cls(*args)
+
+
+class _LegacyQtUnpickler(pickle.Unpickler):
+    """Unpickle legacy PyQt5 settings value types into PySide6 equivalents.
+
+    Never imports PyQt5 or sip, and refuses non-allowlisted PyQt5/sip globals.
+    """
+
+    def find_class(self, module, name):
+        if (module, name) in (('sip', '_unpickle_type'), ('PyQt5.sip', '_unpickle_type')):
+            return _legacy_unpickle_qt_type
+        if module == 'sip' or module == 'PyQt5' or module.startswith('PyQt5.'):
+            raise pickle.UnpicklingError(
+                'Refusing legacy Qt global: %s.%s' % (module, name)
+            )
+        return super().find_class(module, name)
+
 
 class Settings(object):
     def __init__(self):
@@ -34,7 +73,7 @@ class Settings(object):
         try:
             if os.path.exists(self.path):
                 with open(self.path, 'rb') as f:
-                    loaded = pickle.load(f)
+                    loaded = _LegacyQtUnpickler(f).load()
                 if not isinstance(loaded, dict):
                     print('Loading setting failed: expected dict, got %s' % type(loaded).__name__)
                     self.data = {}

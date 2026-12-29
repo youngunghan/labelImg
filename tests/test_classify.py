@@ -12,13 +12,13 @@ import pytest
 dir_name = os.path.abspath(os.path.dirname(__file__))
 sys.path.insert(0, os.path.join(dir_name, '..'))
 
-from PyQt5.QtWidgets import QApplication, QMessageBox
+from PySide6.QtWidgets import QApplication, QMessageBox
 
 # QApplication is a process-wide singleton; create it once at import so every
 # test module (and get_main_app, which reuses an existing instance) shares it.
 APP = QApplication.instance() or QApplication([])
 
-from PyQt5.QtGui import QImage
+from PySide6.QtGui import QImage
 
 from labelImg import get_main_app
 from test_file_ops import _record_image_loads, record_file_op_dialogs

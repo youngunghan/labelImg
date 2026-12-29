@@ -7,13 +7,13 @@ from unittest import mock
 dir_name = os.path.abspath(os.path.dirname(__file__))
 sys.path.insert(0, os.path.join(dir_name, '..'))
 
-from PyQt5.QtWidgets import QApplication, QFileDialog
+from PySide6.QtWidgets import QApplication, QFileDialog
 
 # QApplication is a process-wide singleton; create it once at import so every
 # test module (and get_main_app, which reuses an existing instance) shares it.
 APP = QApplication.instance() or QApplication([])
 
-from PyQt5.QtGui import QImage
+from PySide6.QtGui import QImage
 
 from labelImg import get_main_app
 from libs.inference.backend import ModelBackend

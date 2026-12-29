@@ -5,7 +5,7 @@ import warnings
 import unittest
 from unittest import mock
 import resources
-from PyQt5.QtCore import QLocale
+from PySide6.QtCore import QLocale
 from stringBundle import StringBundle
 
 class TestStringBundle(unittest.TestCase):
@@ -93,11 +93,11 @@ class TestStringBundle(unittest.TestCase):
             bundle = self._with_env({}, StringBundle.get_bundle)
             self.assertEqual('Open Dir', bundle.get_string('openDir'))
 
-    def test_missing_string_key_raises_key_error_with_pyrcc5_hint(self):
+    def test_missing_string_key_raises_key_error_with_build_resources_hint(self):
         bundle = StringBundle.get_bundle('en')
         with self.assertRaises(KeyError) as ctx:
             bundle.get_string('definitelyMissingKey123')
-        self.assertIn('pyrcc5', str(ctx.exception))
+        self.assertIn('libs.build_resources', str(ctx.exception))
 
     def test_normalize_locale_terminates_on_c_posix_or_invalid_entry(self):
         from stringBundle import _normalize_locale

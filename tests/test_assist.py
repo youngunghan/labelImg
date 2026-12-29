@@ -11,14 +11,14 @@ from xml.etree import ElementTree
 dir_name = os.path.abspath(os.path.dirname(__file__))
 sys.path.insert(0, os.path.join(dir_name, '..'))
 
-from PyQt5.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication
 
 # QApplication is a process-wide singleton; create it once at import so every
 # test module (and get_main_app, which reuses an existing instance) shares it.
 APP = QApplication.instance() or QApplication([])
 
-from PyQt5.QtCore import QPointF
-from PyQt5.QtGui import QImage
+from PySide6.QtCore import QPointF
+from PySide6.QtGui import QImage
 
 from labelImg import get_main_app
 from libs.assist import controller as assist_controller

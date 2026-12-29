@@ -4,7 +4,7 @@
 and the logic behind it, AssistController.apply_model_settings
 (libs/assist/controller.py).
 
-SAFETY: this suite never calls ``exec_()`` on ``ModelSettingsDialog`` and never
+SAFETY: this suite never calls ``exec()`` on ``ModelSettingsDialog`` and never
 lets a real ``MainWindow.error_message`` reach the screen -- every test drives
 ``apply_model_settings`` directly (a plain method, no Qt event loop involved)
 the way the dialog's OK button does, and ``error_message`` is always stubbed
@@ -37,13 +37,13 @@ REPO_ROOT = os.path.abspath(os.path.join(dir_name, '..'))
 if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
-from PyQt5.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication
 
 # QApplication is a process-wide singleton; create it once at import so every
 # test module (and get_main_app, which reuses an existing instance) shares it.
 APP = QApplication.instance() or QApplication([])
 
-from PyQt5.QtGui import QImage
+from PySide6.QtGui import QImage
 
 from labelImg import get_main_app
 from libs.assist.controller import (AVAILABLE_UI_BACKENDS,

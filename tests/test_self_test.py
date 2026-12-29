@@ -114,7 +114,7 @@ def test_main_dispatches_self_test_or_existing_event_loop(tmp_path, monkeypatch)
     }
 
     class FakeApp:
-        def exec_(self):
+        def exec(self):
             return 17
 
     monkeypatch.delenv('LABELIMG_SELF_TEST')
@@ -123,7 +123,7 @@ def test_main_dispatches_self_test_or_existing_event_loop(tmp_path, monkeypatch)
 
 
 def test_compile_qt_resources_writes_generated_module_and_fails_clearly(tmp_path, monkeypatch):
-    import PyQt5.pyrcc_main
+    from libs import build_resources
     from libs.build_resources import compile_qt_resources
 
     repo_root = Path(__file__).resolve().parents[1]
@@ -135,8 +135,8 @@ def test_compile_qt_resources_writes_generated_module_and_fails_clearly(tmp_path
     with pytest.raises(RuntimeError, match='resources.qrc was not found'):
         compile_qt_resources(str(tmp_path / 'missing.qrc'), str(output), str(repo_root))
 
-    monkeypatch.setattr(PyQt5.pyrcc_main, 'processResourceFile', lambda *_args: False)
-    with pytest.raises(RuntimeError, match='pyrcc5 returned failure'):
+    monkeypatch.setattr(build_resources, '_run_rcc', lambda *_args: (_ for _ in ()).throw(RuntimeError('Qt resource build failed: rcc returned 1')))
+    with pytest.raises(RuntimeError, match='rcc returned 1'):
         compile_qt_resources(qrc, str(tmp_path / 'failed' / 'resources.py'), str(repo_root))
 
 

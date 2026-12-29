@@ -48,3 +48,15 @@ def test_label_to_csv_classes_reader_handles_bom_and_newlines(tmp_path):
         with open(classes, 'r', encoding='utf-8-sig', newline='') as f:
             labels = [line.rstrip('\r\n') for line in f]
         assert labels == ['cat', 'dog']
+
+
+def test_no_pyqt5_imports_in_runtime():
+    for path in _runtime_py_files():
+        source = path.read_text(encoding='utf-8')
+        tree = ast.parse(source, filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    assert not alias.name.startswith('PyQt5'), path
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                assert not node.module.startswith('PyQt5'), path

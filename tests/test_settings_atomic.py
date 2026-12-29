@@ -6,10 +6,10 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from PyQt5.QtCore import QProcess
-from PyQt5.QtGui import QImage
-from PyQt5.QtWidgets import QInputDialog, QMessageBox
-from PyQt5.QtWidgets import QApplication
+from PySide6.QtCore import QProcess
+from PySide6.QtGui import QImage
+from PySide6.QtWidgets import QInputDialog, QMessageBox
+from PySide6.QtWidgets import QApplication
 
 from labelImg import get_main_app
 from libs import atomic_io

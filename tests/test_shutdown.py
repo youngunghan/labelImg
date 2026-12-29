@@ -10,10 +10,10 @@ from threading import Event
 from time import monotonic
 
 import pytest
-from PyQt5 import sip
-from PyQt5.QtCore import Qt
-from PyQt5.QtGui import QImage
-from PyQt5.QtWidgets import QApplication, QMessageBox
+import shiboken6
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QImage
+from PySide6.QtWidgets import QApplication, QMessageBox
 
 import labelImg
 from labelImg import get_main_app
@@ -87,8 +87,9 @@ def test_destroy_window_with_a_real_inflight_job(tmp_path, monkeypatch, late_fai
         assert not controller._batch_active and controller._pending_requests == []
         assert service.parent() is None
         assert service.signalsBlocked()
-        assert service.receivers(service.predictionReady) == 1
-        assert service.receivers(service.predictionFailed) == 1
+        from PySide6.QtCore import SIGNAL
+        assert service.receivers(SIGNAL('predictionReady(QString,PyObject)')) == 1
+        assert service.receivers(SIGNAL('predictionFailed(QString,QString)')) == 1
         assert not service.predict_async('blocked-new-job', object())
         assert not controller.auto_label_image() and not controller.score_folder()
         assert not controller._dispatch_request('interactive', 'late', object())
@@ -103,18 +104,18 @@ def test_destroy_window_with_a_real_inflight_job(tmp_path, monkeypatch, late_fai
         # Probe the worker checks independently of QObject's signal block.
         service.blockSignals(False)
 
-        sip.delete(window)
-        assert sip.isdeleted(window) and sip.isdeleted(controller)
-        assert not sip.isdeleted(service) and not sip.isdeleted(pool)
+        shiboken6.delete(window)
+        assert not shiboken6.isValid(window) and not shiboken6.isValid(controller)
+        assert shiboken6.isValid(service) and shiboken6.isValid(pool)
         assert not backend.finished.is_set()
     finally:
         backend.release.set()
         assert service.wait_for_done(4000)
         qt_app.processEvents()
-        if not sip.isdeleted(window):
+        if shiboken6.isValid(window):
             window.set_clean()
             window.close()
-            sip.delete(window)
+            shiboken6.delete(window)
 
     assert backend.finished.is_set() and len(backend.calls) == 1
     assert outcomes == [] and errors == []
@@ -224,7 +225,7 @@ def test_main_shuts_down_service_after_event_loop(monkeypatch):
         inference_service = service
 
     class App:
-        def exec_(self):
+        def exec(self):
             events.append('exec')
             return 7
 
@@ -256,7 +257,7 @@ def test_shutdown_retains_emitter_and_ignores_a_runnable_waiting_to_start():
     reference = weakref.ref(service)
     del service
     gc.collect()
-    assert reference() is not None and not sip.isdeleted(reference())
+    assert reference() is not None and shiboken6.isValid(reference())
 
 
 # Inject a deterministic backend before executing labelImg.py as __main__.
@@ -270,8 +271,8 @@ from pathlib import Path
 from threading import Event
 
 import libs.msvc_runtime
-from PyQt5.QtCore import QTimer
-from PyQt5.QtWidgets import QApplication, QMessageBox
+from PySide6.QtCore import QTimer
+from PySide6.QtWidgets import QApplication, QMessageBox
 
 from libs.inference.service import InferenceService
 
@@ -403,7 +404,7 @@ def test_main_explicit_discard_close(tmp_path, monkeypatch, slow):
     exited = []
     monkeypatch.setattr(os, '_exit', lambda code: exited.append(code))
     monkeypatch.setattr(window.inference_service, 'wait_for_done', lambda _ms: not slow)
-    monkeypatch.setattr(app, 'exec_', lambda: (window.close(), 0)[1])
+    monkeypatch.setattr(app, 'exec', lambda: (window.close(), 0)[1])
     monkeypatch.setattr(labelImg, 'get_main_app', lambda _argv: (app, window))
     monkeypatch.setattr(sys, 'argv', ['labelImg'])
 
@@ -462,7 +463,7 @@ def test_close_settings_failure_rolls_back_before_slow_os_exit(tmp_path, monkeyp
                         lambda _ms: (events.append('wait_timeout'), False)[1])
     monkeypatch.setattr(os, '_exit', lambda code: events.append(('os_exit', code)))
     window.set_dirty()
-    monkeypatch.setattr(app, 'exec_', lambda: (window.close(), 0)[1])
+    monkeypatch.setattr(app, 'exec', lambda: (window.close(), 0)[1])
     monkeypatch.setattr(labelImg, 'get_main_app', lambda _argv: (app, window))
     monkeypatch.setattr(sys, 'argv', ['labelImg'])
 
@@ -499,7 +500,7 @@ def test_dirty_close_save_persists_annotation_and_settings_before_os_exit(tmp_pa
     monkeypatch.setattr(window, 'save_file', fake_save)
     monkeypatch.setattr(window.inference_service, 'wait_for_done', lambda _ms: False)
     monkeypatch.setattr(os, '_exit', fake_exit)
-    monkeypatch.setattr(app, 'exec_', lambda: (window.close(), 3)[1])
+    monkeypatch.setattr(app, 'exec', lambda: (window.close(), 3)[1])
     monkeypatch.setattr(labelImg, 'get_main_app', lambda _argv: (app, window))
     monkeypatch.setattr(sys, 'argv', ['labelImg'])
 
@@ -525,7 +526,7 @@ def test_abnormal_dirty_exit_ordinary_shutdown_returns_nonzero_without_os_exit(
         inference_service = None if service_kind == 'none' else Service()
 
     class App:
-        def exec_(self):
+        def exec(self):
             return 0
 
     exited = []
@@ -572,7 +573,7 @@ def test_abnormal_dirty_exit_slow_shutdown_survives_bad_stderr_and_exits_nonzero
         inference_service = Service()
 
     class App:
-        def exec_(self):
+        def exec(self):
             return 0
 
     exited = []

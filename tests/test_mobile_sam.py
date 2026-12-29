@@ -33,9 +33,9 @@ TESTS_DIR = Path(__file__).resolve().parent
 if str(TESTS_DIR) not in sys.path:
     sys.path.insert(0, str(TESTS_DIR))
 
-from PyQt5.QtCore import QCoreApplication, QEventLoop
-from PyQt5.QtGui import QImage
-from PyQt5.QtWidgets import QApplication
+from PySide6.QtCore import QCoreApplication, QEventLoop
+from PySide6.QtGui import QImage
+from PySide6.QtWidgets import QApplication
 
 APP = QApplication.instance() or QApplication([])
 
@@ -93,9 +93,9 @@ def _require_numpy():
 
 def _pump(timeout_ms=50):
     loop = QEventLoop()
-    from PyQt5.QtCore import QTimer
+    from PySide6.QtCore import QTimer
     QTimer.singleShot(timeout_ms, loop.quit)
-    loop.exec_()
+    loop.exec()
     QCoreApplication.processEvents()
 
 

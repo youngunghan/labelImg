@@ -25,9 +25,9 @@ def run_self_test(report_path, get_main_app, bundled_class_file):
             report['bundled_class_file'] = 'error: missing %s' % bundled_class_file
 
         try:
-            from PyQt5.QtCore import QFile
-            from PyQt5.QtGui import QIcon
-            from PyQt5.QtWidgets import QApplication
+            from PySide6.QtCore import QFile
+            from PySide6.QtGui import QIcon
+            from PySide6.QtWidgets import QApplication
             import libs.resources  # noqa: F401
             qt_app = QApplication.instance()
             if qt_app is None:

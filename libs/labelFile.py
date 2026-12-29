@@ -1,7 +1,7 @@
 # Copyright (c) 2016 Tzutalin
 # Create by TzuTaLin <tzu.ta.lin@gmail.com>
 
-from PyQt5.QtGui import QImage
+from PySide6.QtGui import QImage
 
 import os.path
 from enum import Enum

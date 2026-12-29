@@ -1,9 +1,9 @@
-# Preload a current MSVC runtime before test collection can import PyQt5.
-# Keep this import before any PyQt5 import.
+# Preload a current MSVC runtime before test collection can import PySide6.
+# Keep this import before any PySide6 import.
 import libs.msvc_runtime
 
 import pytest
-from PyQt5.QtWidgets import QColorDialog, QDialog, QFileDialog, QInputDialog, QMessageBox
+from PySide6.QtWidgets import QColorDialog, QDialog, QFileDialog, QInputDialog, QMessageBox
 
 
 @pytest.fixture(autouse=True)
@@ -33,7 +33,7 @@ def reject_unpatched_modal_dialogs(monkeypatch):
     for name in ('getInt', 'getDouble', 'getItem', 'getText'):
         monkeypatch.setattr(QInputDialog, name, record('QInputDialog.' + name, (None, False)))
     monkeypatch.setattr(QColorDialog, 'getColor', record('QColorDialog.getColor', None))
-    monkeypatch.setattr(QDialog, 'exec_', record('QDialog.exec_', QDialog.Rejected))
+    monkeypatch.setattr(QDialog, 'exec', record('QDialog.exec', QDialog.Rejected))
     monkeypatch.setattr(QDialog, 'exec', record('QDialog.exec', QDialog.Rejected), raising=False)
     yield
     assert calls == [], 'Unpatched modal dialog call(s): ' + ', '.join(calls)

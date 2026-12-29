@@ -5,8 +5,9 @@ import os
 from pathlib import Path
 
 import pytest
-from PyQt5.QtGui import QImage
-from PyQt5.QtWidgets import QAction, QApplication
+from PySide6.QtGui import QImage
+from PySide6.QtGui import QAction
+from PySide6.QtWidgets import QApplication
 
 from labelImg import get_main_app
 from libs.assist.batch_label import detections_to_label_shapes

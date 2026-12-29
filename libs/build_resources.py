@@ -16,7 +16,9 @@ import os
 from pathlib import Path
 import posixpath
 import re
+import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 import unicodedata
@@ -435,6 +437,55 @@ def _publish_atomically(output_abs, stamped_bytes):
                 pass
 
 
+def _find_qt6_rcc():
+    """Locate a Qt6 rcc executable (or pyside6-rcc wrapper)."""
+    try:
+        import PySide6
+    except ImportError as exc:
+        raise RuntimeError('Qt resource build failed: PySide6 is required') from exc
+    pkg_dir = Path(PySide6.__file__).resolve().parent
+    prefix = Path(sys.exec_prefix)
+    candidates = [
+        pkg_dir / 'rcc.exe',
+        pkg_dir / 'rcc',
+        pkg_dir / 'Qt' / 'libexec' / 'rcc',
+        pkg_dir / 'libexec' / 'rcc',
+        prefix / 'Library' / 'bin' / 'rcc.exe',
+        prefix / 'Library' / 'lib' / 'qt6' / 'rcc.exe',
+        prefix / 'lib' / 'qt6' / 'rcc',
+        prefix / 'libexec' / 'rcc',
+    ]
+    for cand in candidates:
+        if cand.is_file():
+            return str(cand), True
+    exe_dir = Path(sys.executable).resolve().parent
+    for name in ('pyside6-rcc.exe', 'pyside6-rcc'):
+        sib = exe_dir / name
+        if sib.is_file():
+            return str(sib), False
+    found = shutil.which('pyside6-rcc')
+    if found:
+        return found, False
+    raise RuntimeError('Qt resource build failed: Qt6 rcc executable not found')
+
+
+def _run_rcc(canonical_qrc_path, generated_path):
+    """Compile canonical_qrc_path into a PySide6 resource module."""
+    rcc_exe, is_raw_rcc = _find_qt6_rcc()
+    if is_raw_rcc:
+        cmd = [rcc_exe, '-g', 'python', canonical_qrc_path, '-o', generated_path]
+    else:
+        cmd = [rcc_exe, canonical_qrc_path, '-o', generated_path]
+    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or '').strip()
+        raise RuntimeError(
+            'Qt resource build failed: rcc returned %s%s' % (
+                proc.returncode, (': ' + detail) if detail else ''
+            )
+        )
+
+
 def compile_qt_resources(qrc, output, repo_root, *, skip_if_current=False):
     """Compile resources.qrc into output with an embedded SHA-256 content digest.
 
@@ -461,11 +512,6 @@ def compile_qt_resources(qrc, output, repo_root, *, skip_if_current=False):
     if skip_if_current and is_resources_up_to_date(qrc, output_abs, repo_root, expected_digest=digest):
         return False
 
-    try:
-        from PyQt5 import pyrcc_main
-    except ImportError as exc:
-        raise RuntimeError('Qt resource build failed: PyQt5 is required') from exc
-
     canonical_qrc_bytes = _build_canonical_qrc(canonical_entries)
     with tempfile.TemporaryDirectory(prefix='labelimg-qrc-') as stage_root:
         if not _is_disjoint(stage_root, repo_root):
@@ -487,10 +533,7 @@ def compile_qt_resources(qrc, output, repo_root, *, skip_if_current=False):
             handle.write(canonical_qrc_bytes)
 
         generated_path = os.path.join(stage_root, 'resources.out.py')
-        ok = pyrcc_main.processResourceFile([canonical_qrc_path], generated_path, False)
-
-        if not ok:
-            raise RuntimeError('Qt resource build failed: pyrcc5 returned failure')
+        _run_rcc(canonical_qrc_path, generated_path)
 
         if not os.path.isfile(generated_path):
             raise RuntimeError('Qt resource build failed: no resources.py was generated')

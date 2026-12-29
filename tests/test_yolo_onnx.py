@@ -673,7 +673,7 @@ class TestRegistryDegradation(unittest.TestCase):
 class TestZeroDependencyImport(unittest.TestCase):
     """The backend module itself must not drag onnxruntime into a base install."""
 
-    HEAVY_MODULES = ('numpy', 'onnxruntime', 'cv2', 'PyQt5', 'torch')
+    HEAVY_MODULES = ('numpy', 'onnxruntime', 'cv2', 'PySide6', 'torch')
 
     def run_probe(self, source):
         proc = subprocess.run([sys.executable, '-c', source],

@@ -25,9 +25,9 @@ import logging
 import os
 from contextlib import contextmanager
 
-from PyQt5.QtCore import QObject, Qt, QTimer, pyqtSlot
-from PyQt5.QtGui import QColor, QImageReader
-from PyQt5.QtWidgets import (QHBoxLayout, QLabel, QListWidgetItem, QSlider,
+from PySide6.QtCore import QObject, Qt, QTimer, Slot
+from PySide6.QtGui import QColor, QImageReader
+from PySide6.QtWidgets import (QHBoxLayout, QLabel, QListWidgetItem, QSlider,
                              QWidget, QWidgetAction)
 
 from libs.assist.batch_label import has_existing_annotation, write_auto_labels
@@ -402,7 +402,7 @@ class AssistController(QObject):
             config['decoder_model_path'] = self.decoder_model_path
         return build_backend(config)
 
-    @pyqtSlot()
+    @Slot()
     def _on_service_backend_changed(self):
         if self._shutting_down or self._in_controller_set_backend:
             return
@@ -633,7 +633,7 @@ class AssistController(QObject):
 
     def open_model_settings_dialog(self, _value=False):
         """AI menu > Model Settings... . The ONLY place that ever calls
-        ``exec_()`` on ``ModelSettingsDialog`` -- every behaviour the dialog
+        ``exec()`` on ``ModelSettingsDialog`` -- every behaviour the dialog
         triggers (validate, persist, rebuild) lives in
         ``apply_model_settings`` above, which is what the tests drive
         directly instead of reaching this method (see that method's
@@ -644,7 +644,7 @@ class AssistController(QObject):
         from libs.assist.settings_dialog import ModelSettingsDialog
 
         dialog = ModelSettingsDialog(self, parent=self.app)
-        dialog.exec_()
+        dialog.exec()
 
     def is_available(self):
         return self.service.is_available()
@@ -993,7 +993,7 @@ class AssistController(QObject):
             return self._pending_requests.pop(0)
         return ('interactive', self._interactive_generation, self._document_token)
 
-    @pyqtSlot(str, object)
+    @Slot(str, object)
     def on_prediction_ready(self, image_path, detections):
         """UI thread (queued signal): safe to build Shapes and touch the canvas."""
         if self._shutting_down:
@@ -1044,7 +1044,7 @@ class AssistController(QObject):
             self.app.status(message)
         self.refresh_actions()
 
-    @pyqtSlot(str, str)
+    @Slot(str, str)
     def on_prediction_failed(self, image_path, reason):
         if self._shutting_down:
             return
@@ -1411,7 +1411,7 @@ class AssistController(QObject):
         if dispatched is None:
             self._active_seg_request_id = None
 
-    @pyqtSlot(float, float, int)
+    @Slot(float, float, int)
     def on_sam_prompt_click(self, x, y, label):
         if self._shutting_down or not self._sam_mode_active:
             return
@@ -1422,7 +1422,7 @@ class AssistController(QObject):
         self._clear_sam_preview_and_request()
         self._dispatch_sam_request()
 
-    @pyqtSlot()
+    @Slot()
     def on_sam_prompt_undo(self):
         if self._shutting_down or not self._sam_mode_active:
             return
@@ -1435,7 +1435,7 @@ class AssistController(QObject):
             return
         self._dispatch_sam_request()
 
-    @pyqtSlot(int, str, object)
+    @Slot(int, str, object)
     def on_segmentation_ready(self, req_id, image_path, mask):
         if (self._shutting_down
                 or not self._sam_mode_active
@@ -1458,7 +1458,7 @@ class AssistController(QObject):
         self._set_canvas_prompt_preview(canvas, shape)
         self.app.status(_get_string(self.app, 'str5SamPreviewReady') % shape.confidence)
 
-    @pyqtSlot(int, str, str)
+    @Slot(int, str, str)
     def on_segmentation_failed(self, req_id, image_path, reason):
         if (self._shutting_down
                 or not self._sam_mode_active
@@ -1472,7 +1472,7 @@ class AssistController(QObject):
         self._set_canvas_prompt_preview(getattr(self.app, 'canvas', None), None)
         self.app.status(_get_string(self.app, 'str5SamFailed') % reason)
 
-    @pyqtSlot()
+    @Slot()
     def accept_sam_preview(self):
         canvas = getattr(self.app, 'canvas', None)
         if (self._shutting_down

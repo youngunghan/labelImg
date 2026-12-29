@@ -4,7 +4,8 @@ import ast
 from collections import Counter
 from pathlib import Path
 
-from PyQt5.QtWidgets import QApplication, QAction, QLabel
+from PySide6.QtGui import QAction
+from PySide6.QtWidgets import QApplication, QLabel
 
 import labelImg
 

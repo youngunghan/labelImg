@@ -2,15 +2,15 @@
 # -*- coding: utf-8 -*-
 """
 if items were added in files in the resources/strings folder,
-then execute "pyrcc5 resources.qrc -o resources.py" in the root directory
-and execute "pyrcc5 ../resources.qrc -o resources.py" in the libs directory
+then execute "python -m libs.build_resources --force" in the root directory
+and execute "python -m libs.build_resources --force" in the libs directory
 """
 import codecs
 import re
 import os
 import locale
 
-from PyQt5.QtCore import *
+from PySide6.QtCore import *
 
 
 _LOCALE_TAG_RE = re.compile(r'^[A-Za-z]{2,3}(?:[_-](?:[A-Za-z]{2,4}|\d{3}))*$')
@@ -101,7 +101,7 @@ class StringBundle:
         if string_id not in self.id_to_message:
             raise KeyError(
                 'Missing string id: %s (if running from source, run: '
-                'pyrcc5 -o libs/resources.py resources.qrc)' % string_id)
+                'python -m libs.build_resources --force)' % string_id)
         return self.id_to_message[string_id]
 
     def __create_lookup_fallback_list(self, locale_str):
@@ -123,7 +123,7 @@ class StringBundle:
         if f.exists():
             if f.open(QIODevice.ReadOnly | QFile.Text):
                 text = QTextStream(f)
-                text.setCodec("UTF-8")
+                text.setEncoding(QStringConverter.Utf8)
                 while not text.atEnd():
                     line = text.readLine()
                     stripped = line.strip()

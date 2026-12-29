@@ -3,8 +3,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from PyQt5.QtGui import QImage
-from PyQt5.QtWidgets import QApplication
+from PySide6.QtGui import QImage
+from PySide6.QtWidgets import QApplication
 
 from labelImg import get_main_app
 from libs.assist import controller

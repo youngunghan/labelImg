@@ -1,4 +1,4 @@
-from PyQt5.QtWidgets import QWidget, QHBoxLayout, QComboBox
+from PySide6.QtWidgets import QWidget, QHBoxLayout, QComboBox
 
 
 class DefaultLabelComboBox(QWidget):

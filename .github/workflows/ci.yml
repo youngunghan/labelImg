@@ -125,7 +125,7 @@ jobs:
             libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 \
             libxcb-render-util0 libxcb-shape0 libxcb-xinerama0
       - name: Install dependencies
-        run: pip install 'pyqt5!=5.15.12,!=5.15.13' lxml pytest 'setuptools>=70.1' wheel
+        run: pip install 'PySide6>=6.5' lxml pytest 'setuptools>=70.1' wheel
       - name: Build Qt resources
         run: python -m libs.build_resources --force
       - name: Run tests
@@ -133,7 +133,7 @@ jobs:
           QT_QPA_PLATFORM: offscreen
         run: python -m pytest tests -v
 
-  # The core matrix above installs the base runtime (pyqt5+lxml) plus pytest only;
+  # The core matrix above installs the base runtime (PySide6+lxml) plus pytest only;
   # it still has no numpy or onnxruntime. This job is the other half of that claim -- with the [ai] extra
   # installed, the tests that are skipped up there (the ONNX-dependent ones in
   # tests/test_yolo_onnx.py) actually execute. Neither job is redundant: one
@@ -158,7 +158,7 @@ jobs:
       # (rather than `pip install ".[ai]"`) so the tests still run against the repo
       # tree, exactly like the core matrix. Quoted: `>` is a shell redirect.
       - name: Install dependencies (base + [ai] extra)
-        run: pip install 'pyqt5!=5.15.12,!=5.15.13' lxml 'onnxruntime>=1.15' numpy pandas pytest 'setuptools>=70.1' wheel
+        run: pip install 'PySide6>=6.5' lxml 'onnxruntime>=1.15' numpy pandas pytest 'setuptools>=70.1' wheel
       - name: Build Qt resources
         run: python -m libs.build_resources --force
       - name: Run tests

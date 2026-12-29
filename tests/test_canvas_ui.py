@@ -4,11 +4,11 @@ import sys
 from xml.etree import ElementTree
 
 import pytest
-from PyQt5 import sip
-from PyQt5.QtCore import QEvent, QPoint, QPointF, Qt
-from PyQt5.QtGui import QFocusEvent, QImage, QKeyEvent, QKeySequence, QMouseEvent, QWheelEvent
-from PyQt5.QtTest import QTest
-from PyQt5.QtWidgets import QApplication, QColorDialog, QDialog, QFileDialog, QInputDialog, QMessageBox, QToolButton
+import shiboken6
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+from PySide6.QtGui import QFocusEvent, QImage, QKeyEvent, QKeySequence, QMouseEvent, QWheelEvent
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QColorDialog, QDialog, QFileDialog, QInputDialog, QMessageBox, QToolButton
 
 import labelImg
 from labelImg import get_main_app
@@ -43,15 +43,15 @@ def ui(tmp_path, monkeypatch):
 
     for name in ('warning', 'information', 'question', 'about', 'aboutQt'):
         monkeypatch.setattr(QMessageBox, name, reply(dialogs, name, QMessageBox.Cancel))
-    monkeypatch.setattr(QMessageBox, 'exec_',
+    monkeypatch.setattr(QMessageBox, 'exec',
                         lambda box: dialogs.append((box.windowTitle(), box.text())) or QMessageBox.Cancel)
     monkeypatch.setattr(QMessageBox, 'critical',
                         lambda parent, title, message, *args: dialogs.append((title, message)) or QMessageBox.Cancel)
     for name, answer in (('getExistingDirectory', ''), ('getOpenFileName', ('', '')),
-                         ('getSaveFileName', ('', '')), ('exec_', QDialog.Rejected)):
+                         ('getSaveFileName', ('', '')), ('exec', QDialog.Rejected)):
         monkeypatch.setattr(QFileDialog, name, reply(dialogs, name, answer))
     monkeypatch.setattr(QInputDialog, 'getMultiLineText', reply(dialogs, 'input', ('', False)))
-    monkeypatch.setattr(QDialog, 'exec_', reply(dialogs, 'dialog', QDialog.Rejected))
+    monkeypatch.setattr(QDialog, 'exec', reply(dialogs, 'dialog', QDialog.Rejected))
     # Keep the unused color picker a Qt dialog without relying on private layout indices.
     monkeypatch.setattr(labelImg, 'ColorDialog', QColorDialog)
     monkeypatch.setattr(LabelDialog, 'pop_up', reply(labels, 'label', 'car'))
@@ -168,7 +168,7 @@ def test_copy_here_selects_duplicate_and_loaded_image(ui, monkeypatch):
         action.trigger()
         return action
 
-    monkeypatch.setattr(menu, 'exec_', copy_here)
+    monkeypatch.setattr(menu, 'exec', copy_here)
     start = _widget_pos(canvas, 70, 70)
     _mouse(canvas, QEvent.MouseButtonPress, start, Qt.RightButton, Qt.RightButton)
     for x, y in ((72, 72), (120, 120)):
@@ -280,7 +280,7 @@ def test_draw_mode_restore_skips_unavailable_widgets(restore_events_app, tmp_pat
                 child = type(getattr(window, attribute))(window)
                 if attribute == 'canvas':
                     child.set_drawing_shape_to_square(True)
-                sip.delete(child)
+                shiboken6.delete(child)
                 patch.setattr(window, attribute, child)
             else:
                 patch.delattr(window, attribute)
@@ -295,7 +295,7 @@ def test_draw_mode_restore_skips_unavailable_widgets(restore_events_app, tmp_pat
         if deleted and attribute == 'canvas':
             assert child.draw_square
     finally:
-        sip.delete(window)
+        shiboken6.delete(window)
     assert exceptions == []
 
 

@@ -8,9 +8,9 @@ from types import SimpleNamespace
 
 import pytest
 from lxml import etree
-from PyQt5.QtCore import QEvent, QObject, QPointF
-from PyQt5.QtGui import QImage
-from PyQt5.QtWidgets import QApplication
+from PySide6.QtCore import QEvent, QObject, QPointF
+from PySide6.QtGui import QImage
+from PySide6.QtWidgets import QApplication
 
 import labelImg as labelimg
 from labelImg import get_main_app
@@ -329,7 +329,7 @@ def test_yolo_writer_dictionary_bom_and_crlf_round_trip(yolo_session):
 # Handoff (b): GUI entry points, mirrored paths and retained legacy sidecars.
 import json
 
-from PyQt5.QtWidgets import QFileDialog, QMessageBox
+from PySide6.QtWidgets import QFileDialog, QMessageBox
 
 from libs.constants import FORMAT_COCO, FORMAT_CREATEML, FORMAT_PASCALVOC
 from libs.create_ml_io import CreateMLReader
@@ -362,7 +362,7 @@ def open_session(qt_app, tmp_path, monkeypatch):
     sessions = []
     monkeypatch.setattr(LabelFile, 'suffix', LabelFile.suffix)
     monkeypatch.setattr(QFileDialog, 'getExistingDirectory', _unexpected)
-    monkeypatch.setattr(QFileDialog, 'exec_', _unexpected)
+    monkeypatch.setattr(QFileDialog, 'exec', _unexpected)
     monkeypatch.setattr(QMessageBox, 'warning', _unexpected)
 
     def open_window(root=None, save_dir=None, *, cli=False, format_=FORMAT_PASCALVOC):
@@ -970,7 +970,7 @@ def test_reset_all_waits_for_accepted_close(close_case, monkeypatch, decision, f
     _answer_prompt(monkeypatch, events, answer)
     _fail_voc_writer(monkeypatch, attempts)
     monkeypatch.setattr(sys, 'excepthook', lambda _, error, __: exceptions.append(error))
-    for name in ('critical', 'question', 'information', 'exec_'):
+    for name in ('critical', 'question', 'information', 'exec'):
         monkeypatch.setattr(QMessageBox, name, lambda *args: events.append('unexpected dialog') or QMessageBox.Cancel)
     check_changes = window.may_continue
     reset = window.settings.reset

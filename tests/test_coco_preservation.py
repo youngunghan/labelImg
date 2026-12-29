@@ -6,9 +6,9 @@ from copy import deepcopy
 from types import SimpleNamespace
 
 import pytest
-from PyQt5.QtCore import QEvent, QPointF, Qt
-from PyQt5.QtGui import QImage, QKeyEvent, QMouseEvent, QPainter
-from PyQt5.QtWidgets import QFileDialog, QMessageBox
+from PySide6.QtCore import QEvent, QPointF, Qt
+from PySide6.QtGui import QImage, QKeyEvent, QMouseEvent, QPainter
+from PySide6.QtWidgets import QFileDialog, QMessageBox
 
 import labelImg as labelimg
 from libs import coco_io
@@ -407,7 +407,7 @@ def test_export_confirms_existing_destination(corpus, monkeypatch):
         buttons.append(button)
         return 0
 
-    monkeypatch.setattr(QMessageBox, 'exec_', dialog_action)
+    monkeypatch.setattr(QMessageBox, 'exec', dialog_action)
     monkeypatch.setattr(QMessageBox, 'clickedButton', lambda _: buttons[-1])
     w.set_dirty()
     assert w.export_coco_dialog() is False

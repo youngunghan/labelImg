@@ -1,10 +1,10 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
-from PyQt5.QtGui import *
-from PyQt5.QtCore import *
-from PyQt5.QtWidgets import *
+from PySide6.QtGui import *
+from PySide6.QtCore import *
+from PySide6.QtWidgets import *
 
-# PyQt5: TypeError: unhashable type: 'QListWidgetItem'
+# PySide6: TypeError: unhashable type: 'QListWidgetItem'
 
 
 class HashableQListWidgetItem(QListWidgetItem):

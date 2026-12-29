@@ -9,10 +9,11 @@ import sys
 import xml.etree.ElementTree as ET
 
 import pytest
-from PyQt5.QtCore import QByteArray, PYQT_VERSION_STR, qVersion
-from PyQt5.QtGui import QImage
-from PyQt5.QtSvg import QSvgRenderer
-from PyQt5.QtWidgets import QAction, QApplication, QMessageBox
+import PySide6
+from PySide6.QtCore import QByteArray, qVersion
+from PySide6.QtGui import QAction, QImage
+from PySide6.QtSvg import QSvgRenderer
+from PySide6.QtWidgets import QApplication, QMessageBox
 
 import labelImg
 from libs.app_info import (
@@ -261,16 +262,16 @@ def test_help_dialogs_and_about_qt(tmp_path, monkeypatch):
         version='1.8.6+fork.10',
         python_version='3.12.10',
         qt_version='5.15.2',
-        pyqt_version='5.15.11',
+        pyside_version='6.9.2',
     )
     assert 'youngunghan fork' in text
     assert '1.8.6+fork.10' in text
     assert FORK_REPO_URL in text
     assert '3.12.10' in text
     assert '5.15.2' in text
-    assert '5.15.11' in text
+    assert '6.9.2' in text
     assert 'MIT License' in text
-    assert 'GPL v3' in text
+    assert 'PySide6 (LGPL v3)' in text
     assert 'LGPL v3' in text
     assert 'THIRD_PARTY_NOTICES.md' in text
     assert 'About Qt' in text
@@ -291,7 +292,7 @@ def test_help_dialogs_and_about_qt(tmp_path, monkeypatch):
         assert len(info_calls) == 1
         assert info_calls[0][1] == 'Information'
         assert qVersion() in info_calls[0][2]
-        assert PYQT_VERSION_STR in info_calls[0][2]
+        assert PySide6.__version__ in info_calls[0][2]
         assert FORK_REPO_URL in info_calls[0][2]
 
         window.show_about_qt_dialog()

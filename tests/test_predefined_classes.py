@@ -1,6 +1,6 @@
 import pytest
-from PyQt5.QtCore import QPointF
-from PyQt5.QtWidgets import QMessageBox
+from PySide6.QtCore import QPointF
+from PySide6.QtWidgets import QMessageBox
 
 from labelImg import get_main_app
 from libs.labelDialog import LabelDialog

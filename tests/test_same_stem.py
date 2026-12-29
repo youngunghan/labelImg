@@ -7,7 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from PyQt5.QtWidgets import QFileDialog, QMessageBox
+from PySide6.QtWidgets import QFileDialog, QMessageBox
 
 import labelImg as labelimg
 from libs.constants import FORMAT_CREATEML, FORMAT_YOLO
@@ -579,7 +579,7 @@ def test_unknown_voc_requires_confirmation_even_after_explicit_open(
             shown.append((dialog.windowTitle(), dialog.text(), dialog.defaultButton().text()))
             return QMessageBox.Yes if answers.move else QMessageBox.No
 
-        monkeypatch.setattr(QMessageBox, 'exec_', move_dialog)
+        monkeypatch.setattr(QMessageBox, 'exec', move_dialog)
         _classify(window, 'b')
         assert shown and shown[0][0] == 'Move shared annotation?'
         assert str(sidecar) in shown[0][1] and 'unknown' in shown[0][1] and shown[0][2].replace('&', '') == 'No'
@@ -875,7 +875,7 @@ def test_unreadable_shared_createml_confirms_before_move(dataset, open_session, 
         shown.append((dialog.windowTitle(), dialog.text(), dialog.defaultButton().text()))
         return QMessageBox.No if len(shown) == 1 else QMessageBox.Yes
 
-    monkeypatch.setattr(QMessageBox, 'exec_', move_dialog)
+    monkeypatch.setattr(QMessageBox, 'exec', move_dialog)
     destination = root.with_name(root.name + '_good')
     _classify(window, 'g')
     assert len(shown) == 1

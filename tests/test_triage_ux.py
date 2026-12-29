@@ -9,8 +9,8 @@ from pathlib import Path
 from unittest import mock
 
 import pytest
-from PyQt5.QtGui import QImage
-from PyQt5.QtWidgets import QApplication, QMessageBox
+from PySide6.QtGui import QImage
+from PySide6.QtWidgets import QApplication, QMessageBox
 
 dir_name = os.path.abspath(os.path.dirname(__file__))
 sys.path.insert(0, os.path.join(dir_name, '..'))
@@ -603,7 +603,7 @@ def test_undo_with_only_sidecar_pair_does_not_insert_sidecar_into_image_list(tmp
 @pytest.mark.parametrize('fmt', [FORMAT_PASCALVOC, FORMAT_YOLO, FORMAT_COCO])
 def test_subpixel_box_crossing_int_boundary_rejected_all_formats(tmp_path, open_session, fmt):
     from libs.shape import Shape
-    from PyQt5.QtCore import QPointF
+    from PySide6.QtCore import QPointF
 
     root = tmp_path / 'photos'
     (a,) = _make_images(root, 'a.png')
@@ -1818,7 +1818,7 @@ def test_reconciled_batch_preserves_excluded_dirty_active_image_on_undo(tmp_path
 
         win.load_file(str(a))
         from libs.shape import Shape
-        from PyQt5.QtCore import QPointF
+        from PySide6.QtCore import QPointF
         s = Shape(label='dirty_a')
         for x, y in ((4, 4), (12, 4), (12, 12), (4, 12)):
             s.add_point(QPointF(x, y))
@@ -2225,7 +2225,7 @@ def test_reconciled_undo_prompts_before_removing_dirty_active_dest(tmp_path, mon
     try:
         win.load_file(str(dst_a))
         from libs.shape import Shape
-        from PyQt5.QtCore import QPointF
+        from PySide6.QtCore import QPointF
         s = Shape(label='dirty_dest')
         for x, y in ((4, 4), (12, 4), (12, 12), (4, 12)):
             s.add_point(QPointF(x, y))
@@ -2460,7 +2460,7 @@ def test_partial_batch_undo_retry_preserves_dirty_already_restored_active_image(
     assert win.file_path == str(a)
 
     from libs.shape import Shape
-    from PyQt5.QtCore import QPointF
+    from PySide6.QtCore import QPointF
     s = Shape(label='edited_a')
     for x, y in ((2, 2), (10, 2), (10, 10), (2, 10)):
         s.add_point(QPointF(x, y))
@@ -2600,7 +2600,7 @@ def test_partial_single_undo_retry_preserves_dirty_other_active_image(tmp_path, 
 
     _select(win, b)
     from libs.shape import Shape
-    from PyQt5.QtCore import QPointF
+    from PySide6.QtCore import QPointF
     s = Shape(label='dirty_b')
     for x, y in ((2, 2), (10, 2), (10, 10), (2, 10)):
         s.add_point(QPointF(x, y))
@@ -3411,7 +3411,7 @@ def test_batch_classify_prompts_for_dirty_active_image_with_differing_case_path(
     win = session.window
     _select(win, a)
     from libs.shape import Shape
-    from PyQt5.QtCore import QPointF
+    from PySide6.QtCore import QPointF
     s = Shape(label='dirty_a')
     for x, y in ((2, 2), (10, 2), (10, 10), (2, 10)):
         s.add_point(QPointF(x, y))

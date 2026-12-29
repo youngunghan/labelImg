@@ -13,7 +13,7 @@ from libs import build_resources
 
 def _read_compiled_qt_resources(module_path, resource_paths):
     """Load a generated Qt resource module and return {qt_path: raw_bytes}."""
-    from PyQt5.QtCore import QFile, QIODevice
+    from PySide6.QtCore import QFile, QIODevice
 
     mod_name = f'_test_res_{abs(hash(str(module_path)))}_{os.getpid()}'
     spec = importlib.util.spec_from_file_location(mod_name, str(module_path))
@@ -57,8 +57,6 @@ def _make_sample_tree(root, *, qrc_name='resources.qrc', qrc_body=None, subdir=N
 
 
 def test_compile_stamps_digest_preserves_coding_line_and_skips_when_current(tmp_path, monkeypatch):
-    import PyQt5.pyrcc_main
-
     repo, qrc, icon, strings = _make_sample_tree(tmp_path)
     out = repo / 'libs' / 'resources.py'
 
@@ -66,18 +64,18 @@ def test_compile_stamps_digest_preserves_coding_line_and_skips_when_current(tmp_
     lines = out.read_text(encoding='utf-8').splitlines()
     assert lines[1].startswith(build_resources.DIGEST_PREFIX)
     assert 'qt_resource_data' in out.read_text(encoding='utf-8')
-    # Coding declaration (when emitted by pyrcc5) stays on line 1.
+    # Header / coding line stays on line 1.
     if 'coding' in lines[0]:
         assert 'coding' in lines[0]
 
     called = []
-    real_proc = PyQt5.pyrcc_main.processResourceFile
+    real_run = build_resources._run_rcc
 
-    def spy_proc(*args, **kwargs):
+    def spy_run(*args, **kwargs):
         called.append(args)
-        return real_proc(*args, **kwargs)
+        return real_run(*args, **kwargs)
 
-    monkeypatch.setattr(PyQt5.pyrcc_main, 'processResourceFile', spy_proc)
+    monkeypatch.setattr(build_resources, '_run_rcc', spy_run)
     assert build_resources.compile_qt_resources(str(qrc), str(out), str(repo), skip_if_current=True) is False
     assert called == []
 
@@ -300,21 +298,19 @@ def test_output_overwriting_qrc_or_input_is_rejected(tmp_path):
 
 
 def test_live_input_mutation_during_compile_fails_closed(tmp_path, monkeypatch):
-    import PyQt5.pyrcc_main
-
     repo, qrc, icon, _ = _make_sample_tree(tmp_path)
     out = repo / 'libs' / 'resources.py'
     out.parent.mkdir(parents=True)
     out.write_text('ORIGINAL_OUTPUT', encoding='utf-8')
 
-    real_proc = PyQt5.pyrcc_main.processResourceFile
+    real_run = build_resources._run_rcc
 
     def mutate_during_compile(*args, **kwargs):
-        result = real_proc(*args, **kwargs)
+        result = real_run(*args, **kwargs)
         icon.write_bytes(b'\x89PNG\r\n\x1a\nMUTATED')
         return result
 
-    monkeypatch.setattr(PyQt5.pyrcc_main, 'processResourceFile', mutate_during_compile)
+    monkeypatch.setattr(build_resources, '_run_rcc', mutate_during_compile)
     with pytest.raises(RuntimeError, match='changed during compilation'):
         build_resources.compile_qt_resources(str(qrc), str(out), str(repo))
     assert out.read_text(encoding='utf-8') == 'ORIGINAL_OUTPUT'
@@ -322,15 +318,13 @@ def test_live_input_mutation_during_compile_fails_closed(tmp_path, monkeypatch):
 
 
 def test_failed_pyrcc_preserves_output_and_leaves_no_tmp(tmp_path, monkeypatch):
-    import PyQt5.pyrcc_main
-
     repo, qrc, _, _ = _make_sample_tree(tmp_path)
     out = repo / 'libs' / 'resources.py'
     out.parent.mkdir(parents=True)
     out.write_text('ORIGINAL_OUTPUT', encoding='utf-8')
 
-    monkeypatch.setattr(PyQt5.pyrcc_main, 'processResourceFile', lambda *_a, **_k: False)
-    with pytest.raises(RuntimeError, match='pyrcc5 returned failure'):
+    monkeypatch.setattr(build_resources, '_run_rcc', lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError('Qt resource build failed: rcc returned 1')))
+    with pytest.raises(RuntimeError, match='rcc returned 1'):
         build_resources.compile_qt_resources(str(qrc), str(out), str(repo))
     assert out.read_text(encoding='utf-8') == 'ORIGINAL_OUTPUT'
     assert list(out.parent.glob('.resources-*.tmp')) == []
@@ -421,8 +415,6 @@ def test_symlink_and_reparse_point_rejected(tmp_path, monkeypatch):
 
 def test_concurrent_compilations_do_not_chdir_or_cross_contaminate(tmp_path, monkeypatch):
     import threading
-    import PyQt5.pyrcc_main
-
     repo_a, qrc_a, icon_a, _ = _make_sample_tree(tmp_path / 'a')
     repo_b, qrc_b, icon_b, _ = _make_sample_tree(tmp_path / 'b')
     icon_a.write_bytes(b'UNIQUE_PAYLOAD_AAAA')
@@ -432,14 +424,14 @@ def test_concurrent_compilations_do_not_chdir_or_cross_contaminate(tmp_path, mon
 
     monkeypatch.setattr(os, 'chdir', lambda *_a, **_k: (_ for _ in ()).throw(AssertionError('os.chdir must not be called')))
     barrier = threading.Barrier(2)
-    real_proc = PyQt5.pyrcc_main.processResourceFile
+    real_run = build_resources._run_rcc
 
-    def synchronized_proc(qrc_paths, out_path, compress):
-        assert os.path.isabs(qrc_paths[0]) and os.path.isabs(out_path)
+    def synchronized_run(qrc_path, out_path):
+        assert os.path.isabs(qrc_path) and os.path.isabs(out_path)
         barrier.wait(timeout=10)
-        return real_proc(qrc_paths, out_path, compress)
+        return real_run(qrc_path, out_path)
 
-    monkeypatch.setattr(PyQt5.pyrcc_main, 'processResourceFile', synchronized_proc)
+    monkeypatch.setattr(build_resources, '_run_rcc', synchronized_run)
     errors = []
 
     def worker(qrc, out, repo):

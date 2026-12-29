@@ -22,10 +22,10 @@ from itertools import chain
 # process to a current msvcp140.dll so onnxruntime can load alongside Qt.
 import libs.msvc_runtime  # noqa: F401
 
-from PyQt5 import sip
-from PyQt5.QtGui import *
-from PyQt5.QtCore import *
-from PyQt5.QtWidgets import *
+import shiboken6
+from PySide6.QtGui import *
+from PySide6.QtCore import *
+from PySide6.QtWidgets import *
 
 from libs.combobox import ComboBox
 from libs.default_label_combobox import DefaultLabelComboBox
@@ -2015,8 +2015,8 @@ class MainWindow(QMainWindow, WindowMixin):
         position = QPoint(0, 0)
         saved_position = settings.get(SETTING_WIN_POSE, position)
         # Fix the multiple monitors issue
-        for i in range(QApplication.desktop().screenCount()):
-            if QApplication.desktop().availableGeometry(i).contains(saved_position):
+        for screen in QGuiApplication.screens():
+            if screen.availableGeometry().contains(saved_position):
                 position = saved_position
                 break
         self.resize(size)
@@ -2037,8 +2037,6 @@ class MainWindow(QMainWindow, WindowMixin):
         Shape.difficult = self.difficult
 
         def xbool(x):
-            if isinstance(x, QVariant):
-                return x.toBool()
             return bool(x)
 
         if xbool(settings.get(SETTING_ADVANCE_MODE, False)):
@@ -2399,7 +2397,11 @@ class MainWindow(QMainWindow, WindowMixin):
         self._clear_annotation_state()
         self.items_to_shapes.clear()
         self.shapes_to_items.clear()
-        self.label_list.clear()
+        was_blocked = self.label_list.blockSignals(True)
+        try:
+            self.label_list.clear()
+        finally:
+            self.label_list.blockSignals(was_blocked)
         self.file_path = None
         self.image = QImage()
         self.image_data = None
@@ -2451,9 +2453,10 @@ class MainWindow(QMainWindow, WindowMixin):
         self.show_tutorial_dialog(browser='default')
 
     def show_info_dialog(self):
-        from PyQt5.QtCore import PYQT_VERSION_STR, qVersion
+        import PySide6
+        from PySide6.QtCore import qVersion
         from libs.app_info import build_info_dialog_text
-        QMessageBox.information(self, self.string_bundle.get_string('info'), build_info_dialog_text(__appname__, qt_version=qVersion(), pyqt_version=PYQT_VERSION_STR))
+        QMessageBox.information(self, self.string_bundle.get_string('info'), build_info_dialog_text(__appname__, qt_version=qVersion(), pyside_version=PySide6.__version__))
 
     def show_shortcuts_dialog(self):
         self.show_tutorial_dialog(browser='default', link='https://github.com/youngunghan/labelImg#hotkeys')
@@ -2523,7 +2526,7 @@ class MainWindow(QMainWindow, WindowMixin):
             menu.addAction(action)
 
     def pop_label_list_menu(self, point):
-        self.menus.labelList.exec_(self.label_list.mapToGlobal(point))
+        self.menus.labelList.exec(self.label_list.mapToGlobal(point))
 
     def edit_label(self):
         if self.canvas.prompt_mode or not self.canvas.editing():
@@ -2663,7 +2666,11 @@ class MainWindow(QMainWindow, WindowMixin):
         self.canvas.visible.clear()
         self.items_to_shapes.clear()
         self.shapes_to_items.clear()
-        self.label_list.clear()
+        was_blocked = self.label_list.blockSignals(True)
+        try:
+            self.label_list.clear()
+        finally:
+            self.label_list.blockSignals(was_blocked)
         s = []
         records = {}
         for index, (label, points, line_color, fill_color, difficult) in enumerate(shapes):
@@ -2771,7 +2778,7 @@ class MainWindow(QMainWindow, WindowMixin):
         overwrite = dialog.addButton('Overwrite', QMessageBox.AcceptRole)
         cancel = dialog.addButton(QMessageBox.Cancel)
         dialog.setDefaultButton(cancel)
-        dialog.exec_()
+        dialog.exec()
         return dialog.clickedButton() is overwrite
 
     def _coco_data_for_observation(self, path, observed, *, action='saving'):
@@ -3208,11 +3215,11 @@ class MainWindow(QMainWindow, WindowMixin):
         text = self.combo_box.cb.itemText(index)
         for i in range(self.label_list.count()):
             if text == "":
-                self.label_list.item(i).setCheckState(2)
+                self.label_list.item(i).setCheckState(Qt.Checked)
             elif text != self.label_list.item(i).text():
-                self.label_list.item(i).setCheckState(0)
+                self.label_list.item(i).setCheckState(Qt.Unchecked)
             else:
-                self.label_list.item(i).setCheckState(2)
+                self.label_list.item(i).setCheckState(Qt.Checked)
 
     def default_label_combo_selection_changed(self, index):
         self.default_label=self.label_hist[index]
@@ -3222,14 +3229,18 @@ class MainWindow(QMainWindow, WindowMixin):
             return
         item = self.current_item()
         if item and self.canvas.editing():
+            shape = self.items_to_shapes.get(item)
+            if shape is None:
+                return
             self._no_selection_slot = True
-            self.canvas.select_shape(self.items_to_shapes[item])
-            shape = self.items_to_shapes[item]
+            self.canvas.select_shape(shape)
             # Add Chris
             self.diffc_button.setChecked(shape.difficult)
 
     def label_item_changed(self, item):
-        shape = self.items_to_shapes[item]
+        shape = self.items_to_shapes.get(item)
+        if shape is None:
+            return
         label = item.text()
         if label != shape.label:
             if shape.coco_crowd:
@@ -3446,7 +3457,7 @@ class MainWindow(QMainWindow, WindowMixin):
             self.label_list.setCurrentItem(self.label_list.item(self.label_list.count() - 1))
             self.label_list.item(self.label_list.count() - 1).setSelected(True)
 
-        self.canvas.setFocus(True)
+        self.canvas.setFocus()
         return True
 
     def counter_str(self):
@@ -4056,7 +4067,7 @@ class MainWindow(QMainWindow, WindowMixin):
         dlg.selectFile(filename_without_extension)
         dlg.setOption(QFileDialog.DontUseNativeDialog, False)
         dlg.setOption(QFileDialog.DontConfirmOverwrite)
-        if dlg.exec_():
+        if dlg.exec():
             full_file_path = dlg.selectedFiles()[0]
             if remove_ext:
                 return os.path.splitext(full_file_path)[0]  # Return file path without the extension.
@@ -4188,7 +4199,7 @@ class MainWindow(QMainWindow, WindowMixin):
                              QMessageBox.Yes | QMessageBox.No, self)
         dialog.setTextFormat(Qt.PlainText)
         dialog.setDefaultButton(QMessageBox.No)
-        return dialog.exec_() == QMessageBox.Yes
+        return dialog.exec() == QMessageBox.Yes
 
     def _update_triage_stats(self):
         label = getattr(self, 'triage_stats_label', None)
@@ -6222,7 +6233,7 @@ class MainWindow(QMainWindow, WindowMixin):
         buttons.rejected.connect(dialog.reject)
         layout.addWidget(buttons)
         dialog.resize(720, 300)
-        if dialog.exec_() == QDialog.Accepted and choices.currentRow() >= 0:
+        if dialog.exec() == QDialog.Accepted and choices.currentRow() >= 0:
             return self._annotation_choices[choices.currentRow()]
         return None
 
@@ -6398,7 +6409,7 @@ class MainWindow(QMainWindow, WindowMixin):
         # Activation and canvas focus can change during construction or teardown.
         canvas = getattr(self, 'canvas', None)
         option = getattr(self, 'draw_squares_option', None)
-        if canvas is None or option is None or sip.isdeleted(canvas) or sip.isdeleted(option):
+        if canvas is None or option is None or not shiboken6.isValid(canvas) or not shiboken6.isValid(option):
             return
         canvas.set_drawing_shape_to_square(option.isChecked())
 
@@ -6426,7 +6437,7 @@ def bundled_class_file_path():
 def get_main_app(argv=None):
     """
     Standard boilerplate Qt application code.
-    Do everything but app.exec_() -- so that we can test the application in one thread
+    Do everything but app.exec() -- so that we can test the application in one thread
     """
     if not argv:
         argv = []
@@ -6485,7 +6496,7 @@ def main():
         return run_self_test(self_test_report, get_main_app, bundled_class_file_path())
     app, win = get_main_app(sys.argv)
     service = getattr(win, 'inference_service', None)
-    exit_code = app.exec_()
+    exit_code = app.exec()
     if getattr(win, 'dirty', False) and not getattr(win, '_close_accepted', False):
         _safe_write_stderr(
             'Warning: labelImg exited with unsaved changes without an accepted close.\n')

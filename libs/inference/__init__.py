@@ -6,7 +6,7 @@ Two invariants define this package:
 
 **Zero runtime dependencies.**  Importing ``libs.inference`` (or anything under
 it, except a concrete heavy backend) must pull in nothing but the standard
-library: no PyQt5, no numpy, no onnxruntime, no cv2, and nothing from the app
+library: no PySide6, no numpy, no onnxruntime, no cv2, and nothing from the app
 itself (``libs.constants``, ``libs.settings``, ``labelImg``).  That is what
 makes the AI layer unit-testable with no deps installed, keeps labelImg usable
 as a plain annotation tool on a machine without the AI extras, and lets the GUI
