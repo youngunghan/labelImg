@@ -15,9 +15,35 @@ _LEGACY_QT_VALUE_TYPES = {
 }
 
 
+_ALLOWED_GLOBALS = {
+    ('PySide6.QtCore', 'QSize'),
+    ('PySide6.QtCore', 'QSizeF'),
+    ('PySide6.QtCore', 'QPoint'),
+    ('PySide6.QtCore', 'QPointF'),
+    ('PySide6.QtCore', 'QByteArray'),
+    ('PySide6.QtCore', 'QRect'),
+    ('PySide6.QtCore', 'QRectF'),
+    ('PySide6.QtGui', 'QColor'),
+    ('libs.labelFile', 'LabelFileFormat'),
+    ('labelFile', 'LabelFileFormat'),
+    ('builtins', 'set'),
+    ('builtins', 'frozenset'),
+    ('builtins', 'dict'),
+    ('builtins', 'list'),
+    ('builtins', 'tuple'),
+    ('builtins', 'str'),
+    ('builtins', 'bytes'),
+    ('builtins', 'bytearray'),
+    ('builtins', 'int'),
+    ('builtins', 'float'),
+    ('builtins', 'bool'),
+    ('builtins', 'complex'),
+}
+
+
 def _legacy_unpickle_qt_type(module_name, type_name, args):
     target = _LEGACY_QT_VALUE_TYPES.get((module_name, type_name))
-    if target is None:
+    if target is None or not isinstance(args, tuple):
         raise pickle.UnpicklingError(
             'Refusing non-allowlisted legacy Qt type: %s.%s' % (module_name, type_name)
         )
@@ -28,19 +54,20 @@ def _legacy_unpickle_qt_type(module_name, type_name, args):
 
 
 class _LegacyQtUnpickler(pickle.Unpickler):
-    """Unpickle legacy PyQt5 settings value types into PySide6 equivalents.
+    """Restricted unpickler allowing only supported settings types.
 
-    Never imports PyQt5 or sip, and refuses non-allowlisted PyQt5/sip globals.
+    Translates legacy PyQt5 Qt value types into PySide6 equivalents without
+    importing PyQt5 or sip, and refuses all non-allowlisted globals.
     """
 
     def find_class(self, module, name):
         if (module, name) in (('sip', '_unpickle_type'), ('PyQt5.sip', '_unpickle_type')):
             return _legacy_unpickle_qt_type
-        if module == 'sip' or module == 'PyQt5' or module.startswith('PyQt5.'):
-            raise pickle.UnpicklingError(
-                'Refusing legacy Qt global: %s.%s' % (module, name)
-            )
-        return super().find_class(module, name)
+        if (module, name) in _ALLOWED_GLOBALS:
+            return super().find_class(module, name)
+        raise pickle.UnpicklingError(
+            'Refusing non-allowlisted global: %s.%s' % (module, name)
+        )
 
 
 class Settings(object):

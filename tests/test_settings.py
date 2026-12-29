@@ -147,3 +147,34 @@ def test_legacy_pyqt5_pickle_loads_into_pyside6_and_roundtrips_cleanly(tmp_path,
     s_bad.path = str(bad_path)
     assert s_bad.load() is False
     assert s_bad.data == {}
+
+    # Non-allowlisted globals outside PyQt5/sip namespaces must also fail closed.
+    for mod, cls in (('PySide6.QtWidgets', 'QWidget'), ('os', 'system')):
+        ext_bytes = b'\x80\x04}K\x01c' + mod.encode() + b'\n' + cls.encode() + b'\n)Rs.'
+        ext_path = tmp_path / f'bad_{cls}.pkl'
+        ext_path.write_bytes(ext_bytes)
+        s_ext = Settings()
+        s_ext.path = str(ext_path)
+        assert s_ext.load() is False
+        assert s_ext.data == {}
+
+
+def test_color_dialog_restore_role_equality(monkeypatch):
+    from PySide6.QtGui import QColor
+    from PySide6.QtWidgets import QApplication, QDialogButtonBox
+    from libs.colorDialog import ColorDialog
+
+    QApplication.instance() or QApplication([])
+    dlg = ColorDialog()
+    try:
+        default = QColor(10, 20, 30, 255)
+        dlg.default = default
+        dlg.setCurrentColor(QColor(200, 100, 50, 255))
+        reset_btn = next(
+            b for b in dlg.bb.buttons()
+            if dlg.bb.buttonRole(b) == QDialogButtonBox.ResetRole
+        )
+        dlg.check_restore(reset_btn)
+        assert dlg.currentColor() == default
+    finally:
+        dlg.close()

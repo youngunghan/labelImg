@@ -29,5 +29,5 @@ class ColorDialog(QColorDialog):
         return self.currentColor() if self.exec() else None
 
     def check_restore(self, button):
-        if self.bb.buttonRole(button) & BB.ResetRole and self.default:
+        if self.bb.buttonRole(button) == BB.ResetRole and self.default:
             self.setCurrentColor(self.default)
