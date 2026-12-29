@@ -7,7 +7,7 @@
 
 - Version `1.8.6+fork.14`.
 
-- **Phase 5 — Polygon & Keypoint Generalization.** Decoupled `Shape`, `Canvas`, and COCO I/O from the 4-point rectangle assumption. Added `Create Polygon` (`Ctrl+P`) and `Create Point` (`Ctrl+K`) with snap-close, double-click/`Return` completion, `Backspace` vertex undo, free N-vertex dragging, and full 5-locale i18n strings. `COCOReader`/`COCOWriter` round-trip single-ring simple polygons (`segmentation` + derived `bbox`/`area`, 6-invariant `is_simple_polygon`) and single keypoints (`keypoints: [x, y, v]`, preserving `v=1`); non-COCO formats (VOC/YOLO/CreateML) fail closed cleanly without silent bbox downcasting (`labelImg.py:3091-3095`).
+- **Phase 5 — Polygon & Keypoint Generalization.** Decoupled `Shape`, `Canvas`, and COCO I/O from the 4-point rectangle assumption. Added `Create Polygon` (`Ctrl+P`) and `Create Point` (`Ctrl+K`) with snap-close, double-click/`Return` completion, `Backspace` vertex undo, free N-vertex dragging, and full 5-locale i18n strings. `COCOReader`/`COCOWriter` round-trip single-ring simple polygons (`segmentation` + derived `bbox`/`area`, 6-invariant `is_simple_polygon`) and single keypoints (`keypoints: [x, y, v]`, preserving `v=1`); non-COCO formats (VOC/YOLO/CreateML) fail closed cleanly without silent bbox downcasting (`labelImg.py:3098-3102`).
 - **Phase 6 — MobileSAM Interactive Segmentation.** Added `MobileSamBackend` (`libs/inference/mobile_sam.py`, dual-ONNX encoder/decoder with strict I/O metadata validation, sibling decoder auto-discovery, pure NumPy bilinear resize) and pure Python+NumPy `mask_to_polygon` (`libs/inference/mask_utils.py`, largest 4-connected exterior contour + iterative RDP + 6-invariant repair). Extended `InferenceService` with ref-counted `_BackendLease` close safety, content-hashed LRU embedding cache (`max_cached_embeddings=4`), and 32-bit safe segmentation request IDs (`MAX_SEG_REQUEST_ID`). Added `Canvas` `prompt_mode` overlay seam, `AssistController` Smart Segment (`Ctrl+M`), capability-gated UI actions, persist-then-swap rollback with optional `SETTING_DECODER_MODEL_PATH`, standalone `tools/export_mobile_sam_onnx.py` (Git blob SHA-1 checkpoint verification), `LABELIMG_REQUIRE_AI_TESTS=1` on CI `test-ai`, and full 5-locale i18n strings. Zero new runtime/test dependencies and zero bundled weights.
 - **Disclosures.** Real MobileSAM `.pt` checkpoint end-to-end verification (Tier 2) requires a user-supplied `LABELIMG_TEST_SAM_CHECKPOINT`; synthetic Exporter-to-Backend parity (Tier 1b) runs cleanly in isolation. Non-COCO formats intentionally reject `POLYGON`/`POINT` shapes fail-closed. Multi-ring/RLE COCO polygons and multi-keypoint entries stay preserved as read-only/box-backed entries on load unless edited.
 
@@ -50,13 +50,13 @@
 - **CSV class inputs.** `label_to_csv` reads the dataset-root `classes.txt` when present, otherwise the bundled root class list; it accepts BOMs and whitespace-separated YOLO rows, and rejects out-of-range class IDs (`tools/label_to_csv.py:33-51, 174-193`).
 - **COCO image binding.** Dataset rows use paths relative to the dataset JSON, bind to the named image, and read annotations by image ID. Ambiguous owners, unresolved identities, and collisions refuse the save with the affected row names. Bare-name rows migrate on first save when uniquely bindable; generated names that are unbindable or collide are refused. Same-file checks use real file identity; network probes stay within the dataset share/remote drive (`libs/coco_io.py:63-94, 366-371, 478-492, 526-540, 632-680, 897-928`).
 - **Release and notices.** CI separates install, test, AI test, and lint jobs; the release workflow uses a fresh pinned build environment, runs tests before packaging, and only publishes for a `v*` tag. Both release and CI workflows pin their actions to commit SHAs and set `contents: read` permissions (`.github/workflows/release.yml:3-46`; `.github/workflows/ci.yml:9-186`). The release archive includes the third-party notices and licence texts; the completeness gate checks the manifest. The universal wheel flag was removed. The Linux requirements file now leaves `pyqt5` and `lxml` unpinned.
-- **Sidecar ownership.** A same-stem sidecar that belongs to another image is not loaded or overwritten. Ownership checks account for case-insensitive paths and aliases; zero file IDs are treated as unknown. Dialogs name sharing images. Moving unreadable or empty shared CreateML asks first (`labelImg.py:1326-1338, 1341-1397, 4107-4157`).
-- **Change Save Dir and text files.** Change Save Dir asks before discarding edits. Yes saves; No discards edits and reloads the current image from the selected folder. YOLO labels and class files are read as `utf-8-sig`. Staged YOLO writes fsync and retry (`labelImg.py:3752-3784`; `libs/yolo_io.py:26, 130-397, 531-546, 567`).
-- **List navigation.** List mutations reload the intended image after classify, delete, and undo; classify refuses a destination inside the open tree. Empty lists and failed loads leave the list state consistent. After File > Close, Next/Prev move from the closed image's index. A command-line image path that does not exist shows an error dialog. Reset All confirms once and restarts through `sys.executable` (`labelImg.py:4074-4081, 3962-4010, 3411-3421, 5847-5870`).
+- **Sidecar ownership.** A same-stem sidecar that belongs to another image is not loaded or overwritten. Ownership checks account for case-insensitive paths and aliases; zero file IDs are treated as unknown. Dialogs name sharing images. Moving unreadable or empty shared CreateML asks first (`labelImg.py:1326-1338, 1341-1397, 4118-4168`).
+- **Change Save Dir and text files.** Change Save Dir asks before discarding edits. Yes saves; No discards edits and reloads the current image from the selected folder. YOLO labels and class files are read as `utf-8-sig`. Staged YOLO writes fsync and retry (`labelImg.py:3763-3795`; `libs/yolo_io.py:26, 130-397, 531-546, 567`).
+- **List navigation.** List mutations reload the intended image after classify, delete, and undo; classify refuses a destination inside the open tree. Empty lists and failed loads leave the list state consistent. After File > Close, Next/Prev move from the closed image's index. A command-line image path that does not exist shows an error dialog. Reset All confirms once and restarts through `sys.executable` (`labelImg.py:4085-4092, 3973-4021, 3422-3432, 5858-5881`).
 - **AI suggestions and names.** Results wait while a label dialog or drawing blocks suggestion updates. Stale results are dropped. Editing a suggestion promotes it to a committed box; this includes a drag that returns to its starting coordinates when the points changed during the gesture. A sibling `classes.txt` supplies positional class names when model metadata is absent; interior blank slots are skipped and the status bar reports `N skipped: blank class name`. Generic `class_N` names are created by the ONNX backend (`libs/inference/yolo_onnx.py:665-666, 897-899, 932-948`).
-- **Shutdown and settings.** Closing waits for inference for a bounded time. Settings are written atomically and restored in memory after a failed write. List changes invalidate cached ranks. A rejected close does not save settings (`labelImg.py:3660-3668, 3726-3733, 6486-6501`; `libs/settings.py:25-31`; `libs/inference/service.py:419-420, 692-694`).
-- **Canvas input.** Verify is present in both beginner and advanced toolbar action lists. Canvas rejects drawn boxes smaller than one canvas pixel. Saving checks only new or edited boxes; if format conversion or edge clamping would leave one smaller than one pixel, the error names the box and coordinates and says to resize it. Return only finalises a closable multi-point shape. Key, wheel, selection, coordinate, and square-drawing focus handling were updated (`labelImg.py:1985-1993, 3109-3125`; `libs/canvas.py:743-769, 787-845`).
-- **Predefined class file.** Source, pip, and frozen installs resolve the default class file differently. Missing explicit paths are not created; the app reports the missing file and loads no classes. Empty class arguments are treated as omitted. Edit Default Classes writes atomically (`labelImg.py:5951-5970, 5972-6029`).
+- **Shutdown and settings.** Closing waits for inference for a bounded time. Settings are written atomically and restored in memory after a failed write. List changes invalidate cached ranks. A rejected close does not save settings (`labelImg.py:3671-3679, 3737-3744, 6517-6532`; `libs/settings.py:93-99`; `libs/inference/service.py:418-419, 691-693`).
+- **Canvas input.** Verify is present in both beginner and advanced toolbar action lists. Canvas rejects drawn boxes smaller than one canvas pixel. Saving checks only new or edited boxes; if format conversion or edge clamping would leave one smaller than one pixel, the error names the box and coordinates and says to resize it. Return only finalises a closable multi-point shape. Key, wheel, selection, coordinate, and square-drawing focus handling were updated (`labelImg.py:1985-1993, 3116-3132`; `libs/canvas.py:743-769, 787-845`).
+- **Predefined class file.** Source, pip, and frozen installs resolve the default class file differently. Missing explicit paths are not created; the app reports the missing file and loads no classes. Empty class arguments are treated as omitted. Edit Default Classes writes atomically (`labelImg.py:5962-5981, 5983-6040`).
 - **Menu and action strings.** Fork menu and action text is in the English string bundle, including the canvas Copy here/Move here actions, COCO crowd tooltip, annotation chooser dialog, AI status-bar messages, and uncertainty score label/tooltip; the English text is unchanged. The “No model backend configured” / “Model backend … is unavailable” hints and annotation chooser state words (readable, unreadable, not read, etc.) remain hard-coded. Translations have not yet been supplied.
 
 ### Residual risks / disclosures
@@ -83,28 +83,28 @@
   from the old model are dropped, prior uncertainty scores and ranks are cleared,
   sorted images return to their original order, and the status bar reports this.
   A non-string persisted `model/backend` is ignored with a warning and removed
-  when the app closes (`libs/assist/controller.py:422-454, 187-201`, `labelImg.py:3660-3733`).
+  when the app closes (`libs/assist/controller.py:422-454, 187-201`, `labelImg.py:3671-3744`).
 - If closing is refused (Cancel or a failed save), settings are no longer written
-  (`labelImg.py:3660-3668`).
+  (`labelImg.py:3671-3679`).
 - Delete Image (`Ctrl+Shift+D`) asks for confirmation (default No) and names the
   file, then shows the unsaved-changes prompt. It removes only the image; label
-  files stay (`labelImg.py:4084-4105`). Folder refresh does not prompt a second time
-  (`labelImg.py:3862-3912`).
+  files stay (`labelImg.py:4095-4116`). Folder refresh does not prompt a second time
+  (`labelImg.py:3873-3923`).
 - Double-clicking a file in the list autosaves or shows the unsaved-changes
   prompt before switching. Cancel keeps the current image, edits, and selection
-  (`labelImg.py:2550-2582`).
+  (`labelImg.py:2553-2585`).
 - Undo Classify (`Ctrl+Z`) checks every original path before moving anything and
   refuses the whole undo if a path is occupied or a moved file is missing; no
   files move and history stays available. It checks the original paths, prompts about unsaved changes, then checks the paths again; no files move before the prompt.
   This prevents overwriting a label created at the original path after classify
-  (`labelImg.py:5325-5747`).
+  (`labelImg.py:5336-5758`).
 - Classify (`g`/`b`) checks destination collisions across image and label
   extensions sharing a stem, and moves/renames the image and labels together.
   YOLO copies `classes.txt` byte-for-byte to a fresh destination when the label
   has reader-valid rows; an existing destination dictionary must match every
   class index used by that label or classify is refused before any move. Undo
   removes a copied dictionary only if it is unchanged and no other label needs
-  it (`labelImg.py:4631-5323`, `2869-2919`, `labelImg.py:903-983, 1247-1314`).
+  it (`labelImg.py:4642-5334`, `2869-2919`, `labelImg.py:903-983, 1247-1314`).
 - YOLO row parsing moved into `parse_yolo_row` (`libs/yolo_io.py:596-604`), so
   classify uses the reader's exact rules; reader behaviour is unchanged
   (`libs/yolo_io.py:558-582`).
@@ -265,7 +265,7 @@ plus capability flags):
   pure display filter).
 - **`libs/shape.py`** gained `provisional` / `confidence` / `shape_type`. A
   model's guess is drawn dashed and translucent and is **never written to disk** — one
-  filter at the single save choke point (`save_labels`, `labelImg.py:3078-3085`) drops every
+  filter at the single save choke point (`save_labels`, `labelImg.py:3085-3092`) drops every
   provisional shape, so accepting one is exactly "clear the flag" and every existing
   VOC/YOLO/CreateML/COCO writer stays byte-for-byte the same for real annotations.
 - **No model weights ship with this fork.** Ultralytics YOLOv5/v8 weights are
@@ -303,7 +303,7 @@ fourth `<stem>.json` writer:
   is COCO, a top-level list is CreateML.
 - COCO has no schema slot for `difficult` or `verified`. Both are dropped on write
   and read back `False`; `difficult` is dropped silently. Verify alone posts the
-  status-bar note (`labelImg.py:3939-3960`).
+  status-bar note (`labelImg.py:3950-3971`).
 - COCO is **not** wired into per-image autosave in the sense of writing a
   `<stem>.json` sidecar — it never does that — but `Ctrl+S`/Save As/next-prev
   autosave/verify all merge into the same dataset file, so "I saved but the box isn't
@@ -370,7 +370,7 @@ Single Class Mode moved from `Ctrl+Shift+S` — which upstream double-bound to
 - 자동 로드는 기본 위치를 먼저 검사한다. 별도 플랫 위치의 VOC는 일치하는 절대 경로 또는 경로가 없을 때 유일한 스캔 stem으로 식별한다. YOLO·CreateML도 유일한 스캔 stem이 필요하다. 재스캔하면 유일성이 달라질 수 있다. 일반 저장 후에도 기존 플랫 파일이 남아 해당 경로 또는 glob을 사용하는 학습 파이프라인에 보인다. 분류 시 선택된 경로 일치 VOC는 옮길 수 있고, 남은 플랫 파일은 경로를 표시한다. 플랫 위치와 기본 위치가 같은 최상위 파일은 일반 기본 사이드카 규칙을 따른다. `classes.txt`는 사전 전용이며, `classes.png`를 열거나 분류할 때도 라벨로 사용하지 않는다.
 - 플랫 VOC의 기록된 경로가 현재 시스템에서 절대 경로가 아니거나, 데이터셋을 이동하거나 복사해 현재 이미지 경로와 달라지면 해당 XML은 자동 로드에서 제외된다. 다른 라벨이 없으면 빈 캔버스를 열고 상태바에 `Flat label <file> not loaded: …`로 사유를 표시한다. 현재 시스템에서 절대 경로가 아니면 기록된 값과 함께 다른 컴퓨터나 OS에서 작성했을 가능성을 알린다.
 - 클래스와 박스가 모두 없는 YOLO 저장은 사전 없이 빈 TXT를 쓴다. YOLO를 저장할 때 교체 대상이 심볼릭 링크라면 `os.replace`는 링크 자체를 일반 파일로 바꾼다. Windows에서는 더 깊은 미러링 경로가 `MAX_PATH` 한도를 넘기 쉽다. 경로 길이로 저장이 실패하면 오류를 표시하고 편집을 유지한다.
-- 파일 목록 더블 클릭은 autosave를 하거나 미저장 확인을 먼저 한다. 취소하면 현재 이미지, 편집, 선택을 유지한다(`labelImg.py:2550-2582`).
+- 파일 목록 더블 클릭은 autosave를 하거나 미저장 확인을 먼저 한다. 취소하면 현재 이미지, 편집, 선택을 유지한다(`labelImg.py:2553-2585`).
 
 ## Defects caught by cross-engine review before merge
 
@@ -416,14 +416,14 @@ Effort: **S** small / **M** medium / **L** large.
 
 1. ~~**[M] YOLO reader crash-safety**~~ — **done (2026-07-07)**: missing `classes.txt`
    raises `YoloParseError` → error dialog; malformed lines are skipped and counted
-   (`libs/yolo_io.py:531-582`, `labelImg.py:3537-3539, 3602-3611, 6168-6172`), with regression tests.
+   (`libs/yolo_io.py:531-582`, `labelImg.py:3548-3550, 3613-3622, 6179-6183`), with regression tests.
 2. ~~**[S] Consistent text encodings**~~ — **done (2026-07-08)**: all YOLO and
    CreateML I/O call sites now read/write UTF-8; non-ASCII labels round-trip
    (regression-tested with Korean labels).
 3. ~~**[S] CreateML `verified` read from the wrong entry**~~ — **done (2026-07-08)**:
    read from the matching entry (`create_ml_io.py:210-221`), with multi-image tests.
 4. ~~**[S] Surface CreateML read errors**~~ — **fixed**: malformed JSON and invalid entries raise a read error rather than appearing as an empty annotation (`libs/create_ml_io.py:66-94`).
-5. ~~**[S] Working *Reset All* restart**~~ — **done**: `reset_all` restarts through `sys.executable` (`labelImg.py:5847-5870`).
+5. ~~**[S] Working *Reset All* restart**~~ — **done**: `reset_all` restarts through `sys.executable` (`labelImg.py:5858-5881`).
 6. **[S] Revisit the 1-px minimum-coordinate clamp** — boxes drawn at the image edge are
    silently shifted from 0 to 1 on save (VOC/YOLO path, `libs/labelFile.py:239`), a
    2015-era faster-rcnn workaround that degrades edge annotations.
@@ -478,7 +478,15 @@ Effort: **S** small / **M** medium / **L** large.
     (g/b classify + Ctrl+Z undo, captured programmatically frame-by-frame) now
     tops the fork section. Badge fixed 2026-07-07. Upstream-hot-linked demo
     images remain to be re-pointed.
-19. **[L] Qt6 migration (PySide6)** — after tests and dead-code removal land.
+19. ~~**[L] Qt6 migration (PySide6)**~~ — **done**: migrated runtime, build tooling
+    (`libs/build_resources.py` Qt6 `rcc` with binding-scoped cache digest), CI, and tests
+    to `PySide6>=6.5`, with restricted legacy PyQt5 `.pkl` unpickling in `libs/settings.py`,
+    Qt6 edge-AA icon verification in `tools/finalize_icon_and_cleanup.py` (committed icons
+    unchanged), and Win32 `TerminateProcess` timeout hard-exit (`_hard_exit`). **Release
+    hold:** frozen `v1.8.6-fork.14` release files (`.github/workflows/release.yml`,
+    `labelImg.spec`, `requirements/release-*.txt`, `third_party_licenses/`) remain pinned
+    to PyQt5 — do **not** cut a release tag until the follow-up PySide6 release-packaging
+    milestone updates them.
 
 ### AI-assisted labeling
 
@@ -506,7 +514,7 @@ Effort: **S** small / **M** medium / **L** large.
     `Shape`/`Canvas`/`COCOReader`/`COCOWriter` now support `RECT`, single-ring
     `POLYGON` (`Ctrl+P`), and single-keypoint `POINT` (`Ctrl+K`) with
     `is_simple_polygon` validation, `v=1` preservation, and fail-closed rejection on
-    non-COCO formats (`labelImg.py:3091-3095`).
+    non-COCO formats (`labelImg.py:3098-3102`).
 25. ~~**[L] MobileSAM prompt-based segmentation**~~ — **done (Phase 6)**:
     `MobileSamBackend` (`libs/inference/mobile_sam.py`), pure Python+NumPy
     `mask_to_polygon` (`libs/inference/mask_utils.py`), `InferenceService`

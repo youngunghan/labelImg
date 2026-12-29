@@ -104,7 +104,7 @@ settings.save()
 키는 `model/backend` / `model/path` / `model/decoder_path` / `model/confThreshold`(`libs/constants.py:25-28`)다. 이후 앱을
 실행하면 `AssistController`가 시작할 때 이 설정을 읽어 백엔드를 구성한다
 (`AssistController.__init__`, `libs/assist/controller.py:180-354`). 신뢰도 임계값은 메뉴의 슬라이더로도
-바로 조절되고, 앱 종료 시 그 값이 같은 설정에 다시 저장된다(`labelImg.py:3724`).
+바로 조절되고, 앱 종료 시 그 값이 같은 설정에 다시 저장된다(`labelImg.py:3735`).
 
 ### 지원하는 모델 출력 형식
 
@@ -212,7 +212,7 @@ BOM은 허용되고 내부 빈 줄은 클래스 ID 위치로 남으며 이름의
 ```python
 canvas_shapes = [shape for shape in self.canvas.shapes if not shape.provisional]
 ```
-(`labelImg.py:3085`)
+(`labelImg.py:3092`)
 
 그래서 저장 직전에 `Ctrl+I`로 제안만 띄워 놓고 파일을 닫아도, 받아들이지 않은 박스는 디스크에 한 번도
 쓰이지 않는다. `Ctrl+Return`으로 승격해야 비로소 다른 박스들과 똑같이 저장 대상이 된다. 이 규칙은
