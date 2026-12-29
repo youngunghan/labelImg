@@ -62,6 +62,9 @@ class TestSettings(unittest.TestCase):
                     f.write(b'\x80\x04\x95' + b'\xff' * 8)
                 self.assertFalse(settings.load())
 
+                import pickle
+                with open(settings.path, 'wb') as f:
+                    pickle.dump({'ok': True}, f)
                 with mock.patch('settings._LegacyQtUnpickler.load', side_effect=RuntimeError('boom')):
                     with self.assertRaises(RuntimeError):
                         settings.load()
@@ -157,6 +160,40 @@ def test_legacy_pyqt5_pickle_loads_into_pyside6_and_roundtrips_cleanly(tmp_path,
         s_ext.path = str(ext_path)
         assert s_ext.load() is False
         assert s_ext.data == {}
+
+    # Pickle extension opcodes (EXT1/EXT2/EXT4) must fail closed even when cached.
+    import copyreg
+    called = []
+    code = 0x7E
+
+    def _cached_target():
+        called.append(True)
+        return {}
+
+    fake_mod = type(sys)('_labelimg_ext_test')
+    fake_mod._cached_target = _cached_target
+    monkeypatch.setitem(sys.modules, '_labelimg_ext_test', fake_mod)
+    old_cache = dict(copyreg._extension_cache)
+    old_inv = dict(copyreg._inverted_registry)
+    old_reg = dict(copyreg._extension_registry)
+    try:
+        copyreg._extension_cache[code] = _cached_target
+        copyreg._inverted_registry[code] = ('_labelimg_ext_test', '_cached_target')
+        copyreg._extension_registry[('_labelimg_ext_test', '_cached_target')] = code
+        ext_path = tmp_path / 'ext1.pkl'
+        ext_path.write_bytes(b'\x80\x04}\x8c\x01k\x82' + bytes([code]) + b')Rs.')
+        s_ext_op = Settings()
+        s_ext_op.path = str(ext_path)
+        assert s_ext_op.load() is False
+        assert s_ext_op.data == {}
+        assert called == []
+    finally:
+        copyreg._extension_cache.clear()
+        copyreg._extension_cache.update(old_cache)
+        copyreg._inverted_registry.clear()
+        copyreg._inverted_registry.update(old_inv)
+        copyreg._extension_registry.clear()
+        copyreg._extension_registry.update(old_reg)
 
 
 def test_color_dialog_restore_role_equality(monkeypatch):

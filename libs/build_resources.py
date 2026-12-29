@@ -437,6 +437,21 @@ def _publish_atomically(output_abs, stamped_bytes):
                 pass
 
 
+def _is_qt6_rcc(exe_path):
+    """Return True iff exe_path reports itself as a Qt 6.x rcc tool."""
+    try:
+        proc = subprocess.run(
+            [str(exe_path), '--version'],
+            capture_output=True, text=True, check=False, timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    if proc.returncode != 0:
+        return False
+    output = (proc.stdout or '') + (proc.stderr or '')
+    return bool(re.search(r'(?:\brcc\s+|version\s+)6\.', output, re.IGNORECASE))
+
+
 def _find_qt6_rcc():
     """Locate a Qt6 rcc executable (or pyside6-rcc wrapper)."""
     try:
@@ -456,7 +471,7 @@ def _find_qt6_rcc():
         prefix / 'libexec' / 'rcc',
     ]
     for cand in candidates:
-        if cand.is_file():
+        if cand.is_file() and _is_qt6_rcc(cand):
             return str(cand), True
     exe_dir = Path(sys.executable).resolve().parent
     for name in ('pyside6-rcc.exe', 'pyside6-rcc'):

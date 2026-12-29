@@ -402,7 +402,7 @@ def test_main_explicit_discard_close(tmp_path, monkeypatch, slow):
     assert window.file_path == str(image_path)
     window.set_dirty()
     exited = []
-    monkeypatch.setattr(os, '_exit', lambda code: exited.append(code))
+    monkeypatch.setattr(labelImg, '_hard_exit', lambda code: exited.append(code))
     monkeypatch.setattr(window.inference_service, 'wait_for_done', lambda _ms: not slow)
     monkeypatch.setattr(app, 'exec', lambda: (window.close(), 0)[1])
     monkeypatch.setattr(labelImg, 'get_main_app', lambda _argv: (app, window))
@@ -419,7 +419,7 @@ def test_main_explicit_discard_close(tmp_path, monkeypatch, slow):
 def test_close_cancel_and_annotation_save_failure_stay_open_and_dirty(tmp_path, monkeypatch):
     image_path = _make_shutdown_image(tmp_path)
     exited = []
-    monkeypatch.setattr(os, '_exit', lambda code: exited.append(code))
+    monkeypatch.setattr(labelImg, '_hard_exit', lambda code: exited.append(code))
     app, window = get_main_app(['labelImg', str(image_path)])
     app.processEvents()
     assert window.file_path == str(image_path)
@@ -461,7 +461,7 @@ def test_close_settings_failure_rolls_back_before_slow_os_exit(tmp_path, monkeyp
     monkeypatch.setattr(window.settings, 'save', fail_save)
     monkeypatch.setattr(window.inference_service, 'wait_for_done',
                         lambda _ms: (events.append('wait_timeout'), False)[1])
-    monkeypatch.setattr(os, '_exit', lambda code: events.append(('os_exit', code)))
+    monkeypatch.setattr(labelImg, '_hard_exit', lambda code: events.append(('os_exit', code)))
     window.set_dirty()
     monkeypatch.setattr(app, 'exec', lambda: (window.close(), 0)[1])
     monkeypatch.setattr(labelImg, 'get_main_app', lambda _argv: (app, window))
@@ -499,7 +499,7 @@ def test_dirty_close_save_persists_annotation_and_settings_before_os_exit(tmp_pa
 
     monkeypatch.setattr(window, 'save_file', fake_save)
     monkeypatch.setattr(window.inference_service, 'wait_for_done', lambda _ms: False)
-    monkeypatch.setattr(os, '_exit', fake_exit)
+    monkeypatch.setattr(labelImg, '_hard_exit', fake_exit)
     monkeypatch.setattr(app, 'exec', lambda: (window.close(), 3)[1])
     monkeypatch.setattr(labelImg, 'get_main_app', lambda _argv: (app, window))
     monkeypatch.setattr(sys, 'argv', ['labelImg'])
@@ -531,7 +531,7 @@ def test_abnormal_dirty_exit_ordinary_shutdown_returns_nonzero_without_os_exit(
 
     exited = []
     monkeypatch.delenv('LABELIMG_SELF_TEST', raising=False)
-    monkeypatch.setattr(os, '_exit', lambda code: exited.append(code))
+    monkeypatch.setattr(labelImg, '_hard_exit', lambda code: exited.append(code))
     monkeypatch.setattr(labelImg, 'get_main_app', lambda _argv: (App(), Window()))
     monkeypatch.setattr(sys, 'argv', ['labelImg'])
 
@@ -583,7 +583,7 @@ def test_abnormal_dirty_exit_slow_shutdown_survives_bad_stderr_and_exits_nonzero
         monkeypatch.setattr(sys, 'stderr', RecordingStream())
     else:
         monkeypatch.setattr(sys, 'stderr', None if stderr_mode == 'none' else RaisingStream())
-    monkeypatch.setattr(os, '_exit', lambda code: (exited.append(code), events.append(('os_exit', code))))
+    monkeypatch.setattr(labelImg, '_hard_exit', lambda code: (exited.append(code), events.append(('os_exit', code))))
     monkeypatch.setattr(labelImg, 'get_main_app', lambda _argv: (App(), Window()))
     monkeypatch.setattr(sys, 'argv', ['labelImg'])
 

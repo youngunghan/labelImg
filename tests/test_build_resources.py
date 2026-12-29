@@ -330,6 +330,26 @@ def test_failed_pyrcc_preserves_output_and_leaves_no_tmp(tmp_path, monkeypatch):
     assert list(out.parent.glob('.resources-*.tmp')) == []
 
 
+def test_find_qt6_rcc_skips_qt5_binary(monkeypatch, tmp_path):
+    qt5_rcc = tmp_path / 'Library' / 'bin' / 'rcc.exe'
+    qt5_rcc.parent.mkdir(parents=True)
+    qt5_rcc.write_bytes(b'')
+    wrapper = tmp_path / 'pyside6-rcc'
+    wrapper.write_bytes(b'')
+    monkeypatch.setattr(build_resources.sys, 'exec_prefix', str(tmp_path))
+    monkeypatch.setattr(build_resources.sys, 'executable', str(tmp_path / 'python'))
+    monkeypatch.setattr(build_resources.shutil, 'which', lambda name: str(wrapper) if name == 'pyside6-rcc' else None)
+    import PySide6
+    fake_pkg = tmp_path / 'fake_pyside6'
+    fake_pkg.mkdir()
+    fake_init = fake_pkg / '__init__.py'
+    fake_init.write_text('', encoding='utf-8')
+    monkeypatch.setattr(PySide6, '__file__', str(fake_init))
+    monkeypatch.setattr(build_resources, '_is_qt6_rcc', lambda _p: False)
+    exe, is_raw = build_resources._find_qt6_rcc()
+    assert exe == str(wrapper) and is_raw is False
+
+
 @pytest.mark.skipif(not hasattr(os, 'mkfifo'), reason='POSIX mkfifo required')
 def test_posix_fifo_rejected_promptly_without_blocking(tmp_path):
     repo = tmp_path / 'repo'

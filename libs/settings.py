@@ -1,5 +1,7 @@
+import io
 import os
 import pickle
+import pickletools
 
 from libs.atomic_io import atomic_write_bytes
 
@@ -100,7 +102,13 @@ class Settings(object):
         try:
             if os.path.exists(self.path):
                 with open(self.path, 'rb') as f:
-                    loaded = _LegacyQtUnpickler(f).load()
+                    raw = f.read()
+                for op, _arg, _pos in pickletools.genops(raw):
+                    if op.name in ('EXT1', 'EXT2', 'EXT4'):
+                        raise pickle.UnpicklingError(
+                            'Refusing pickle extension opcode: %s' % op.name
+                        )
+                loaded = _LegacyQtUnpickler(io.BytesIO(raw)).load()
                 if not isinstance(loaded, dict):
                     print('Loading setting failed: expected dict, got %s' % type(loaded).__name__)
                     self.data = {}

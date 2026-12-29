@@ -60,3 +60,45 @@ def test_no_pyqt5_imports_in_runtime():
                     assert not alias.name.startswith('PyQt5'), path
             elif isinstance(node, ast.ImportFrom) and node.module:
                 assert not node.module.startswith('PyQt5'), path
+
+
+def test_fresh_interpreter_startup_blocks_pyqt5(tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    profile = tmp_path / 'profile'
+    profile.mkdir()
+    # Seed a legacy PyQt5-format settings file to exercise migration at startup.
+    import pickle
+    pkl = profile / '.labelImgSettings.pkl'
+    pkl.write_bytes(
+        b'\x80\x04}'
+        + pickle.dumps('window/size', protocol=4)[2:-1]
+        + b'csip\n_unpickle_type\n'
+        + pickle.dumps(('PyQt5.QtCore', 'QSize', (800, 600)), protocol=4)[2:-1]
+        + b'Rs.'
+    )
+    script = (
+        "import sys\n"
+        "class _BlockPyQt5:\n"
+        "    def find_spec(self, fullname, path, target=None):\n"
+        "        if fullname == 'PyQt5' or fullname.startswith('PyQt5.'):\n"
+        "            raise AssertionError('Blocked PyQt5 import: ' + fullname)\n"
+        "        return None\n"
+        "sys.meta_path.insert(0, _BlockPyQt5())\n"
+        "from PySide6.QtCore import QSize\n"
+        "from labelImg import get_main_app\n"
+        "app, win = get_main_app(['labelImg.py'])\n"
+        "assert win.size() == QSize(800, 600), win.size()\n"
+        "win.set_clean()\n"
+        "win.close()\n"
+        "assert not any(m == 'PyQt5' or m.startswith('PyQt5.') for m in sys.modules)\n"
+    )
+    env = dict(os.environ, QT_QPA_PLATFORM='offscreen', HOME=str(profile),
+               USERPROFILE=str(profile), APPDATA=str(profile), XDG_CONFIG_HOME=str(profile))
+    proc = subprocess.run(
+        [sys.executable, '-c', script],
+        cwd=str(ROOT), env=env, capture_output=True, text=True, timeout=30,
+    )
+    assert proc.returncode == 0, (proc.stdout, proc.stderr)

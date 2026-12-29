@@ -6488,6 +6488,26 @@ def _safe_flush_stdio():
             pass
 
 
+def _hard_exit(exit_code):
+    """Terminate immediately without running Python or DLL teardown.
+
+    On Windows, os._exit() invokes ExitProcess/DLL_PROCESS_DETACH, which can
+    stall and crash with 0xC0000005 under Qt6 when a worker thread is still
+    blocked. TerminateProcess avoids DLL teardown and returns exit_code directly.
+    """
+    code = int(exit_code)
+    if sys.platform == 'win32':
+        try:
+            import ctypes
+            k32 = ctypes.WinDLL('kernel32', use_last_error=True)
+            k32.GetCurrentProcess.restype = ctypes.c_void_p
+            k32.TerminateProcess.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+            k32.TerminateProcess(k32.GetCurrentProcess(), code & 0xFFFFFFFF)
+        except Exception:
+            pass
+    os._exit(code)
+
+
 def main():
     """construct main app and run it"""
     self_test_report = os.environ.get('LABELIMG_SELF_TEST')
@@ -6508,7 +6528,7 @@ def main():
     if not service.wait_for_done(5000):
         # Workers may still hold model or logging locks. Skip Python teardown
         # and Qt's unbounded QThreadPool destructor on this path.
-        os._exit(exit_code)
+        _hard_exit(exit_code)
     return exit_code
 
 if __name__ == '__main__':
