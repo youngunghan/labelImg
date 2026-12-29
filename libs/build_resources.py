@@ -284,6 +284,7 @@ def _resolve_qrc_rel_parts(qrc, repo_root):
 def _compute_digest(qrc_bytes, records):
     hasher = hashlib.sha256()
     meta = {
+        'qt_binding': 'PySide6',
         'qrc_sha256': hashlib.sha256(qrc_bytes).hexdigest(),
         'entries': records,
     }
@@ -376,7 +377,7 @@ def read_embedded_digest(output):
         text = Path(output).read_text(encoding='utf-8')
     except (OSError, UnicodeDecodeError):
         return None
-    if 'qt_resource_data' not in text:
+    if 'qt_resource_data' not in text or 'from PySide6 import QtCore' not in text or 'PyQt5' in text:
         return None
     for line in text.splitlines()[:5]:
         match = _DIGEST_RE.match(line.strip())

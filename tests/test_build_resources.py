@@ -350,6 +350,31 @@ def test_find_qt6_rcc_skips_qt5_binary(monkeypatch, tmp_path):
     assert exe == str(wrapper) and is_raw is False
 
 
+def test_upgrade_rebuilds_stale_pyqt5_resources_without_force(tmp_path):
+    repo, qrc, _icon, _strings = _make_sample_tree(tmp_path)
+    out = repo / 'libs' / 'resources.py'
+    out.parent.mkdir(parents=True)
+    current_digest = build_resources.compute_resources_digest(str(qrc), str(repo))
+    # Even if a legacy PyQt5 module carried the current digest string, skip_if_current must rebuild.
+    out.write_text(
+        '# -*- coding: utf-8 -*-\n'
+        f'{build_resources.DIGEST_PREFIX}{current_digest}\n'
+        'from PyQt5 import QtCore\n'
+        'qt_resource_data = b""\n',
+        encoding='utf-8',
+    )
+    assert build_resources.is_resources_up_to_date(str(qrc), str(out), str(repo)) is False
+    assert build_resources.compile_qt_resources(str(qrc), str(out), str(repo), skip_if_current=True) is True
+    text = out.read_text(encoding='utf-8')
+    assert 'from PySide6 import QtCore' in text and 'PyQt5' not in text
+    assert build_resources.compile_qt_resources(str(qrc), str(out), str(repo), skip_if_current=True) is False
+    # Binding key must also change the digest vs the legacy PyQt5 format.
+    import hashlib, json
+    digest, _, _, _ = build_resources._capture_snapshot(str(qrc), str(repo))
+    legacy_meta = {'qrc_sha256': hashlib.sha256(qrc.read_bytes()).hexdigest(), 'entries': []}
+    assert digest != hashlib.sha256(json.dumps(legacy_meta, separators=(',', ':')).encode('ascii')).hexdigest()
+
+
 @pytest.mark.skipif(not hasattr(os, 'mkfifo'), reason='POSIX mkfifo required')
 def test_posix_fifo_rejected_promptly_without_blocking(tmp_path):
     repo = tmp_path / 'repo'
