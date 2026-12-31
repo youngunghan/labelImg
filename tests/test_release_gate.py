@@ -1551,6 +1551,15 @@ def test_third_party_sources_bidirectional_parity():
     missing = sorted(seen_paths - disk_paths)
     assert not missing, f'SOURCES.tsv row(s) missing on disk: {missing}'
 
+    obsolete_prefixes = (
+        'third_party_licenses/PyQt5-5.15.11/',
+        'third_party_licenses/angle-qt5.15.2-bundled/',
+        'third_party_licenses/mesa-12.0.0-rc2/',
+        'third_party_licenses/qt5.15.2-',
+    )
+    obsolete_found = sorted(p for p in seen_paths if p.startswith(obsolete_prefixes))
+    assert not obsolete_found, f'Obsolete Qt5/PyQt5/ANGLE/Mesa-12 notice(s) still present: {obsolete_found}'
+
 
 def test_qt6_enumeration_manifest_and_release_helpers(tmp_path, monkeypatch):
     import hashlib
