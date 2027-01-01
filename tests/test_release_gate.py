@@ -2440,6 +2440,25 @@ def test_onedir_linux_inventory_options_base_library_and_data_provenance(tmp_pat
         monkeypatch.setattr(os, 'readlink', real_readlink)
         fake_bs_link.unlink()
 
+    # Symlink traversing a non-existent directory (missing/../...) must fail closed.
+    fake_miss_dir = internal / 'libmiss.so'
+    fake_miss_dir.write_bytes(b'placeholder')
+    try:
+        monkeypatch.setattr(
+            os, 'lstat',
+            lambda p: types.SimpleNamespace(st_mode=0o120777) if Path(p) == fake_miss_dir else real_lstat(p),
+        )
+        monkeypatch.setattr(
+            os, 'readlink',
+            lambda p: 'missing/../demo_pkg/mod.so' if Path(p) == fake_miss_dir else real_readlink(p),
+        )
+        with pytest.raises(mod.LinuxNoticeError, match='missing directory'):
+            mod.read_onedir_contents_with_sources(bundle)
+    finally:
+        monkeypatch.setattr(os, 'lstat', real_lstat)
+        monkeypatch.setattr(os, 'readlink', real_readlink)
+        fake_miss_dir.unlink()
+
     # Non-library data symlink without wheel/repo provenance must fail closed.
     fake_alias = internal / 'unmapped_alias.dat'
     fake_alias.write_bytes(b'placeholder')
@@ -2556,6 +2575,10 @@ def test_verify_publish_eligibility_guard(tmp_path):
     win_hold = _make_notices(tmp_path / 'win_hold.zip', 'Note: the public release-tag hold remains active.\n')
     win_empty = _make_notices(tmp_path / 'win_empty.zip', '')
     win_unrelated = _make_notices(tmp_path / 'win_unrelated.zip', 'Unrelated notice text.\n')
+    win_reserved = _make_notices(
+        tmp_path / 'win_reserved.zip',
+        "The phrase 'public release-tag hold lifted by repository owner' is reserved for future approval.\n",
+    )
     win_conflict = _make_notices(
         tmp_path / 'win_conflict.zip',
         'Public release-tag hold remains active. Public release-tag hold lifted by repository owner.\n',
@@ -2594,6 +2617,7 @@ def test_verify_publish_eligibility_guard(tmp_path):
     for bad_win, expected in (
         (win_empty, 'missing explicit owner release-hold lift'),
         (win_unrelated, 'missing explicit owner release-hold lift'),
+        (win_reserved, 'missing explicit owner release-hold lift'),
         (win_conflict, 'hold phrase is still active'),
     ):
         with pytest.raises(ValueError, match=expected):

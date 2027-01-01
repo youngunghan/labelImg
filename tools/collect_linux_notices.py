@@ -449,7 +449,15 @@ def _validate_archive_symlinks(
     *,
     all_dirs: Optional[set] = None,
 ) -> Dict[str, str]:
-    valid_dirs = set() if all_dirs is None else all_dirs
+    if all_dirs is None:
+        valid_dirs = set()
+        for entry in all_entries | set(symlinks):
+            parent = posixpath.dirname(entry)
+            while parent and parent not in ('.', '/'):
+                valid_dirs.add(parent)
+                parent = posixpath.dirname(parent)
+    else:
+        valid_dirs = all_dirs
     resolved_targets: Dict[str, str] = {}
     for link_name, raw_target in sorted(symlinks.items()):
         if link_name == 'base_library.zip' or link_name.endswith(('.py', '.pyc', '.pyo')):
@@ -460,11 +468,34 @@ def _validate_archive_symlinks(
         while True:
             if not target or '\x00' in target or '\\' in target:
                 raise LinuxNoticeError(f'unsafe archive symlink {link_name!r} -> {raw_target!r}')
-            norm_target = target
-            if norm_target.startswith('/') or (len(norm_target) >= 2 and norm_target[1] == ':'):
+            if target.startswith('/') or (len(target) >= 2 and target[1] == ':'):
                 raise LinuxNoticeError(f'unsafe archive symlink {link_name!r} -> {raw_target!r}')
-            joined = posixpath.normpath(posixpath.join(posixpath.dirname(cur), norm_target))
-            if joined in ('', '.', '..') or joined.startswith('../') or joined.startswith('/'):
+            cur_dir = posixpath.dirname(cur)
+            parts = target.split('/')
+            for idx, seg in enumerate(parts):
+                is_last = (idx == len(parts) - 1)
+                if seg in ('', '.'):
+                    continue
+                if seg == '..':
+                    if not cur_dir:
+                        raise LinuxNoticeError(f'unsafe archive symlink {link_name!r} -> {raw_target!r}')
+                    cur_dir = posixpath.dirname(cur_dir)
+                    continue
+                candidate = f'{cur_dir}/{seg}' if cur_dir else seg
+                if not is_last:
+                    if candidate not in valid_dirs:
+                        if candidate in symlinks:
+                            raise LinuxNoticeError(
+                                f'unsupported intermediate symlink {candidate!r} in {link_name!r} -> {raw_target!r}'
+                            )
+                        raise LinuxNoticeError(
+                            f'dangling archive symlink {link_name!r} -> {raw_target!r} (missing directory {candidate!r})'
+                        )
+                    cur_dir = candidate
+                else:
+                    cur_dir = candidate
+            joined = cur_dir
+            if not joined or joined in ('.', '..') or joined.startswith('../') or joined.startswith('/'):
                 raise LinuxNoticeError(f'unsafe archive symlink {link_name!r} -> {raw_target!r}')
             if joined in visited:
                 raise LinuxNoticeError(f'cyclic archive symlink {link_name!r} -> {raw_target!r}')

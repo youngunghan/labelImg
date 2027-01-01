@@ -1774,7 +1774,10 @@ jobs:
           SHA40_RE = re.compile(r'^[0-9a-f]{40}$')
           RELEASE_TAG_RE = re.compile(r'^[Vv][0-9A-Za-z._+-]+$')
           HOLD_PHRASE = 'public release-tag hold remains active'
-          HOLD_LIFT_PHRASE = 'public release-tag hold lifted by repository owner'
+          HOLD_LIFT_RE = re.compile(
+              r'^public release-tag hold lifted by repository owner youngunghan\.$',
+              re.MULTILINE | re.IGNORECASE,
+          )
 
           def verify_publish_eligibility(
               event_name, ref, sha, approved_tag, approved_sha,
@@ -1795,10 +1798,10 @@ jobs:
                   raise ValueError(f'Commit SHA {cur_sha!r} does not match APPROVED_RELEASE_SHA {app_sha!r}')
               for label, zip_path in (('windows', win_notices_zip), ('linux', linux_notices_zip)):
                   with ZipFile(Path(zip_path), 'r') as zf:
-                      notices_lower = zf.read('THIRD_PARTY_NOTICES.md').decode('utf-8').lower()
-                      if HOLD_PHRASE in notices_lower:
+                      notices_text = zf.read('THIRD_PARTY_NOTICES.md').decode('utf-8')
+                      if HOLD_PHRASE in notices_text.lower():
                           raise ValueError(f'{label}: release-tag hold phrase is still active in THIRD_PARTY_NOTICES.md')
-                      if HOLD_LIFT_PHRASE not in notices_lower:
+                      if len(HOLD_LIFT_RE.findall(notices_text)) != 1:
                           raise ValueError(f'{label}: missing explicit owner release-hold lift declaration in THIRD_PARTY_NOTICES.md')
                       idx = json.loads(zf.read('index.json').decode('utf-8'))
                       if idx.get('bundle_mode') != 'onedir':

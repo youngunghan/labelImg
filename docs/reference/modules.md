@@ -125,7 +125,7 @@
 | `libs/settings.py` (129줄) | `Settings` (`:75`) | dict → `~/.labelImgSettings.pkl` pickle 영속화. `save`/`load`/`get`/`reset` |
 | `libs/app_info.py` | `build_info_dialog_text` / `FORK_*_URL` | 포크 정보·버전·MIT/GPL v3/LGPL v3 고지 문자열 및 포크 Help URL 상수(최상위 Qt import 없음) |
 | `libs/stringBundle.py` (140줄) | `StringBundle` (`:82`) | 로케일별 i18n 문자열(빈 줄·`#` 주석 무시). `get_bundle()` 팩토리, `get_string(id)` |
-| `libs/msvc_runtime.py` (90줄) | `preload()` (`:54`) | Windows 소스 실행에서 PyQt5보다 먼저 System32의 현재 MSVC 런타임을 로드해 onnxruntime과의 DLL 버전 충돌을 방지 |
+| `libs/msvc_runtime.py` (90줄) | `preload()` (`:54`) | Windows 소스 실행에서 PySide6보다 먼저 System32의 현재 MSVC 런타임을 로드해 onnxruntime과의 DLL 버전 충돌을 방지 |
 | `libs/utils.py` (95줄) | 헬퍼 함수군 | `new_action`/`new_button`/`new_icon`/`add_actions`/`label_validator`/`generate_color_by_text`/`natural_sort`/`distance`/`format_shortcut`/`Struct`/`trimmed`(`text.strip()`, `labelDialog`에서 사용) |
 | `libs/constants.py` (29줄) | 상수 | `SETTING_*` 키(분류 카테고리 `SETTING_CLASSIFY_TARGETS`, ML-assist `SETTING_MODEL_BACKEND`/`SETTING_MODEL_PATH`/`SETTING_DECODER_MODEL_PATH`/`SETTING_CONF_THRESHOLD` `:25-28` 포함), `FORMAT_PASCALVOC/YOLO/CREATEML/COCO`(`FORMAT_COCO` 포크 추가 `:18`), `DEFAULT_ENCODING='utf-8'` → [settings.md](settings.md) |
 
@@ -148,14 +148,14 @@
 |---|---|
 | `tools/label_to_csv.py` (242줄) | `txt2csv`(`:17`)/`xml2csv`(`:87`)/CLI(`:149`) — VOC/YOLO → AutoML CSV. → [../how-to/export-to-csv.md](../how-to/export-to-csv.md) |
 | `tools/export_mobile_sam_onnx.py` (482줄, Phase 6) | 공식 MobileSAM `.pt` 체크포인트 크기·Git blob SHA-1 검증 후 동적 프롬프트 ONNX 인코더/디코더 쌍을 내보내는 독립 개발자 스크립트(`--verify` 지원, 런타임 의존성 없음) |
-| `tools/collect_linux_notices.py` (1702줄) | Linux PyInstaller `onedir`/CArchive 검사(`CArchiveReader.options`, `_internal/`, `base_library.zip` 검증), 고정 런타임 패키지·Qt 6.9.2·ICU 73.2 라이선스 수집, `module_owners`/`cpython_binary_hashes`, 시스템 `.so`의 `dpkg -S` copyright 매핑 및 `index.json` 출처 검증 |
+| `tools/collect_linux_notices.py` (1733줄) | Linux PyInstaller `onedir`/CArchive 검사(`CArchiveReader.options`, `_internal/`, `base_library.zip` 검증), 고정 런타임 패키지·Qt 6.9.2·ICU 73.2 라이선스 수집, `module_owners`/`cpython_binary_hashes`, 시스템 `.so`의 `dpkg -S` copyright 매핑 및 `index.json` 출처 검증 |
 | `tools/release_checksums.py` | `write` / `verify` — 릴리스 산출물(`labelImg-windows-x86_64.zip`, `labelImg-third-party-notices.zip`, Linux tarball/notices, Python wheel/sdist)의 소문자 SHA-256 체크섬 생성·검증 |
 | `tools/select_msvc_redist.py` | `vswhere.exe` 전용 Visual Studio x64 MSVC Redistributable(`>= 14.40`, `System32` 폴백 없음) 비파괴 선택·검증 및 `LABELIMG_MSVC_SOURCE_HASHES` SHA-256 내보내기 |
 | `tools/finalize_icon_and_cleanup.py` | MIT `resources/icons/app.svg` → `app.png`/`app.icns` 렌더링 및 휴면 `sqlite3.h`/`SOURCES.tsv` 정리(`--dry-run`/`--check`) |
-| `Makefile` | `qt5py3`(`python -m libs.build_resources`)·`testpy3`(pytest)·`clean`(저장소 내부 산출물만 삭제) |
+| `Makefile` | `qt6py3`(`python -m libs.build_resources`)·`testpy3`(pytest)·`clean`(저장소 내부 산출물만 삭제) |
 | `libs/self_test.py` | `probe_qt_imports(report_path)` 및 `run_self_test(report_path, get_main_app, bundled_class_file)` — Qt 모듈 누락 탐지, `qt_version`/`loaded_qt_libs`(`path`+`sha256`), Qt 리소스/창/문자열/이미지 열기/클래스 파일/ONNX smoke 검사. 번들 모델 파일은 onnxruntime의 `datasets/mul_1.onnx` 경로에서 찾고, 누락은 `error:`로 기록한다 |
 | `libs/build_resources.py` | `compile_qt_resources(qrc, output, repo_root, *, skip_if_current=False)` 및 `python -m libs.build_resources` CLI — QRC·리소스 파일 SHA-256 스탬프 컴파일러(격리 스테이징·엄격 QRC 검증) |
-| `setup.py` | PyPI 패키징. `REQUIRES_PYTHON='>=3.8'`(`[ai]`의 ONNX Runtime wheel 지원 범위, `setup.py:15-18`). 필수 의존성은 `pyqt5!=5.15.12,!=5.15.13`, `lxml`(`setup.py:19`). 선택 extra는 `EXTRA_DEP={'ai': ['onnxruntime>=1.15', 'numpy']}`(`setup.py:27-29`). 이 포크의 extra는 로컬 체크아웃에서 `pip install -e ".[ai]"`로 설치한다. 진입점 `labelImg.labelImg:main` |
+| `setup.py` | PyPI 패키징. `REQUIRES_PYTHON='>=3.8'`(`[ai]`의 ONNX Runtime wheel 지원 범위, `setup.py:15-18`). 필수 의존성은 `PySide6>=6.5`, `lxml`(`setup.py:19`; 릴리스 고정은 `PySide6-Essentials==6.9.2`). 선택 extra는 `EXTRA_DEP={'ai': ['onnxruntime>=1.15', 'numpy']}`(`setup.py:27-29`). 이 포크의 extra는 로컬 체크아웃에서 `pip install -e ".[ai]"`로 설치한다. 진입점 `labelImg.labelImg:main` |
 | `resources.qrc` | 아이콘 + `strings*.properties`(en/zh-TW/zh-CN/ja-JP/ko-KR) 매니페스트 |
 | `libs/__init__.py` | 버전 `1.8.6+fork.15` |
 | `data/models/README.md` (포크) | AI 백엔드용 `.onnx` 안내. **모델 가중치는 번들되지 않음**(Ultralytics YOLOv5/v8 가중치는 AGPL-3.0이라 MIT 앱과 라이선스 충돌) — 사용자가 직접 `.onnx`를 공급. YOLOX(Apache-2.0) 등 permissive 대안 소개 |

@@ -343,9 +343,13 @@ def test_third_party_notices_and_readme_disclosures():
         assert required in notices, f'Missing disclosure in THIRD_PARTY_NOTICES.md: {required}'
     notices_lower = notices.lower()
     hold_active = 'public release-tag hold remains active' in notices_lower
-    hold_lifted = 'public release-tag hold lifted by repository owner' in notices_lower
+    hold_lifted = len(re.findall(
+        r'^public release-tag hold lifted by repository owner youngunghan\.$',
+        notices,
+        re.MULTILINE | re.IGNORECASE,
+    )) == 1
     assert hold_active != hold_lifted, (
-        'THIRD_PARTY_NOTICES.md must declare either an active hold or explicit owner hold-lift'
+        'THIRD_PARTY_NOTICES.md must declare either an active hold or a standalone owner hold-lift line'
     )
     assert '--clean-pyqt5' not in notices
     assert 'still pending' not in notices.lower()
