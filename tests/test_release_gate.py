@@ -2331,6 +2331,33 @@ def test_onedir_linux_inventory_options_base_library_and_data_provenance(tmp_pat
         with pytest.raises(mod.LinuxNoticeError, match='unexpected base_library.zip inside onedir launcher CArchive'):
             mod.read_onedir_contents_with_sources(bundle)
 
+    # Launcher binary colliding with _internal binary must fail closed.
+    _install_fake_reader(toc={'demo_pkg/mod.so': (0, 0, 0, 0, 'b')})
+    with pytest.raises(mod.LinuxNoticeError, match='duplicate binary entry across launcher and _internal'):
+        mod.read_onedir_contents_with_sources(bundle)
+
+    # Launcher data colliding with non-library symlink under _internal must fail closed.
+    _install_fake_reader(toc={'launcher_only.dat': (0, 0, 0, 0, 'x')})
+    real_lstat = os.lstat
+    real_readlink = os.readlink
+    collide_link = internal / 'launcher_only.dat'
+    collide_link.write_bytes(b'placeholder')
+    try:
+        monkeypatch.setattr(
+            os, 'lstat',
+            lambda p: types.SimpleNamespace(st_mode=0o120777) if Path(p) == collide_link else real_lstat(p),
+        )
+        monkeypatch.setattr(
+            os, 'readlink',
+            lambda p: 'demo_pkg/asset.dat' if Path(p) == collide_link else real_readlink(p),
+        )
+        with pytest.raises(mod.LinuxNoticeError, match='duplicate data entry across launcher and symlink'):
+            mod.read_onedir_contents_with_sources(bundle)
+    finally:
+        monkeypatch.setattr(os, 'lstat', real_lstat)
+        monkeypatch.setattr(os, 'readlink', real_readlink)
+        collide_link.unlink()
+
     # Unmapped non-Python data entry embedded in launcher CArchive must fail closed.
     _install_fake_reader(toc={'extra.dat': (0, 0, 0, 0, 'x')})
     with pytest.raises(mod.LinuxNoticeError, match='unmapped onedir data file: extra.dat'):

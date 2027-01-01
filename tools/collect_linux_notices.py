@@ -738,13 +738,15 @@ def read_onedir_contents_with_sources(
                 for mod in base_mods:
                     record_module(mod, 'base_library.zip')
             elif data.startswith(b'\x7fELF') or is_shared_library_name(norm_f):
+                if norm_f in binary_hashes or norm_f in data_hashes:
+                    raise LinuxNoticeError(f'duplicate binary entry across launcher and _internal: {norm_f!r}')
                 binaries_set.add(norm_f)
                 internal_binaries.add(norm_f)
                 binary_hashes[norm_f] = digest
             elif norm_f.endswith(('.py', '.pyc', '.pyo')):
                 record_module(_module_name_from_carchive_entry(norm_f), 'onedir-py-data')
             else:
-                if norm_f in data_hashes:
+                if norm_f in data_hashes or norm_f in binary_hashes:
                     raise LinuxNoticeError(f'duplicate data entry across launcher and _internal: {norm_f!r}')
                 data_hashes[norm_f] = digest
 
@@ -758,6 +760,8 @@ def read_onedir_contents_with_sources(
         if resolved in all_dirs:
             raise LinuxNoticeError(f'unexpected directory symlink in _internal: {link_name!r} -> {resolved!r}')
         if not is_shared_library_name(link_name):
+            if link_name in data_hashes or link_name in binary_hashes:
+                raise LinuxNoticeError(f'duplicate data entry across launcher and symlink: {link_name!r}')
             if resolved in data_hashes:
                 data_hashes[link_name] = data_hashes[resolved]
             elif resolved in binary_hashes:
