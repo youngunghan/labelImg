@@ -241,6 +241,7 @@ jobs:
           import posixpath
           import re
           import stat
+          import struct
           import subprocess
           import sys
           import sysconfig
@@ -434,6 +435,75 @@ jobs:
                   raise ValueError(f'corrupt base_library.zip: {exc}') from exc
               return modules, hashlib.sha256(data).hexdigest()
 
+          def _read_raw_carchive_toc(binary_path):
+              cookie_magic = b'MEI\x0c\x0b\x0a\x0b\x0e'
+              cookie_fmt = '!8sIIII64s'
+              cookie_len = struct.calcsize(cookie_fmt)
+              toc_fmt = '!IIIIBc'
+              toc_len = struct.calcsize(toc_fmt)
+              with open(binary_path, 'rb') as fp:
+                  fp.seek(0, os.SEEK_END)
+                  end_pos = fp.tell()
+                  cookie_start = -1
+                  while end_pos >= len(cookie_magic):
+                      start_pos = max(end_pos - 8192, 0)
+                      chunk_size = end_pos - start_pos
+                      if chunk_size < len(cookie_magic):
+                          break
+                      fp.seek(start_pos, os.SEEK_SET)
+                      buf = fp.read(chunk_size)
+                      pos = buf.rfind(cookie_magic)
+                      if pos != -1:
+                          cookie_start = start_pos + pos
+                          break
+                      end_pos = start_pos + len(cookie_magic) - 1
+                  if cookie_start == -1:
+                      raise ValueError(f'Missing PyInstaller CArchive cookie in {binary_path}')
+                  fp.seek(cookie_start, os.SEEK_SET)
+                  cookie_data = fp.read(cookie_len)
+                  if len(cookie_data) != cookie_len:
+                      raise ValueError(f'Truncated PyInstaller CArchive cookie in {binary_path}')
+                  magic, archive_length, toc_offset, toc_length, _pyvers, pylib_name = struct.unpack(
+                      cookie_fmt, cookie_data,
+                  )
+                  if magic != cookie_magic or archive_length < cookie_len:
+                      raise ValueError(f'Invalid PyInstaller CArchive cookie in {binary_path}')
+                  start_offset = (cookie_start + cookie_len) - archive_length
+                  if start_offset < 0 or toc_offset + toc_length > archive_length - cookie_len:
+                      raise ValueError(f'Out-of-bounds PyInstaller CArchive TOC in {binary_path}')
+                  if not pylib_name.rstrip(b'\x00'):
+                      raise ValueError(f'Missing Python shared library name in CArchive cookie: {binary_path}')
+                  fp.seek(start_offset + toc_offset, os.SEEK_SET)
+                  toc_data = fp.read(toc_length)
+                  if len(toc_data) != toc_length:
+                      raise ValueError(f'Truncated PyInstaller CArchive TOC in {binary_path}')
+              raw_options = []
+              raw_entries = []
+              cur_pos = 0
+              while cur_pos < len(toc_data):
+                  if cur_pos + toc_len > len(toc_data):
+                      raise ValueError(f'Truncated PyInstaller CArchive TOC entry header in {binary_path}')
+                  entry_length, _entry_offset, _data_len, _uncomp_len, _comp_flag, typecode_b = struct.unpack(
+                      toc_fmt, toc_data[cur_pos:cur_pos + toc_len],
+                  )
+                  if entry_length < toc_len or cur_pos + entry_length > len(toc_data):
+                      raise ValueError(f'Invalid PyInstaller CArchive TOC entry length in {binary_path}')
+                  raw_name_bytes = toc_data[cur_pos + toc_len:cur_pos + entry_length]
+                  cur_pos += entry_length
+                  stripped = raw_name_bytes.rstrip(b'\x00')
+                  if not stripped or b'\x00' in stripped:
+                      raise ValueError(f'Invalid or NUL-containing CArchive TOC entry name in {binary_path}')
+                  try:
+                      name = stripped.decode('utf-8')
+                      tc = typecode_b.decode('ascii')
+                  except UnicodeDecodeError as exc:
+                      raise ValueError(f'Invalid CArchive TOC entry encoding in {binary_path}: {exc}') from exc
+                  if tc == 'o':
+                      raw_options.append(name)
+                  else:
+                      raw_entries.append((name, tc))
+              return raw_options, raw_entries
+
           def inventory_with_sources(bundle_dir):
               from PyInstaller.archive.readers import CArchiveReader
 
@@ -460,12 +530,33 @@ jobs:
 
               # This reads the launcher CArchive and PYZ plus external _internal/ files.
               archive = CArchiveReader(str(exe))
+              raw_options, raw_entries = _read_raw_carchive_toc(exe)
               actual_options = list(getattr(archive, 'options', ()))
               expected_options = ['pyi-contents-directory _internal']
-              if actual_options != expected_options:
+              if raw_options != expected_options or actual_options != expected_options:
                   raise ValueError(
-                      f'Unexpected CArchive options: {actual_options!r} (expected {expected_options!r})'
+                      f'Unexpected CArchive options: raw={raw_options!r}, reader={actual_options!r} '
+                      f'(expected {expected_options!r})'
                   )
+              allowed_launcher_typecodes = frozenset({'m', 'M', 's', 'z'})
+              seen_raw_names = set()
+              seen_raw_paths_cf = set()
+              raw_map = {}
+              for raw_name, raw_tc in raw_entries:
+                  raw_path = raw_name.replace('\\', '/')
+                  if raw_path.casefold() == 'base_library.zip':
+                      raise ValueError(f'Unexpected base_library.zip inside onedir launcher CArchive: {raw_path!r}')
+                  if raw_tc not in allowed_launcher_typecodes:
+                      raise ValueError(
+                          f'Unexpected extractable/disallowed CArchive entry in onedir launcher: '
+                          f'{raw_path!r} (typecode={raw_tc!r})'
+                      )
+                  raw_cf = raw_path.casefold()
+                  if raw_name in seen_raw_names or raw_cf in seen_raw_paths_cf:
+                      raise ValueError(f'Duplicate raw CArchive TOC entry in onedir launcher: {raw_path!r}')
+                  seen_raw_names.add(raw_name)
+                  seen_raw_paths_cf.add(raw_cf)
+                  raw_map[raw_name] = raw_tc
               core_hooks = {
                   file.stem for file in metadata.files('pyinstaller') or ()
                   if file.parent.name == 'rthooks'
@@ -481,12 +572,13 @@ jobs:
                   if mod_name:
                       module_sources.setdefault(mod_name, set()).add(source_kind)
 
-              allowed_launcher_typecodes = frozenset({'m', 'M', 's', 'z'})
               for name, (*_, typecode) in archive.toc.items():
                   path = name.replace('\\', '/')
                   tc = typecode.decode('ascii', errors='replace') if isinstance(typecode, bytes) else str(typecode)
                   if tc == 'o':
                       raise ValueError(f'Unexpected CArchive option entry in toc: {path!r}')
+                  if name not in raw_map or raw_map[name] != tc:
+                      raise ValueError(f'CArchiveReader.toc mismatch with raw CArchive TOC: {path!r}')
                   if path.casefold() == 'base_library.zip':
                       raise ValueError(f'Unexpected base_library.zip inside onedir launcher CArchive: {path!r}')
                   if tc not in allowed_launcher_typecodes:
@@ -510,6 +602,9 @@ jobs:
                       mod = _module_from_path(path)
                       entries.add(module_path(mod))
                       record_mod(mod, 'carchive-module')
+
+              if len(archive.toc) != len(raw_map):
+                  raise ValueError('CArchiveReader.toc mismatch with raw CArchive TOC')
 
               for dirpath, dirnames, filenames in os.walk(
                   internal_dir, followlinks=False, onerror=_raise_walk_error,

@@ -455,6 +455,7 @@ def _extract_release_provenance_helpers():
         'posixpath': __import__('posixpath'),
         'csv': __import__('csv'),
         'stat': __import__('stat'),
+        'struct': __import__('struct'),
         'types': __import__('types'),
         'zlib': __import__('zlib'),
         'Path': Path,
@@ -468,7 +469,7 @@ def _extract_release_provenance_helpers():
         'CORE_MSVC_DLLS', 'resolve_release_ref', 'expand_and_validate_urls',
         'module_path', '_module_from_path', 'pe_details', '_raise_walk_error',
         '_is_symlink_or_reparse_stat', '_normalize_zip_member_path',
-        '_inspect_base_library_zip', 'inventory_with_sources',
+        '_inspect_base_library_zip', '_read_raw_carchive_toc', 'inventory_with_sources',
         'mesa_static_components', 'qt_static_components',
         'verify_msvc_source_hashes', 'collect_module_owners',
     }
@@ -1095,6 +1096,28 @@ def test_build_dist_wheel_smoke_test_runs_real_entrypoint():
     assert "d['frozen'] is False" in build_dist
 
 
+def _make_synthetic_carchive(records=(), options=(), *, pylib_name=b'python312.dll', stub=b'STUB'):
+    """Build valid PyInstaller 6 CArchive binary bytes with raw TOC records (duplicates allowed)."""
+    toc_fmt = '!IIIIBc'
+    toc_len = struct.calcsize(toc_fmt)
+    toc_parts = []
+    all_records = [(opt, 'o') for opt in options] + list(records)
+    for name, tc in all_records:
+        raw_name = name if isinstance(name, (bytes, bytearray)) else name.encode('utf-8')
+        raw_tc = tc if isinstance(tc, bytes) else tc.encode('ascii')
+        name_with_nul = bytes(raw_name) + b'\x00'
+        entry_len = ((toc_len + len(name_with_nul) + 15) // 16) * 16
+        padded = name_with_nul.ljust(entry_len - toc_len, b'\x00')
+        toc_parts.append(struct.pack(toc_fmt, entry_len, 0, 0, 0, 0, raw_tc) + padded)
+    toc_data = b''.join(toc_parts)
+    cookie_magic = b'MEI\x0c\x0b\x0a\x0b\x0e'
+    cookie_fmt = '!8sIIII64s'
+    cookie_len = struct.calcsize(cookie_fmt)
+    archive_len = len(toc_data) + cookie_len
+    cookie = struct.pack(cookie_fmt, cookie_magic, archive_len, 0, len(toc_data), 312, pylib_name)
+    return stub + toc_data + cookie
+
+
 def test_read_carchive_contents_captures_elf_and_so_data_entries(tmp_path, monkeypatch):
     import hashlib
     import sys
@@ -1134,7 +1157,11 @@ def test_read_carchive_contents_captures_elf_and_so_data_entries(tmp_path, monke
     monkeypatch.setitem(sys.modules, 'PyInstaller.archive', fake_archive)
     monkeypatch.setitem(sys.modules, 'PyInstaller.archive.readers', fake_readers)
 
-    binaries, modules, hashes = mod.read_carchive_contents(tmp_path / 'dummy-bin')
+    dummy_bin = tmp_path / 'dummy-bin'
+    dummy_bin.write_bytes(_make_synthetic_carchive(
+        records=[(name, entry[4]) for name, entry in _FakeCArchiveReader.toc.items()],
+    ))
+    binaries, modules, hashes = mod.read_carchive_contents(dummy_bin)
     assert binaries == ['data/hidden-elf', 'nested/libfake.so.1']
     assert modules == ['flatbuffers.builder', 'mystery_mod']
     assert hashes == {
@@ -1166,7 +1193,11 @@ def test_read_carchive_contents_validates_symlinks(tmp_path, monkeypatch):
         monkeypatch.setitem(sys.modules, 'PyInstaller', fake_pyinstaller)
         monkeypatch.setitem(sys.modules, 'PyInstaller.archive', fake_archive)
         monkeypatch.setitem(sys.modules, 'PyInstaller.archive.readers', fake_readers)
-        return mod.read_carchive_contents(tmp_path / 'dummy-bin')
+        dummy_bin = tmp_path / 'dummy-bin'
+        dummy_bin.write_bytes(_make_synthetic_carchive(
+            records=[(name, entry[4]) for name, entry in toc.items()],
+        ))
+        return mod.read_carchive_contents(dummy_bin)
 
     # Valid in-archive symlink resolves to bundled .so without hashing target path string.
     binaries, _modules, hashes = _run_with_toc(
@@ -1250,7 +1281,12 @@ def test_read_carchive_contents_scans_scripts_and_base_library(tmp_path, monkeyp
         monkeypatch.setitem(sys.modules, 'PyInstaller', fake_pyinstaller)
         monkeypatch.setitem(sys.modules, 'PyInstaller.archive', fake_archive)
         monkeypatch.setitem(sys.modules, 'PyInstaller.archive.readers', fake_readers)
-        return mod.read_carchive_contents(tmp_path / 'dummy-bin')
+        dummy_bin = tmp_path / 'dummy-bin'
+        dummy_bin.write_bytes(_make_synthetic_carchive(
+            records=[(name, entry[4]) for name, entry in toc.items()],
+            options=options,
+        ))
+        return mod.read_carchive_contents(dummy_bin)
 
     _bins, mods, _hashes = _run_toc(
         {
@@ -1337,6 +1373,25 @@ def test_read_carchive_contents_scans_scripts_and_base_library(tmp_path, monkeyp
     assert 'unmapped bundled Python module: rogue_third_party' in msg
     assert 'unmapped bundled Python module: labelImg' not in msg
     assert 'unmapped bundled Python module: json' not in msg
+
+    # Duplicate raw TOC name with disallowed first entry + allowed second entry fails closed even when dict collapses.
+    class _FakeCollapsedReader:
+        def __init__(self, _path):
+            self.toc = {'shadow.so': (0, 0, 0, 0, 's', 'shadow.so')}
+            self.options = []
+
+        def extract(self, _name):
+            return b''
+
+    fake_readers = types.ModuleType('PyInstaller.archive.readers')
+    fake_readers.CArchiveReader = _FakeCollapsedReader
+    monkeypatch.setitem(sys.modules, 'PyInstaller', types.ModuleType('PyInstaller'))
+    monkeypatch.setitem(sys.modules, 'PyInstaller.archive', types.ModuleType('PyInstaller.archive'))
+    monkeypatch.setitem(sys.modules, 'PyInstaller.archive.readers', fake_readers)
+    dup_bin = tmp_path / 'dup-onefile'
+    dup_bin.write_bytes(_make_synthetic_carchive(records=[('shadow.so', 'b'), ('shadow.so', 's')]))
+    with pytest.raises(mod.LinuxNoticeError, match='duplicate raw CArchive TOC entry'):
+        mod.read_carchive_contents(dup_bin)
 
 
 def test_collect_linux_notices_ubuntu24_fixes(tmp_path, monkeypatch):
@@ -2033,15 +2088,30 @@ def test_onedir_windows_inventory_options_base_library_and_guards(tmp_path, monk
     (internal / 'base_library.zip').write_bytes(base_bytes)
     (internal / 'extra_mod.py').write_text('x = 1\n', encoding='utf-8')
 
-    def _install_fake_reader(toc=None, options=None, pyz_mods=()):
+    def _install_fake_reader(toc=None, options=None, pyz_mods=(), *, raw_records=None, raw_bytes=None):
+        eff_toc = {} if toc is None else toc
+        eff_opts = ['pyi-contents-directory _internal'] if options is None else list(options)
+        if raw_bytes is not None:
+            (bundle / 'labelImg.exe').write_bytes(raw_bytes)
+        else:
+            if raw_records is None:
+                raw_records = [
+                    (
+                        n,
+                        e[4].decode('ascii') if isinstance(e[4], bytes) else str(e[4]),
+                    )
+                    for n, e in eff_toc.items()
+                ]
+            (bundle / 'labelImg.exe').write_bytes(_make_synthetic_carchive(records=raw_records, options=eff_opts))
+
         class _FakePYZ:
             def __init__(self):
                 self.toc = dict.fromkeys(pyz_mods, (0, 0, 0))
 
         class _FakeCArchive:
             def __init__(self, _path):
-                self.toc = {} if toc is None else toc
-                self.options = ['pyi-contents-directory _internal'] if options is None else list(options)
+                self.toc = eff_toc
+                self.options = eff_opts
 
             def extract(self, _name):
                 return b''
@@ -2085,8 +2155,45 @@ def test_onedir_windows_inventory_options_base_library_and_guards(tmp_path, monk
             inv_fn(bundle)
 
     # Defense-in-depth: typecode 'o' inside toc must also fail closed.
-    _install_fake_reader(toc={'pyi-runtime-tmpdir /tmp': (0, 0, 0, 0, 'o')})
+    _install_fake_reader(toc={'pyi-runtime-tmpdir /tmp': (0, 0, 0, 0, 'o')}, raw_records=[])
     with pytest.raises(ValueError, match='option entry in toc'):
+        inv_fn(bundle)
+
+    # Duplicate raw TOC name with disallowed first entry + allowed second entry must fail closed
+    # even when CArchiveReader.toc dict collapses to the allowed second entry.
+    for raw_pair, collapsed_name, collapsed_tc in (
+        ([('shadow.dll', 'b'), ('shadow.dll', 's')], 'shadow.dll', 's'),
+        ([('shadow.dat', 'x'), ('shadow.dat', 'm')], 'shadow.dat', 'm'),
+    ):
+        _install_fake_reader(
+            toc={collapsed_name: (0, 0, 0, 0, collapsed_tc)},
+            raw_records=raw_pair,
+        )
+        with pytest.raises(ValueError, match='Unexpected extractable/disallowed CArchive entry in onedir launcher'):
+            inv_fn(bundle)
+
+    # Duplicate raw TOC name with two allowed entries must also fail closed.
+    _install_fake_reader(
+        toc={'dup_mod': (0, 0, 0, 0, 'm')},
+        raw_records=[('dup_mod', 's'), ('dup_mod', 'm')],
+    )
+    with pytest.raises(ValueError, match='Duplicate raw CArchive TOC entry'):
+        inv_fn(bundle)
+
+    # Malformed raw CArchive (missing cookie, embedded NUL in name, truncated TOC entry) must fail closed.
+    _install_fake_reader(raw_bytes=b'NOT_A_PYINSTALLER_ARCHIVE')
+    with pytest.raises(ValueError, match='Missing PyInstaller CArchive cookie'):
+        inv_fn(bundle)
+    _install_fake_reader(
+        toc={'good': (0, 0, 0, 0, 's')},
+        raw_records=[(b'good\x00evil', 's')],
+    )
+    with pytest.raises(ValueError, match='NUL-containing CArchive TOC entry name'):
+        inv_fn(bundle)
+    trunc_toc = struct.pack('!IIIIBc', 64, 0, 0, 0, 0, b's') + b'x' * 10
+    trunc_cookie = struct.pack('!8sIIII64s', b'MEI\x0c\x0b\x0a\x0b\x0e', len(trunc_toc) + 88, 0, len(trunc_toc), 312, b'python312.dll')
+    _install_fake_reader(raw_bytes=b'STUB' + trunc_toc + trunc_cookie)
+    with pytest.raises(ValueError, match='Invalid PyInstaller CArchive TOC entry length'):
         inv_fn(bundle)
 
     # Disallowed/extractable CArchive entries inside onedir launcher must fail closed.
@@ -2260,15 +2367,30 @@ def test_onedir_linux_inventory_options_base_library_and_data_provenance(tmp_pat
     base_bytes = _make_base_library_zip(['json/__init__.pyc'])
     (internal / 'base_library.zip').write_bytes(base_bytes)
 
-    def _install_fake_reader(toc=None, options=None, pyz_mods=()):
+    def _install_fake_reader(toc=None, options=None, pyz_mods=(), *, raw_records=None, raw_bytes=None):
+        eff_toc = {} if toc is None else toc
+        eff_opts = ['pyi-contents-directory _internal'] if options is None else list(options)
+        if raw_bytes is not None:
+            launcher.write_bytes(raw_bytes)
+        else:
+            if raw_records is None:
+                raw_records = [
+                    (
+                        n,
+                        e[4].decode('ascii') if isinstance(e[4], bytes) else str(e[4]),
+                    )
+                    for n, e in eff_toc.items()
+                ]
+            launcher.write_bytes(_make_synthetic_carchive(records=raw_records, options=eff_opts))
+
         class _FakePYZ:
             def __init__(self):
                 self.toc = dict.fromkeys(pyz_mods, (0, 0, 0))
 
         class _FakeCArchive:
             def __init__(self, _path):
-                self.toc = {} if toc is None else toc
-                self.options = ['pyi-contents-directory _internal'] if options is None else list(options)
+                self.toc = eff_toc
+                self.options = eff_opts
 
             def extract(self, _name):
                 return b''
@@ -2345,8 +2467,45 @@ def test_onedir_linux_inventory_options_base_library_and_data_provenance(tmp_pat
             mod.read_onedir_contents_with_sources(bundle)
 
     # Defense-in-depth: typecode 'o' inside toc must also fail closed.
-    _install_fake_reader(toc={'pyi-runtime-tmpdir /tmp': (0, 0, 0, 0, 'o')})
+    _install_fake_reader(toc={'pyi-runtime-tmpdir /tmp': (0, 0, 0, 0, 'o')}, raw_records=[])
     with pytest.raises(mod.LinuxNoticeError, match='option entry in toc'):
+        mod.read_onedir_contents_with_sources(bundle)
+
+    # Duplicate raw TOC name with disallowed first entry + allowed second entry must fail closed
+    # even when CArchiveReader.toc dict collapses to the allowed second entry.
+    for raw_pair, collapsed_name, collapsed_tc in (
+        ([('shadow.so', 'b'), ('shadow.so', 's')], 'shadow.so', 's'),
+        ([('shadow.dat', 'x'), ('shadow.dat', 'm')], 'shadow.dat', 'm'),
+    ):
+        _install_fake_reader(
+            toc={collapsed_name: (0, 0, 0, 0, collapsed_tc)},
+            raw_records=raw_pair,
+        )
+        with pytest.raises(mod.LinuxNoticeError, match='unexpected extractable/disallowed CArchive entry in onedir launcher'):
+            mod.read_onedir_contents_with_sources(bundle)
+
+    # Duplicate raw TOC name with two allowed entries must also fail closed.
+    _install_fake_reader(
+        toc={'dup_mod': (0, 0, 0, 0, 'm')},
+        raw_records=[('dup_mod', 's'), ('dup_mod', 'm')],
+    )
+    with pytest.raises(mod.LinuxNoticeError, match='duplicate raw CArchive TOC entry'):
+        mod.read_onedir_contents_with_sources(bundle)
+
+    # Malformed raw CArchive (missing cookie, embedded NUL in name, truncated TOC entry) must fail closed.
+    _install_fake_reader(raw_bytes=b'NOT_A_PYINSTALLER_ARCHIVE')
+    with pytest.raises(mod.LinuxNoticeError, match='missing PyInstaller CArchive cookie'):
+        mod.read_onedir_contents_with_sources(bundle)
+    _install_fake_reader(
+        toc={'good': (0, 0, 0, 0, 's')},
+        raw_records=[(b'good\x00evil', 's')],
+    )
+    with pytest.raises(mod.LinuxNoticeError, match='NUL-containing CArchive TOC entry name'):
+        mod.read_onedir_contents_with_sources(bundle)
+    trunc_toc = struct.pack('!IIIIBc', 64, 0, 0, 0, 0, b's') + b'x' * 10
+    trunc_cookie = struct.pack('!8sIIII64s', b'MEI\x0c\x0b\x0a\x0b\x0e', len(trunc_toc) + 88, 0, len(trunc_toc), 312, b'libpython3.12.so.1.0')
+    _install_fake_reader(raw_bytes=b'STUB' + trunc_toc + trunc_cookie)
+    with pytest.raises(mod.LinuxNoticeError, match='invalid PyInstaller CArchive TOC entry length'):
         mod.read_onedir_contents_with_sources(bundle)
 
     # Unmapped non-binary _internal data file must fail closed.

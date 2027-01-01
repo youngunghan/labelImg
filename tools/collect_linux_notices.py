@@ -30,6 +30,7 @@ from pathlib import Path
 import posixpath
 import re
 import stat
+import struct
 import subprocess
 import sys
 import sysconfig
@@ -518,6 +519,77 @@ def _validate_archive_symlinks(
 ONEDIR_LAUNCHER_ALLOWED_TYPECODES = frozenset({'m', 'M', 's', 'z'})
 
 
+def _read_raw_carchive_toc(binary_path: Path) -> Tuple[List[str], List[Tuple[str, str]]]:
+    """Parse raw PyInstaller CArchive TOC records before dict deduplication."""
+    cookie_magic = b'MEI\x0c\x0b\x0a\x0b\x0e'
+    cookie_fmt = '!8sIIII64s'
+    cookie_len = struct.calcsize(cookie_fmt)
+    toc_fmt = '!IIIIBc'
+    toc_len = struct.calcsize(toc_fmt)
+    with open(binary_path, 'rb') as fp:
+        fp.seek(0, os.SEEK_END)
+        end_pos = fp.tell()
+        cookie_start = -1
+        while end_pos >= len(cookie_magic):
+            start_pos = max(end_pos - 8192, 0)
+            chunk_size = end_pos - start_pos
+            if chunk_size < len(cookie_magic):
+                break
+            fp.seek(start_pos, os.SEEK_SET)
+            buf = fp.read(chunk_size)
+            pos = buf.rfind(cookie_magic)
+            if pos != -1:
+                cookie_start = start_pos + pos
+                break
+            end_pos = start_pos + len(cookie_magic) - 1
+        if cookie_start == -1:
+            raise LinuxNoticeError(f'missing PyInstaller CArchive cookie in {binary_path}')
+        fp.seek(cookie_start, os.SEEK_SET)
+        cookie_data = fp.read(cookie_len)
+        if len(cookie_data) != cookie_len:
+            raise LinuxNoticeError(f'truncated PyInstaller CArchive cookie in {binary_path}')
+        magic, archive_length, toc_offset, toc_length, _pyvers, pylib_name = struct.unpack(
+            cookie_fmt, cookie_data,
+        )
+        if magic != cookie_magic or archive_length < cookie_len:
+            raise LinuxNoticeError(f'invalid PyInstaller CArchive cookie in {binary_path}')
+        start_offset = (cookie_start + cookie_len) - archive_length
+        if start_offset < 0 or toc_offset + toc_length > archive_length - cookie_len:
+            raise LinuxNoticeError(f'out-of-bounds PyInstaller CArchive TOC in {binary_path}')
+        if not pylib_name.rstrip(b'\x00'):
+            raise LinuxNoticeError(f'missing Python shared library name in CArchive cookie: {binary_path}')
+        fp.seek(start_offset + toc_offset, os.SEEK_SET)
+        toc_data = fp.read(toc_length)
+        if len(toc_data) != toc_length:
+            raise LinuxNoticeError(f'truncated PyInstaller CArchive TOC in {binary_path}')
+    raw_options: List[str] = []
+    raw_entries: List[Tuple[str, str]] = []
+    cur_pos = 0
+    while cur_pos < len(toc_data):
+        if cur_pos + toc_len > len(toc_data):
+            raise LinuxNoticeError(f'truncated PyInstaller CArchive TOC entry header in {binary_path}')
+        entry_length, _entry_offset, _data_len, _uncomp_len, _comp_flag, typecode_b = struct.unpack(
+            toc_fmt, toc_data[cur_pos:cur_pos + toc_len],
+        )
+        if entry_length < toc_len or cur_pos + entry_length > len(toc_data):
+            raise LinuxNoticeError(f'invalid PyInstaller CArchive TOC entry length in {binary_path}')
+        raw_name_bytes = toc_data[cur_pos + toc_len:cur_pos + entry_length]
+        cur_pos += entry_length
+        stripped = raw_name_bytes.rstrip(b'\x00')
+        if not stripped or b'\x00' in stripped:
+            raise LinuxNoticeError(f'invalid or NUL-containing CArchive TOC entry name in {binary_path}')
+        try:
+            name = stripped.decode('utf-8')
+            tc = typecode_b.decode('ascii')
+        except UnicodeDecodeError as exc:
+            raise LinuxNoticeError(f'invalid CArchive TOC entry encoding in {binary_path}: {exc}') from exc
+        if tc == 'o':
+            raw_options.append(name)
+        else:
+            raw_entries.append((name, tc))
+    return raw_options, raw_entries
+
+
 def read_carchive_contents_full(
     binary_path: Path,
     *,
@@ -531,11 +603,33 @@ def read_carchive_contents_full(
     from PyInstaller.archive.readers import CArchiveReader
 
     reader = CArchiveReader(str(binary_path))
+    raw_options, raw_entries = _read_raw_carchive_toc(binary_path)
     actual_options = list(getattr(reader, 'options', ()))
-    if actual_options != list(expected_options):
+    expected_opts_list = list(expected_options)
+    if raw_options != expected_opts_list or actual_options != expected_opts_list:
         raise LinuxNoticeError(
-            f'unexpected CArchive options: {actual_options!r} (expected {list(expected_options)!r})'
+            f'unexpected CArchive options: raw={raw_options!r}, reader={actual_options!r} '
+            f'(expected {expected_opts_list!r})'
         )
+    seen_raw_names = set()
+    seen_raw_norms = set()
+    raw_map: Dict[str, str] = {}
+    for raw_name, raw_tc in raw_entries:
+        raw_norm = raw_name.replace('\\', '/')
+        if (onedir_launcher or forbid_base_library) and raw_norm.casefold() == 'base_library.zip':
+            raise LinuxNoticeError(f'unexpected base_library.zip inside onedir launcher CArchive: {raw_norm!r}')
+        if onedir_launcher and raw_tc not in ONEDIR_LAUNCHER_ALLOWED_TYPECODES:
+            raise LinuxNoticeError(
+                f'unexpected extractable/disallowed CArchive entry in onedir launcher: '
+                f'{raw_norm!r} (typecode={raw_tc!r})'
+            )
+        if forbid_symlinks and raw_tc == 'n':
+            raise LinuxNoticeError(f'unexpected symlink entry in onedir launcher CArchive: {raw_norm!r}')
+        if raw_name in seen_raw_names or raw_norm in seen_raw_norms:
+            raise LinuxNoticeError(f'duplicate raw CArchive TOC entry: {raw_norm!r}')
+        seen_raw_names.add(raw_name)
+        seen_raw_norms.add(raw_norm)
+        raw_map[raw_name] = raw_tc
     binaries = []
     binary_hashes: Dict[str, str] = {}
     all_entries = set()
@@ -556,6 +650,8 @@ def read_carchive_contents_full(
         norm = name.replace('\\', '/')
         if tc == 'o':
             raise LinuxNoticeError(f'unexpected CArchive option entry in toc: {norm!r}')
+        if name not in raw_map or raw_map[name] != tc:
+            raise LinuxNoticeError(f'CArchiveReader.toc mismatch with raw CArchive TOC: {norm!r}')
         if (onedir_launcher or forbid_base_library) and norm.casefold() == 'base_library.zip':
             raise LinuxNoticeError(f'unexpected base_library.zip inside onedir launcher CArchive: {norm!r}')
         if onedir_launcher and tc not in ONEDIR_LAUNCHER_ALLOWED_TYPECODES:
@@ -621,6 +717,8 @@ def read_carchive_contents_full(
                     raise LinuxNoticeError(f'duplicate CArchive data entry: {norm_data!r}')
                 data_hashes_out[norm_data] = hashlib.sha256(data).hexdigest()
 
+    if len(reader.toc) != len(raw_map):
+        raise LinuxNoticeError('CArchiveReader.toc mismatch with raw CArchive TOC')
     binaries_set = set(binaries)
     _validate_archive_symlinks(symlinks, all_entries, binaries_set)
     return sorted(binaries_set), sorted(modules), binary_hashes, module_sources, base_library_sha256
