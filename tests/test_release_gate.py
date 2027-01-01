@@ -2525,6 +2525,75 @@ def test_onedir_linux_inventory_options_base_library_and_data_provenance(tmp_pat
         )
     mystery.unlink()
 
+    # External .py/.pyc/.pyo files (onedir-py-data) must match wheel/repo SHA-256 provenance
+    # in addition to module ownership.
+    wheel_helper_py = site / 'demo_pkg' / 'helper.py'
+    wheel_helper_py.write_bytes(b'VALUE = 1\n')
+    bundle_helper_py = internal / 'demo_pkg' / 'helper.py'
+    bundle_helper_pyc = internal / 'demo_pkg' / 'helper.pyc'
+    bundle_helper_pyo = internal / 'demo_pkg' / 'helper.pyo'
+
+    class _DistWithHelperPy(_Dist):
+        files = _Dist.files + [_FP('demo_pkg/helper.py')]
+
+    try:
+        # 1) Unmodified wheel .py passes and records onedir-py-data ownership.
+        bundle_helper_py.write_bytes(b'VALUE = 1\n')
+        py_ok_payload = mod.collect_linux_notices(
+            bundle_dir=bundle,
+            output_zip=tmp_path / 'ok-py-data.zip',
+            requirements_path=req_file,
+            repo_root=repo_root,
+            release_ref=head,
+            git_commit=head,
+            dpkg_lookup=lambda _m, _sha=None: None,
+            dist_lookup=lambda _name: _DistWithHelperPy(),
+        )
+        assert py_ok_payload['module_owners']['demo_pkg.helper'] == {
+            'owner': 'demo-pkg',
+            'source': 'onedir-py-data',
+        }
+
+        # 2) Modified wheel .py passes module ownership yet fails SHA-256 provenance.
+        bundle_helper_py.write_bytes(b'VALUE = 999  # tampered\n')
+        with pytest.raises(mod.LinuxNoticeError, match='unmapped onedir data file: demo_pkg/helper.py'):
+            mod.collect_linux_notices(
+                bundle_dir=bundle,
+                output_zip=tmp_path / 'bad-py-data.zip',
+                requirements_path=req_file,
+                repo_root=repo_root,
+                release_ref=head,
+                git_commit=head,
+                dpkg_lookup=lambda _m, _sha=None: None,
+                dist_lookup=lambda _name: _DistWithHelperPy(),
+            )
+        bundle_helper_py.unlink()
+
+        # 3) Added .pyc / .pyo under a recognized package without matching wheel file fail closed.
+        for extra_file, expected_name in (
+            (bundle_helper_pyc, 'demo_pkg/helper.pyc'),
+            (bundle_helper_pyo, 'demo_pkg/helper.pyo'),
+        ):
+            extra_file.write_bytes(valid_pyc)
+            try:
+                with pytest.raises(mod.LinuxNoticeError, match=f'unmapped onedir data file: {expected_name}'):
+                    mod.collect_linux_notices(
+                        bundle_dir=bundle,
+                        output_zip=tmp_path / f'bad-{extra_file.suffix.lstrip(".")}.zip',
+                        requirements_path=req_file,
+                        repo_root=repo_root,
+                        release_ref=head,
+                        git_commit=head,
+                        dpkg_lookup=lambda _m, _sha=None: None,
+                        dist_lookup=lambda _name: _DistWithHelperPy(),
+                    )
+            finally:
+                extra_file.unlink()
+    finally:
+        for p in (bundle_helper_py, bundle_helper_pyc, bundle_helper_pyo, wheel_helper_py):
+            if p.exists():
+                p.unlink()
+
     # Disallowed/extractable CArchive entries inside onedir launcher must fail closed.
     for bad_name, tc in (
         ('demo_pkg/mod.so', 'b'),

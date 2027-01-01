@@ -709,6 +709,10 @@ def read_carchive_contents_full(
                 if norm_py is None:
                     raise LinuxNoticeError(f'unsafe bundled Python data entry: {norm!r}')
                 record_module(_module_name_from_carchive_entry(norm_py), 'carchive-py-data')
+                if data_hashes_out is not None:
+                    if norm_py in data_hashes_out:
+                        raise LinuxNoticeError(f'duplicate CArchive data entry: {norm_py!r}')
+                    data_hashes_out[norm_py] = hashlib.sha256(data).hexdigest()
             elif data_hashes_out is not None:
                 norm_data = _normalize_archive_path(norm)
                 if norm_data is None:
@@ -858,7 +862,10 @@ def read_onedir_contents_with_sources(
                 internal_binaries.add(norm_f)
                 binary_hashes[norm_f] = digest
             elif norm_f.endswith(('.py', '.pyc', '.pyo')):
+                if norm_f in data_hashes or norm_f in binary_hashes:
+                    raise LinuxNoticeError(f'duplicate data entry across launcher and _internal: {norm_f!r}')
                 record_module(_module_name_from_carchive_entry(norm_f), 'onedir-py-data')
+                data_hashes[norm_f] = digest
             else:
                 if norm_f in data_hashes or norm_f in binary_hashes:
                     raise LinuxNoticeError(f'duplicate data entry across launcher and _internal: {norm_f!r}')

@@ -1,7 +1,7 @@
 # Fork changes vs upstream
 
 - **Upstream**: [HumanSignal/labelImg](https://github.com/HumanSignal/labelImg) @ `b33f965` — archived February 2024 (read-only), so these changes cannot be merged back.
-- **This fork**: [youngunghan/labelImg](https://github.com/youngunghan/labelImg) — maintained independently. Releases are listed on the [Releases page](https://github.com/youngunghan/labelImg/releases). Master is versioned `1.8.6+fork.15` (pre-release; public release tag `v1.8.6-fork.15` remains on hold pending owner `youngunghan` sign-off). AI-assist work first shipped in [`v1.8.6-fork.3`](https://github.com/youngunghan/labelImg/releases/tag/v1.8.6-fork.3) (Phase 1–4 + COCO).
+- **This fork**: [youngunghan/labelImg](https://github.com/youngunghan/labelImg) — maintained independently. Releases are listed on the [Releases page](https://github.com/youngunghan/labelImg/releases). `master` remains at `1.8.6+fork.14`; this pre-release branch (`feat/pyside6-onedir-release`) is versioned `1.8.6+fork.15` (public release tag `v1.8.6-fork.15` and merge to `master` remain on hold pending owner `youngunghan` sign-off). AI-assist work first shipped in [`v1.8.6-fork.3`](https://github.com/youngunghan/labelImg/releases/tag/v1.8.6-fork.3) (Phase 1–4 + COCO).
 
 ## 2027-01-01 — Unreleased (post-v1.8.6-fork.14; target v1.8.6-fork.15)
 
