@@ -65,22 +65,22 @@ def test_parse_linux_proc_maps_normalizes_versioned_qt_soname(monkeypatch):
     }
 
 
-def test_probe_qt_imports_writes_structured_error_and_exits(tmp_path, monkeypatch):
+@pytest.mark.parametrize('platform_name,qt_rel,present_files,expected_missing', [
+    ('win32', ('PySide6',), ('Qt6Core.dll', 'Qt6Gui.dll'), ['Qt6Widgets.dll']),
+    ('linux', ('PySide6', 'Qt', 'lib'), ('libQt6Core.so.6', 'libQt6Gui.so.6'), ['libQt6Widgets.so.6']),
+])
+def test_probe_qt_imports_writes_structured_error_and_exits(
+    tmp_path, monkeypatch, platform_name, qt_rel, present_files, expected_missing,
+):
     import importlib
 
     fake_meipass = tmp_path / '_internal'
-    qt_dir = fake_meipass / ('PySide6' if sys.platform == 'win32' else os.path.join('PySide6', 'Qt', 'lib'))
+    qt_dir = fake_meipass.joinpath(*qt_rel)
     qt_dir.mkdir(parents=True)
-    # Create only Core + Gui, leaving Widgets missing.
-    if sys.platform == 'win32':
-        (qt_dir / 'Qt6Core.dll').write_bytes(b'c')
-        (qt_dir / 'Qt6Gui.dll').write_bytes(b'g')
-        expected_missing = ['Qt6Widgets.dll']
-    else:
-        (qt_dir / 'libQt6Core.so.6').write_bytes(b'c')
-        (qt_dir / 'libQt6Gui.so.6').write_bytes(b'g')
-        expected_missing = ['libQt6Widgets.so.6']
+    for fname in present_files:
+        (qt_dir / fname).write_bytes(b'lib')
 
+    monkeypatch.setattr(sys, 'platform', platform_name)
     monkeypatch.setattr(sys, 'frozen', True, raising=False)
     monkeypatch.setattr(sys, '_MEIPASS', str(fake_meipass), raising=False)
 
@@ -90,7 +90,7 @@ def test_probe_qt_imports_writes_structured_error_and_exits(tmp_path, monkeypatc
         return object()
 
     monkeypatch.setattr(importlib, 'import_module', fake_import)
-    report_path = tmp_path / 'probe.json'
+    report_path = tmp_path / f'probe-{platform_name}.json'
     with pytest.raises(SystemExit) as exc_info:
         self_test.probe_qt_imports(str(report_path))
     assert exc_info.value.code == 1
@@ -100,6 +100,13 @@ def test_probe_qt_imports_writes_structured_error_and_exits(tmp_path, monkeypatc
     assert rep['qt_import_error']['module'] == 'PySide6.QtWidgets'
     assert 'DLL load failed' in rep['qt_import_error']['error']
     assert rep['qt_import_error']['missing_qt_libs'] == expected_missing
+
+
+def test_missing_frozen_qt_libs_returns_empty_on_macos(tmp_path, monkeypatch):
+    monkeypatch.setattr(sys, 'platform', 'darwin')
+    monkeypatch.setattr(sys, 'frozen', True, raising=False)
+    monkeypatch.setattr(sys, '_MEIPASS', str(tmp_path), raising=False)
+    assert self_test._missing_frozen_qt_libs() == []
 
 
 def test_ai_unavailable_is_required_only_when_requested(tmp_path, monkeypatch):

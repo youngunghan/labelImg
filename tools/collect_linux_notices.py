@@ -458,9 +458,9 @@ def _validate_archive_symlinks(
         target = raw_target
         visited = {link_name}
         while True:
-            if not target or '\x00' in target:
+            if not target or '\x00' in target or '\\' in target:
                 raise LinuxNoticeError(f'unsafe archive symlink {link_name!r} -> {raw_target!r}')
-            norm_target = target.replace('\\', '/')
+            norm_target = target
             if norm_target.startswith('/') or (len(norm_target) >= 2 and norm_target[1] == ':'):
                 raise LinuxNoticeError(f'unsafe archive symlink {link_name!r} -> {raw_target!r}')
             joined = posixpath.normpath(posixpath.join(posixpath.dirname(cur), norm_target))
@@ -647,9 +647,13 @@ def read_onedir_contents_with_sources(
         for dname in sorted(dirnames):
             full_d = dir_p / dname
             rel_d = (rel_dir / dname).as_posix() if rel_dir != Path('.') else dname
+            if '\\' in dname:
+                raise LinuxNoticeError(f'unsafe backslash in onedir directory path: {rel_d!r}')
             norm_d = _normalize_archive_path(rel_d)
             if norm_d is None:
                 raise LinuxNoticeError(f'unsafe onedir directory path: {rel_d!r}')
+            if norm_d in all_dirs or norm_d in symlinks or norm_d in internal_entries:
+                raise LinuxNoticeError(f'duplicate onedir entry: {norm_d!r}')
             st = os.lstat(full_d)
             if stat.S_ISLNK(st.st_mode):
                 symlinks[norm_d] = os.readlink(full_d)
@@ -663,9 +667,13 @@ def read_onedir_contents_with_sources(
         for fname in sorted(filenames):
             full_f = dir_p / fname
             rel_f = (rel_dir / fname).as_posix() if rel_dir != Path('.') else fname
+            if '\\' in fname:
+                raise LinuxNoticeError(f'unsafe backslash in onedir file path: {rel_f!r}')
             norm_f = _normalize_archive_path(rel_f)
             if norm_f is None:
                 raise LinuxNoticeError(f'unsafe onedir file path: {rel_f!r}')
+            if norm_f in internal_entries or norm_f in symlinks or norm_f in all_dirs:
+                raise LinuxNoticeError(f'duplicate onedir entry: {norm_f!r}')
             st = os.lstat(full_f)
             if stat.S_ISLNK(st.st_mode):
                 symlinks[norm_f] = os.readlink(full_f)

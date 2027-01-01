@@ -2409,6 +2409,37 @@ def test_onedir_linux_inventory_options_base_library_and_data_provenance(tmp_pat
         monkeypatch.setattr(os, 'readlink', real_readlink)
         fake_sys.unlink()
 
+    # Literal backslash in filesystem entry name must fail closed before normalization.
+    real_walk = os.walk
+    try:
+        monkeypatch.setattr(
+            os, 'walk',
+            lambda root, followlinks=False, onerror=None: iter([(str(root), [], ['demo_pkg\\asset.dat'])]),
+        )
+        with pytest.raises(mod.LinuxNoticeError, match='unsafe backslash'):
+            mod.read_onedir_contents_with_sources(bundle)
+    finally:
+        monkeypatch.setattr(os, 'walk', real_walk)
+
+    # Literal backslash in symlink target must fail closed instead of normalizing to '/'.
+    fake_bs_link = internal / 'bs_alias.dat'
+    fake_bs_link.write_bytes(b'placeholder')
+    try:
+        monkeypatch.setattr(
+            os, 'lstat',
+            lambda p: types.SimpleNamespace(st_mode=0o120777) if Path(p) == fake_bs_link else real_lstat(p),
+        )
+        monkeypatch.setattr(
+            os, 'readlink',
+            lambda p: 'demo_pkg\\asset.dat' if Path(p) == fake_bs_link else real_readlink(p),
+        )
+        with pytest.raises(mod.LinuxNoticeError, match='unsafe archive symlink'):
+            mod.read_onedir_contents_with_sources(bundle)
+    finally:
+        monkeypatch.setattr(os, 'lstat', real_lstat)
+        monkeypatch.setattr(os, 'readlink', real_readlink)
+        fake_bs_link.unlink()
+
     # Non-library data symlink without wheel/repo provenance must fail closed.
     fake_alias = internal / 'unmapped_alias.dat'
     fake_alias.write_bytes(b'placeholder')
@@ -2519,14 +2550,21 @@ def test_verify_publish_eligibility_guard(tmp_path):
             zf.writestr('index.json', json.dumps(idx))
         return path
 
-    win_ok = _make_notices(tmp_path / 'win_ok.zip', 'Released with owner sign-off.\n')
-    lin_ok = _make_notices(tmp_path / 'lin_ok.zip', 'Released with owner sign-off.\n')
+    lift_text = 'Public release-tag hold lifted by repository owner youngunghan.\n'
+    win_ok = _make_notices(tmp_path / 'win_ok.zip', lift_text)
+    lin_ok = _make_notices(tmp_path / 'lin_ok.zip', lift_text)
     win_hold = _make_notices(tmp_path / 'win_hold.zip', 'Note: the public release-tag hold remains active.\n')
-    win_onefile = _make_notices(tmp_path / 'win_onefile.zip', 'ok\n', bundle_mode='onefile')
-    win_other = _make_notices(tmp_path / 'win_other.zip', 'ok\n', git_commit=other)
-    lin_other = _make_notices(tmp_path / 'lin_other.zip', 'ok\n', git_commit=other)
-    win_no_base = _make_notices(tmp_path / 'win_no_base.zip', 'ok\n', base_library_sha256=None)
-    win_bad_base = _make_notices(tmp_path / 'win_bad_base.zip', 'ok\n', base_library_sha256='bad-sha')
+    win_empty = _make_notices(tmp_path / 'win_empty.zip', '')
+    win_unrelated = _make_notices(tmp_path / 'win_unrelated.zip', 'Unrelated notice text.\n')
+    win_conflict = _make_notices(
+        tmp_path / 'win_conflict.zip',
+        'Public release-tag hold remains active. Public release-tag hold lifted by repository owner.\n',
+    )
+    win_onefile = _make_notices(tmp_path / 'win_onefile.zip', lift_text, bundle_mode='onefile')
+    win_other = _make_notices(tmp_path / 'win_other.zip', lift_text, git_commit=other)
+    lin_other = _make_notices(tmp_path / 'lin_other.zip', lift_text, git_commit=other)
+    win_no_base = _make_notices(tmp_path / 'win_no_base.zip', lift_text, base_library_sha256=None)
+    win_bad_base = _make_notices(tmp_path / 'win_bad_base.zip', lift_text, base_library_sha256='bad-sha')
 
     # Valid owner-approved tag targeting H2 passes.
     fn('push', 'refs/tags/v1.8.6-fork.15', h2, 'v1.8.6-fork.15', h2, win_ok, lin_ok)
@@ -2551,6 +2589,15 @@ def test_verify_publish_eligibility_guard(tmp_path):
     # Tag targeting H1 with active hold phrase rejected.
     with pytest.raises(ValueError, match='hold phrase is still active'):
         fn('push', 'refs/tags/v1.8.6-fork.15', h2, 'v1.8.6-fork.15', h2, win_hold, lin_ok)
+
+    # Missing, unrelated, or conflicting hold declarations rejected.
+    for bad_win, expected in (
+        (win_empty, 'missing explicit owner release-hold lift'),
+        (win_unrelated, 'missing explicit owner release-hold lift'),
+        (win_conflict, 'hold phrase is still active'),
+    ):
+        with pytest.raises(ValueError, match=expected):
+            fn('push', 'refs/tags/v1.8.6-fork.15', h2, 'v1.8.6-fork.15', h2, bad_win, lin_ok)
 
     # Non-onedir bundle rejected.
     with pytest.raises(ValueError, match="bundle_mode='onedir'"):
