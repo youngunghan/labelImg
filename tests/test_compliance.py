@@ -341,78 +341,28 @@ def test_third_party_notices_and_readme_disclosures():
         'unconditionally enforces',
     ):
         assert required in notices, f'Missing disclosure in THIRD_PARTY_NOTICES.md: {required}'
+    disallowed_md_re = re.compile(
+        r'(?m)^ {0,3}(?:`{3,}|~{3,})|<!--|<(?!https?://|release_ref>)[A-Za-z!/]'
+    )
+    assert disallowed_md_re.search(notices) is None, (
+        'THIRD_PARTY_NOTICES.md must not contain code fences, HTML comments, or raw HTML tags'
+    )
     hold_active = bool(re.search(
         r'public[\s*_`]+release-tag[\s*_`]+hold[\s*_`]+remains[\s*_`]+active',
         notices,
         re.IGNORECASE,
     ))
-    html_open_re = re.compile(
-        r'<((?:pre|code|script|style|textarea|xmp|noscript|template))\b[^>]*>',
-        re.IGNORECASE,
-    )
     lift_re = re.compile(
         r'^public release-tag hold lifted by repository owner youngunghan\.$',
         re.IGNORECASE,
     )
-    prose_lines = []
-    fence_char = None
-    fence_len = 0
-    in_comment = False
-    html_tag = None
-    for line in notices.splitlines():
-        pos = 0
-        if fence_char is not None:
-            if re.match(rf'^ {{0,3}}{re.escape(fence_char)}{{{fence_len},}}\s*$', line):
-                fence_char = None
-                fence_len = 0
-            prose_lines.append('')
-            continue
-        if not in_comment and html_tag is None:
-            m_fence = re.match(r'^ {0,3}(`{3,}|~{3,})', line)
-            if m_fence:
-                fence_char = m_fence.group(1)[0]
-                fence_len = len(m_fence.group(1))
-                prose_lines.append('')
-                continue
-        out_parts = []
-        while pos < len(line):
-            if in_comment:
-                end_idx = line.find('-->', pos)
-                if end_idx == -1:
-                    pos = len(line)
-                    break
-                in_comment = False
-                pos = end_idx + 3
-                continue
-            if html_tag is not None:
-                m_close = re.search(rf'</{html_tag}\s*>', line[pos:], re.IGNORECASE)
-                if m_close is None:
-                    pos = len(line)
-                    break
-                html_tag = None
-                pos += m_close.end()
-                continue
-            c_idx = line.find('<!--', pos)
-            m_open = html_open_re.search(line, pos)
-            o_idx = m_open.start() if m_open is not None else -1
-            if c_idx != -1 and (o_idx == -1 or c_idx < o_idx):
-                out_parts.append(line[pos:c_idx])
-                in_comment = True
-                pos = c_idx + 4
-            elif o_idx != -1:
-                out_parts.append(line[pos:o_idx])
-                html_tag = m_open.group(1).lower()
-                pos = m_open.end()
-            else:
-                out_parts.append(line[pos:])
-                pos = len(line)
-        prose_lines.append(''.join(out_parts))
+    notice_lines = notices.splitlines()
     lift_count = sum(
         1
-        for idx, line in enumerate(prose_lines)
+        for idx, line in enumerate(notice_lines)
         if lift_re.fullmatch(line)
-        and ((idx == 0) or (not prose_lines[idx - 1].strip()))
-        and ((idx == len(prose_lines) - 1) or (not prose_lines[idx + 1].strip()))
+        and ((idx == 0) or (not notice_lines[idx - 1].strip()))
+        and ((idx == len(notice_lines) - 1) or (not notice_lines[idx + 1].strip()))
     )
     hold_lifted = (lift_count == 1)
     assert hold_active != hold_lifted, (

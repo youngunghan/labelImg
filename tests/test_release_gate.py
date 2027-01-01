@@ -2816,7 +2816,10 @@ def test_verify_publish_eligibility_guard(tmp_path):
         return path
 
     lift_text = 'Public release-tag hold lifted by repository owner youngunghan.\n'
-    win_ok = _make_notices(tmp_path / 'win_ok.zip', lift_text)
+    win_ok = _make_notices(
+        tmp_path / 'win_ok.zip',
+        f'See <https://www.freetype.org/> and `<release_ref>`.\n\n{lift_text}',
+    )
     win_crlf = _make_notices(tmp_path / 'win_crlf.zip', 'Header\r\n\r\n' + lift_text.replace('\n', '\r\n'))
     lin_ok = _make_notices(tmp_path / 'lin_ok.zip', lift_text)
     win_hold = _make_notices(tmp_path / 'win_hold.zip', 'Note: the public release-tag hold remains active.\n')
@@ -2838,9 +2841,9 @@ def test_verify_publish_eligibility_guard(tmp_path):
         tmp_path / 'win_comment_unclosed.zip',
         f"<!--\n{lift_text}",
     )
-    win_comment_in_fence = _make_notices(
-        tmp_path / 'win_comment_in_fence.zip',
-        f"```\n<!-- unclosed inside fence\n```\n\n{lift_text}",
+    win_pre_multiline = _make_notices(
+        tmp_path / 'win_pre_multiline.zip',
+        f'<pre\nclass="example">\n\n{lift_text}\n</pre>\n',
     )
     win_pre_tight = _make_notices(
         tmp_path / 'win_pre_tight.zip',
@@ -2872,10 +2875,9 @@ def test_verify_publish_eligibility_guard(tmp_path):
     win_no_base = _make_notices(tmp_path / 'win_no_base.zip', lift_text, base_library_sha256=None)
     win_bad_base = _make_notices(tmp_path / 'win_bad_base.zip', lift_text, base_library_sha256='bad-sha')
 
-    # Valid owner-approved tag targeting H2 passes (including CRLF and comment opener inside fence).
+    # Valid owner-approved tag targeting H2 passes (including autolink, placeholder, and CRLF).
     fn('push', 'refs/tags/v1.8.6-fork.15', h2, 'v1.8.6-fork.15', h2, win_ok, lin_ok)
     fn('push', 'refs/tags/v1.8.6-fork.15', h2, 'v1.8.6-fork.15', h2, win_crlf, lin_ok)
-    fn('push', 'refs/tags/v1.8.6-fork.15', h2, 'v1.8.6-fork.15', h2, win_comment_in_fence, lin_ok)
 
     # Branch dispatch rejected.
     with pytest.raises(ValueError, match='tag push event'):
@@ -2903,13 +2905,14 @@ def test_verify_publish_eligibility_guard(tmp_path):
         (win_empty, 'missing explicit owner release-hold lift'),
         (win_unrelated, 'missing explicit owner release-hold lift'),
         (win_reserved, 'missing explicit owner release-hold lift'),
-        (win_fenced, 'missing explicit owner release-hold lift'),
-        (win_comment_closed, 'missing explicit owner release-hold lift'),
-        (win_comment_unclosed, 'missing explicit owner release-hold lift'),
-        (win_pre_tight, 'missing explicit owner release-hold lift'),
-        (win_pre_spaced, 'missing explicit owner release-hold lift'),
-        (win_pre_unclosed, 'missing explicit owner release-hold lift'),
-        (win_code_html, 'missing explicit owner release-hold lift'),
+        (win_fenced, 'disallowed code fence, HTML comment, or raw HTML'),
+        (win_comment_closed, 'disallowed code fence, HTML comment, or raw HTML'),
+        (win_comment_unclosed, 'disallowed code fence, HTML comment, or raw HTML'),
+        (win_pre_tight, 'disallowed code fence, HTML comment, or raw HTML'),
+        (win_pre_spaced, 'disallowed code fence, HTML comment, or raw HTML'),
+        (win_pre_unclosed, 'disallowed code fence, HTML comment, or raw HTML'),
+        (win_pre_multiline, 'disallowed code fence, HTML comment, or raw HTML'),
+        (win_code_html, 'disallowed code fence, HTML comment, or raw HTML'),
         (win_wrapped_hold, 'hold phrase is still active'),
         (win_conflict, 'hold phrase is still active'),
     ):
