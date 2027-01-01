@@ -1767,50 +1767,79 @@ jobs:
 
           SHA40_RE = re.compile(r'^[0-9a-f]{40}$')
           RELEASE_TAG_RE = re.compile(r'^[Vv][0-9A-Za-z._+-]+$')
-          HOLD_PHRASE = 'public release-tag hold remains active'
+          HOLD_PHRASE_RE = re.compile(
+              r'public[\s*_`]+release-tag[\s*_`]+hold[\s*_`]+remains[\s*_`]+active',
+              re.IGNORECASE,
+          )
           HOLD_LIFT_RE = re.compile(
               r'^public release-tag hold lifted by repository owner youngunghan\.$',
-              re.MULTILINE | re.IGNORECASE,
+              re.IGNORECASE,
           )
+          _HTML_CONTAINER_TAGS = r'(?:pre|code|script|style|textarea|xmp|noscript|template)'
+          _HTML_OPEN_RE = re.compile(rf'<({_HTML_CONTAINER_TAGS})\b[^>]*>', re.IGNORECASE)
 
-          def _strip_md_non_prose(text):
+          def _count_standalone_hold_lifts(text):
               kept = []
               fence_char = None
               fence_len = 0
               in_comment = False
+              html_tag = None
               for line in text.splitlines():
-                  if in_comment:
-                      end_idx = line.find('-->')
-                      if end_idx == -1:
-                          continue
-                      in_comment = False
-                      line = line[end_idx + 3:]
-                  stripped = line.lstrip()
+                  pos = 0
                   if fence_char is not None:
-                      if re.match(rf'^{re.escape(fence_char)}{{{fence_len},}}\s*$', stripped):
+                      if re.match(rf'^ {{0,3}}{re.escape(fence_char)}{{{fence_len},}}\s*$', line):
                           fence_char = None
                           fence_len = 0
+                      kept.append('')
                       continue
-                  m = re.match(r'^(`{3,}|~{3,})', stripped)
-                  if m:
-                      fence_char = m.group(1)[0]
-                      fence_len = len(m.group(1))
-                      continue
+                  if not in_comment and html_tag is None:
+                      m_fence = re.match(r'^ {0,3}(`{3,}|~{3,})', line)
+                      if m_fence:
+                          fence_char = m_fence.group(1)[0]
+                          fence_len = len(m_fence.group(1))
+                          kept.append('')
+                          continue
                   out_parts = []
-                  pos = 0
-                  while True:
-                      start_idx = line.find('<!--', pos)
-                      if start_idx == -1:
-                          out_parts.append(line[pos:])
-                          break
-                      out_parts.append(line[pos:start_idx])
-                      end_idx = line.find('-->', start_idx + 4)
-                      if end_idx == -1:
+                  while pos < len(line):
+                      if in_comment:
+                          end_idx = line.find('-->', pos)
+                          if end_idx == -1:
+                              pos = len(line)
+                              break
+                          in_comment = False
+                          pos = end_idx + 3
+                          continue
+                      if html_tag is not None:
+                          m_close = re.search(rf'</{html_tag}\s*>', line[pos:], re.IGNORECASE)
+                          if m_close is None:
+                              pos = len(line)
+                              break
+                          html_tag = None
+                          pos += m_close.end()
+                          continue
+                      c_idx = line.find('<!--', pos)
+                      m_open = _HTML_OPEN_RE.search(line, pos)
+                      o_idx = m_open.start() if m_open is not None else -1
+                      if c_idx != -1 and (o_idx == -1 or c_idx < o_idx):
+                          out_parts.append(line[pos:c_idx])
                           in_comment = True
-                          break
-                      pos = end_idx + 3
+                          pos = c_idx + 4
+                      elif o_idx != -1:
+                          out_parts.append(line[pos:o_idx])
+                          html_tag = m_open.group(1).lower()
+                          pos = m_open.end()
+                      else:
+                          out_parts.append(line[pos:])
+                          pos = len(line)
                   kept.append(''.join(out_parts))
-              return '\n'.join(kept)
+              count = 0
+              for idx, line in enumerate(kept):
+                  if HOLD_LIFT_RE.fullmatch(line):
+                      prev_blank = (idx == 0) or (not kept[idx - 1].strip())
+                      next_blank = (idx == len(kept) - 1) or (not kept[idx + 1].strip())
+                      if prev_blank and next_blank:
+                          count += 1
+              return count
 
           def verify_publish_eligibility(
               event_name, ref, sha, approved_tag, approved_sha,
@@ -1837,10 +1866,9 @@ jobs:
                           .replace('\r\n', '\n')
                           .replace('\r', '\n')
                       )
-                      if HOLD_PHRASE in notices_text.lower():
+                      if HOLD_PHRASE_RE.search(notices_text):
                           raise ValueError(f'{label}: release-tag hold phrase is still active in THIRD_PARTY_NOTICES.md')
-                      prose_text = _strip_md_non_prose(notices_text)
-                      if len(HOLD_LIFT_RE.findall(prose_text)) != 1:
+                      if _count_standalone_hold_lifts(notices_text) != 1:
                           raise ValueError(f'{label}: missing explicit owner release-hold lift declaration in THIRD_PARTY_NOTICES.md')
                       idx = json.loads(zf.read('index.json').decode('utf-8'))
                       if idx.get('bundle_mode') != 'onedir':

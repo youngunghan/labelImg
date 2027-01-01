@@ -2817,7 +2817,7 @@ def test_verify_publish_eligibility_guard(tmp_path):
 
     lift_text = 'Public release-tag hold lifted by repository owner youngunghan.\n'
     win_ok = _make_notices(tmp_path / 'win_ok.zip', lift_text)
-    win_crlf = _make_notices(tmp_path / 'win_crlf.zip', 'Header\r\n' + lift_text.replace('\n', '\r\n'))
+    win_crlf = _make_notices(tmp_path / 'win_crlf.zip', 'Header\r\n\r\n' + lift_text.replace('\n', '\r\n'))
     lin_ok = _make_notices(tmp_path / 'lin_ok.zip', lift_text)
     win_hold = _make_notices(tmp_path / 'win_hold.zip', 'Note: the public release-tag hold remains active.\n')
     win_empty = _make_notices(tmp_path / 'win_empty.zip', '')
@@ -2840,7 +2840,27 @@ def test_verify_publish_eligibility_guard(tmp_path):
     )
     win_comment_in_fence = _make_notices(
         tmp_path / 'win_comment_in_fence.zip',
-        f"```\n<!-- unclosed inside fence\n```\n{lift_text}",
+        f"```\n<!-- unclosed inside fence\n```\n\n{lift_text}",
+    )
+    win_pre_tight = _make_notices(
+        tmp_path / 'win_pre_tight.zip',
+        f"<pre>\n{lift_text}</pre>\n",
+    )
+    win_pre_spaced = _make_notices(
+        tmp_path / 'win_pre_spaced.zip',
+        f"<pre>\n\n{lift_text}\n</pre>\n",
+    )
+    win_pre_unclosed = _make_notices(
+        tmp_path / 'win_pre_unclosed.zip',
+        f"<pre>\n\n{lift_text}",
+    )
+    win_code_html = _make_notices(
+        tmp_path / 'win_code_html.zip',
+        f"<code>\n\n{lift_text}\n</code>\n",
+    )
+    win_wrapped_hold = _make_notices(
+        tmp_path / 'win_wrapped_hold.zip',
+        f"Public release-tag hold\nremains active.\n\n{lift_text}",
     )
     win_conflict = _make_notices(
         tmp_path / 'win_conflict.zip',
@@ -2886,6 +2906,11 @@ def test_verify_publish_eligibility_guard(tmp_path):
         (win_fenced, 'missing explicit owner release-hold lift'),
         (win_comment_closed, 'missing explicit owner release-hold lift'),
         (win_comment_unclosed, 'missing explicit owner release-hold lift'),
+        (win_pre_tight, 'missing explicit owner release-hold lift'),
+        (win_pre_spaced, 'missing explicit owner release-hold lift'),
+        (win_pre_unclosed, 'missing explicit owner release-hold lift'),
+        (win_code_html, 'missing explicit owner release-hold lift'),
+        (win_wrapped_hold, 'hold phrase is still active'),
         (win_conflict, 'hold phrase is still active'),
     ):
         with pytest.raises(ValueError, match=expected):
