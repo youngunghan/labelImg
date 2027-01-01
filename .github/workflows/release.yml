@@ -381,6 +381,7 @@ jobs:
           def _inspect_base_library_zip(data):
               modules = []
               seen_members = set()
+              seen_dirs = set()
               magic = importlib.util.MAGIC_NUMBER
               try:
                   with ZipFile(io.BytesIO(data), 'r') as library:
@@ -389,6 +390,15 @@ jobs:
                           if '\x00' in orig_name or orig_name != member.filename:
                               raise ValueError(f'unsafe NUL-truncated base_library.zip entry: {orig_name!r}')
                           if member.is_dir():
+                              d_norm = _normalize_zip_member_path(member.filename.rstrip('/'))
+                              if d_norm is None:
+                                  raise ValueError(f'unsafe base_library.zip directory entry: {member.filename!r}')
+                              d_key = d_norm + '/'
+                              if d_key in seen_dirs:
+                                  raise ValueError(f'duplicate base_library.zip entry: {d_key!r}')
+                              seen_dirs.add(d_key)
+                              if library.read(member) != b'':
+                                  raise ValueError(f'unexpected non-empty directory entry in base_library.zip: {member.filename!r}')
                               continue
                           m_norm = _normalize_zip_member_path(member.filename)
                           if m_norm is None:

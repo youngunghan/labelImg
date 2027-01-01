@@ -2125,6 +2125,9 @@ def test_onedir_windows_inventory_options_base_library_and_guards(tmp_path, monk
     for bad_zip, expected in (
         (_make_base_library_zip(['json/__init__.py']), 'unexpected non-bytecode entry'),
         (_make_base_library_zip(['payload.bin']), 'unexpected non-bytecode entry'),
+        (_make_base_library_zip([('payload.bin/', b'evil')]), 'non-empty directory entry'),
+        (_make_base_library_zip([('json/', b''), ('json/', b'')]), 'duplicate base_library.zip entry'),
+        (_make_base_library_zip([('../evil/', b'')]), 'unsafe base_library.zip directory entry'),
         (_make_base_library_zip([('json/__init__.pyc', b'not-bytecode-bytes')]), 'invalid bytecode'),
         (_make_base_library_zip([('json/__init__.pyc', valid_pyc + b'EXTRA')]), 'invalid bytecode'),
         (_make_base_library_zip(['json/__init__.pyc', 'json/__init__.pyc']), 'duplicate base_library.zip entry'),
@@ -2384,10 +2387,63 @@ def test_onedir_linux_inventory_options_base_library_and_data_provenance(tmp_pat
         mod.read_onedir_contents_with_sources(bundle)
     monkeypatch.setattr(os, 'walk', real_walk)
 
+    # Symlink under _internal/sys.py pointing to an inventoried data file must fail closed.
+    _install_fake_reader()
+    real_lstat = os.lstat
+    real_readlink = os.readlink
+    fake_sys = internal / 'sys.py'
+    fake_sys.write_bytes(b'placeholder')
+    try:
+        monkeypatch.setattr(
+            os, 'lstat',
+            lambda p: types.SimpleNamespace(st_mode=0o120777) if Path(p) == fake_sys else real_lstat(p),
+        )
+        monkeypatch.setattr(
+            os, 'readlink',
+            lambda p: 'demo_pkg/asset.dat' if Path(p) == fake_sys else real_readlink(p),
+        )
+        with pytest.raises(mod.LinuxNoticeError, match='unsafe Python/archive symlink'):
+            mod.read_onedir_contents_with_sources(bundle)
+    finally:
+        monkeypatch.setattr(os, 'lstat', real_lstat)
+        monkeypatch.setattr(os, 'readlink', real_readlink)
+        fake_sys.unlink()
+
+    # Non-library data symlink without wheel/repo provenance must fail closed.
+    fake_alias = internal / 'unmapped_alias.dat'
+    fake_alias.write_bytes(b'placeholder')
+    try:
+        monkeypatch.setattr(
+            os, 'lstat',
+            lambda p: types.SimpleNamespace(st_mode=0o120777) if Path(p) == fake_alias else real_lstat(p),
+        )
+        monkeypatch.setattr(
+            os, 'readlink',
+            lambda p: 'demo_pkg/asset.dat' if Path(p) == fake_alias else real_readlink(p),
+        )
+        with pytest.raises(mod.LinuxNoticeError, match='unmapped onedir data file: unmapped_alias.dat'):
+            mod.collect_linux_notices(
+                bundle_dir=bundle,
+                output_zip=tmp_path / 'bad-data-symlink.zip',
+                requirements_path=req_file,
+                repo_root=repo_root,
+                release_ref=head,
+                git_commit=head,
+                dpkg_lookup=lambda _m, _sha=None: None,
+                dist_lookup=lambda _name: _Dist(),
+            )
+    finally:
+        monkeypatch.setattr(os, 'lstat', real_lstat)
+        monkeypatch.setattr(os, 'readlink', real_readlink)
+        fake_alias.unlink()
+
     # base_library.zip strict checks on Linux helper.
     for bad_zip, expected in (
         (_make_base_library_zip(['json/__init__.py']), 'unexpected non-bytecode entry'),
         (_make_base_library_zip(['payload.bin']), 'unexpected non-bytecode entry'),
+        (_make_base_library_zip([('payload.bin/', b'evil')]), 'non-empty directory entry'),
+        (_make_base_library_zip([('json/', b''), ('json/', b'')]), 'duplicate base_library.zip entry'),
+        (_make_base_library_zip([('../evil/', b'')]), 'unsafe base_library.zip directory entry'),
         (_make_base_library_zip([('json/__init__.pyc', b'not-bytecode-bytes')]), 'invalid bytecode'),
         (_make_base_library_zip([('json/__init__.pyc', valid_pyc + b'EXTRA')]), 'invalid bytecode'),
         (_make_base_library_zip(['json/__init__.pyc', 'json/__init__.pyc']), 'duplicate base_library.zip entry'),

@@ -376,6 +376,7 @@ def _inspect_base_library_zip(data: bytes) -> Tuple[List[str], str]:
     """Validate base_library.zip integrity and interpreter bytecode strictly."""
     modules: List[str] = []
     seen_members = set()
+    seen_dirs = set()
     magic = importlib.util.MAGIC_NUMBER
     try:
         with ZipFile(io.BytesIO(data), 'r') as zf:
@@ -386,6 +387,21 @@ def _inspect_base_library_zip(data: bytes) -> Tuple[List[str], str]:
                         f'unsafe NUL-truncated base_library.zip entry: {orig_name!r}'
                     )
                 if member.is_dir():
+                    d_norm = _normalize_archive_path(member.filename.rstrip('/'))
+                    if d_norm is None:
+                        raise LinuxNoticeError(
+                            f'unsafe base_library.zip directory entry: {member.filename!r}'
+                        )
+                    d_key = d_norm + '/'
+                    if d_key in seen_dirs:
+                        raise LinuxNoticeError(
+                            f'duplicate base_library.zip entry: {d_key!r}'
+                        )
+                    seen_dirs.add(d_key)
+                    if zf.read(member) != b'':
+                        raise LinuxNoticeError(
+                            f'unexpected non-empty directory entry in base_library.zip: {member.filename!r}'
+                        )
                     continue
                 m_norm = _normalize_archive_path(member.filename)
                 if m_norm is None:
@@ -432,9 +448,12 @@ def _validate_archive_symlinks(
     binaries_set: set,
     *,
     all_dirs: Optional[set] = None,
-) -> None:
+) -> Dict[str, str]:
     valid_dirs = set() if all_dirs is None else all_dirs
+    resolved_targets: Dict[str, str] = {}
     for link_name, raw_target in sorted(symlinks.items()):
+        if link_name == 'base_library.zip' or link_name.endswith(('.py', '.pyc', '.pyo')):
+            raise LinuxNoticeError(f'unsafe Python/archive symlink {link_name!r} -> {raw_target!r}')
         cur = link_name
         target = raw_target
         visited = {link_name}
@@ -461,6 +480,8 @@ def _validate_archive_symlinks(
                 raise LinuxNoticeError(f'dangling archive symlink {link_name!r} -> {raw_target!r}')
         elif resolved not in all_entries and resolved not in valid_dirs:
             raise LinuxNoticeError(f'dangling archive symlink {link_name!r} -> {raw_target!r}')
+        resolved_targets[link_name] = resolved
+    return resolved_targets
 
 
 def read_carchive_contents_full(
@@ -676,7 +697,17 @@ def read_onedir_contents_with_sources(
     if base_library_sha256 is None:
         raise LinuxNoticeError('missing required base_library.zip in onedir bundle')
 
-    _validate_archive_symlinks(symlinks, internal_entries, internal_binaries, all_dirs=all_dirs)
+    resolved_links = _validate_archive_symlinks(
+        symlinks, internal_entries, internal_binaries, all_dirs=all_dirs,
+    )
+    for link_name, resolved in sorted(resolved_links.items()):
+        if not is_shared_library_name(link_name) and resolved not in all_dirs:
+            if resolved in data_hashes:
+                data_hashes[link_name] = data_hashes[resolved]
+            elif resolved in binary_hashes:
+                data_hashes[link_name] = binary_hashes[resolved]
+            else:
+                raise LinuxNoticeError(f'unmapped non-library symlink {link_name!r} -> {resolved!r}')
     return (
         sorted(binaries_set),
         sorted(modules_set),

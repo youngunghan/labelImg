@@ -334,7 +334,6 @@ def test_third_party_notices_and_readme_disclosures():
         'labelImg-windows-x86_64.zip',
         'labelImg-linux-x86_64.tar.gz',
         'youngunghan',
-        'public release-tag hold remains active',
         'PySide6-Essentials==6.9.3',
         'verify_publish_eligibility()',
         'have been rendered from `app.svg`',
@@ -342,6 +341,12 @@ def test_third_party_notices_and_readme_disclosures():
         'unconditionally enforces',
     ):
         assert required in notices, f'Missing disclosure in THIRD_PARTY_NOTICES.md: {required}'
+    notices_lower = notices.lower()
+    hold_active = 'public release-tag hold remains active' in notices_lower
+    hold_lifted = 'public release-tag hold lifted by repository owner' in notices_lower
+    assert hold_active != hold_lifted, (
+        'THIRD_PARTY_NOTICES.md must declare either an active hold or explicit owner hold-lift'
+    )
     assert '--clean-pyqt5' not in notices
     assert 'still pending' not in notices.lower()
     assert 'remain pending' not in notices.lower()
