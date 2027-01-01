@@ -2011,6 +2011,7 @@ def test_onedir_windows_inventory_options_base_library_and_guards(tmp_path, monk
 
     inv_fn = ns['inventory_with_sources']
     inspect_base = ns['_inspect_base_library_zip']
+    ns['metadata'] = types.SimpleNamespace(files=lambda _pkg: ())
     valid_pyc = importlib.util.MAGIC_NUMBER + (b'\x00' * 12) + marshal.dumps(compile('', '<test>', 'exec'))
 
     # Build synthetic valid Windows onedir bundle.
