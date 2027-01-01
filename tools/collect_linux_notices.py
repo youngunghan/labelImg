@@ -520,6 +520,7 @@ def read_carchive_contents_full(
     *,
     expected_options: Sequence[str] = (),
     forbid_base_library: bool = False,
+    forbid_symlinks: bool = False,
     data_hashes_out: Optional[Dict[str, str]] = None,
 ) -> Tuple[List[str], List[str], Dict[str, str], Dict[str, set], Optional[str]]:
     """Return ``(bundled_binaries, bundled_modules, binary_hashes, module_sources, base_library_sha256)``."""
@@ -565,6 +566,8 @@ def read_carchive_contents_full(
             for mod in pyz.toc.keys():
                 record_module(str(mod), 'pyz')
         elif typcd in ('n', b'n'):
+            if forbid_symlinks:
+                raise LinuxNoticeError(f'unexpected symlink entry in onedir launcher CArchive: {norm!r}')
             norm_link = _normalize_archive_path(norm)
             if norm_link is None:
                 raise LinuxNoticeError(f'unsafe archive symlink path: {norm!r}')
@@ -671,6 +674,7 @@ def read_onedir_contents_with_sources(
             binary_path,
             expected_options=ONEDIR_EXPECTED_OPTIONS,
             forbid_base_library=True,
+            forbid_symlinks=True,
             data_hashes_out=launcher_data_hashes,
         )
     )

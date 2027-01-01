@@ -148,7 +148,7 @@
 |---|---|
 | `tools/label_to_csv.py` (242줄) | `txt2csv`(`:17`)/`xml2csv`(`:87`)/CLI(`:149`) — VOC/YOLO → AutoML CSV. → [../how-to/export-to-csv.md](../how-to/export-to-csv.md) |
 | `tools/export_mobile_sam_onnx.py` (482줄, Phase 6) | 공식 MobileSAM `.pt` 체크포인트 크기·Git blob SHA-1 검증 후 동적 프롬프트 ONNX 인코더/디코더 쌍을 내보내는 독립 개발자 스크립트(`--verify` 지원, 런타임 의존성 없음) |
-| `tools/collect_linux_notices.py` (1792줄) | Linux PyInstaller `onedir`/CArchive 검사(`CArchiveReader.options`, `_internal/`, `base_library.zip` 검증), 고정 런타임 패키지·Qt 6.9.2·ICU 73.2 라이선스 수집, `module_owners`/`cpython_binary_hashes`, 시스템 `.so`의 `dpkg -S` copyright 매핑 및 `index.json` 출처 검증 |
+| `tools/collect_linux_notices.py` (1796줄) | Linux PyInstaller `onedir`/CArchive 검사(`CArchiveReader.options`, `_internal/`, `base_library.zip` 검증), 고정 런타임 패키지·Qt 6.9.2·ICU 73.2 라이선스 수집, `module_owners`/`cpython_binary_hashes`, 시스템 `.so`의 `dpkg -S` copyright 매핑 및 `index.json` 출처 검증 |
 | `tools/release_checksums.py` | `write` / `verify` — 릴리스 산출물(`labelImg-windows-x86_64.zip`, `labelImg-third-party-notices.zip`, Linux tarball/notices, Python wheel/sdist)의 소문자 SHA-256 체크섬 생성·검증 |
 | `tools/select_msvc_redist.py` | `vswhere.exe` 전용 Visual Studio x64 MSVC Redistributable(`>= 14.40`, `System32` 폴백 없음) 비파괴 선택·검증 및 `LABELIMG_MSVC_SOURCE_HASHES` SHA-256 내보내기 |
 | `tools/finalize_icon_and_cleanup.py` | MIT `resources/icons/app.svg` → `app.png`/`app.icns` 렌더링 및 휴면 `sqlite3.h`/`SOURCES.tsv` 정리(`--dry-run`/`--check`) |

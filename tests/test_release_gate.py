@@ -2331,6 +2331,11 @@ def test_onedir_linux_inventory_options_base_library_and_data_provenance(tmp_pat
         )
     mystery.unlink()
 
+    # Launcher CArchive symlink entry must fail closed in onedir mode.
+    _install_fake_reader(toc={'libevil.so': (0, 0, 0, 0, 'n')})
+    with pytest.raises(mod.LinuxNoticeError, match='unexpected symlink entry in onedir launcher CArchive'):
+        mod.read_onedir_contents_with_sources(bundle)
+
     # base_library.zip embedded inside the launcher CArchive must fail closed (regardless of typecode).
     for tc in ('x', 'b'):
         _install_fake_reader(toc={'base_library.zip': (0, 0, 0, 0, tc)})
