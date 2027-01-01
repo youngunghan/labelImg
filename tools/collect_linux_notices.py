@@ -1682,7 +1682,7 @@ def collect_linux_notices(
                 continue
             if _shared_lib_stem(alias) == _shared_lib_stem(target):
                 continue
-            if alias in wheel_file_hashes:
+            if wheel_file_hashes.get(alias) == target_sha:
                 continue
             copyright_path = dpkg_fn(alias, target_sha)
             if copyright_path is not None and copyright_path.is_file():
