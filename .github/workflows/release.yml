@@ -543,6 +543,8 @@ jobs:
                       else:
                           entries.add(rel)
 
+              if base_library_sha256 is None:
+                  raise ValueError('Missing required base_library.zip in onedir bundle')
               return entries, native, module_sources, base_library_sha256
 
           def inventory(bundle_dir):
@@ -1792,6 +1794,9 @@ jobs:
                           raise ValueError(f"{label}: index.json release_ref {idx.get('release_ref')!r} != {tag!r}")
                       if (idx.get('git_commit') or '').lower() != app_sha:
                           raise ValueError(f"{label}: index.json git_commit {idx.get('git_commit')!r} != {app_sha!r}")
+                      base_sha = idx.get('base_library_sha256')
+                      if not isinstance(base_sha, str) or not re.fullmatch(r'[0-9a-f]{64}', base_sha.lower()):
+                          raise ValueError(f"{label}: invalid or missing base_library_sha256 in index.json: {base_sha!r}")
 
           verify_publish_eligibility(
               os.environ.get('EVENT_NAME', ''),

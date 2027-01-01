@@ -2079,6 +2079,16 @@ def test_onedir_windows_inventory_options_base_library_and_guards(tmp_path, monk
     with pytest.raises(ValueError, match='option entry in toc'):
         inv_fn(bundle)
 
+    # Missing base_library.zip must fail closed.
+    _install_fake_reader()
+    base_file = internal / 'base_library.zip'
+    base_file.unlink()
+    try:
+        with pytest.raises(ValueError, match='Missing required base_library.zip'):
+            inv_fn(bundle)
+    finally:
+        base_file.write_bytes(base_bytes)
+
     # Stray top-level file must fail closed.
     _install_fake_reader()
     stray = bundle / 'stray.txt'
@@ -2306,6 +2316,38 @@ def test_onedir_linux_inventory_options_base_library_and_data_provenance(tmp_pat
         )
     mystery.unlink()
 
+    # Missing base_library.zip must fail closed.
+    _install_fake_reader()
+    base_file = internal / 'base_library.zip'
+    base_file.unlink()
+    try:
+        with pytest.raises(mod.LinuxNoticeError, match='missing required base_library.zip'):
+            mod.read_onedir_contents_with_sources(bundle)
+    finally:
+        base_file.write_bytes(base_bytes)
+
+    # Symlink under _internal pointing only to a launcher CArchive binary must fail closed.
+    _install_fake_reader(toc={'libonly_in_carchive.so': (0, 0, 0, 0, 'b')})
+    real_lstat = os.lstat
+    real_readlink = os.readlink
+    fake_link = internal / 'libalias.so'
+    fake_link.write_bytes(b'placeholder')
+    try:
+        monkeypatch.setattr(
+            os, 'lstat',
+            lambda p: types.SimpleNamespace(st_mode=0o120777) if Path(p) == fake_link else real_lstat(p),
+        )
+        monkeypatch.setattr(
+            os, 'readlink',
+            lambda p: 'libonly_in_carchive.so' if Path(p) == fake_link else real_readlink(p),
+        )
+        with pytest.raises(mod.LinuxNoticeError, match='dangling archive symlink'):
+            mod.read_onedir_contents_with_sources(bundle)
+    finally:
+        monkeypatch.setattr(os, 'lstat', real_lstat)
+        monkeypatch.setattr(os, 'readlink', real_readlink)
+        fake_link.unlink()
+
     # Stray top-level file must fail closed.
     stray = bundle / 'extra.txt'
     stray.write_text('no', encoding='utf-8')
@@ -2400,14 +2442,25 @@ def test_verify_publish_eligibility_guard(tmp_path):
     h2 = 'b' * 40
     other = 'c' * 40
 
-    def _make_notices(path, notices_text, *, bundle_mode='onedir', release_ref='v1.8.6-fork.15', git_commit=h2):
+    def _make_notices(
+        path,
+        notices_text,
+        *,
+        bundle_mode='onedir',
+        release_ref='v1.8.6-fork.15',
+        git_commit=h2,
+        base_library_sha256='0' * 64,
+    ):
         with ZipFile(path, 'w') as zf:
             zf.writestr('THIRD_PARTY_NOTICES.md', notices_text)
-            zf.writestr('index.json', json.dumps({
+            idx = {
                 'bundle_mode': bundle_mode,
                 'release_ref': release_ref,
                 'git_commit': git_commit,
-            }))
+            }
+            if base_library_sha256 is not None:
+                idx['base_library_sha256'] = base_library_sha256
+            zf.writestr('index.json', json.dumps(idx))
         return path
 
     win_ok = _make_notices(tmp_path / 'win_ok.zip', 'Released with owner sign-off.\n')
@@ -2416,6 +2469,8 @@ def test_verify_publish_eligibility_guard(tmp_path):
     win_onefile = _make_notices(tmp_path / 'win_onefile.zip', 'ok\n', bundle_mode='onefile')
     win_other = _make_notices(tmp_path / 'win_other.zip', 'ok\n', git_commit=other)
     lin_other = _make_notices(tmp_path / 'lin_other.zip', 'ok\n', git_commit=other)
+    win_no_base = _make_notices(tmp_path / 'win_no_base.zip', 'ok\n', base_library_sha256=None)
+    win_bad_base = _make_notices(tmp_path / 'win_bad_base.zip', 'ok\n', base_library_sha256='bad-sha')
 
     # Valid owner-approved tag targeting H2 passes.
     fn('push', 'refs/tags/v1.8.6-fork.15', h2, 'v1.8.6-fork.15', h2, win_ok, lin_ok)
@@ -2444,3 +2499,8 @@ def test_verify_publish_eligibility_guard(tmp_path):
     # Non-onedir bundle rejected.
     with pytest.raises(ValueError, match="bundle_mode='onedir'"):
         fn('push', 'refs/tags/v1.8.6-fork.15', h2, 'v1.8.6-fork.15', h2, win_onefile, lin_ok)
+
+    # Missing or invalid base_library_sha256 rejected.
+    for bad_win in (win_no_base, win_bad_base):
+        with pytest.raises(ValueError, match='base_library_sha256'):
+            fn('push', 'refs/tags/v1.8.6-fork.15', h2, 'v1.8.6-fork.15', h2, bad_win, lin_ok)

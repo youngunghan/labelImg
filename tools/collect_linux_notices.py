@@ -605,6 +605,8 @@ def read_onedir_contents_with_sources(
     binaries_set = set(c_binaries)
     modules_set = set(c_modules)
     all_entries = set(c_binaries)
+    internal_entries = set()
+    internal_binaries = set()
     all_dirs = set()
     symlinks: Dict[str, str] = {}
     data_hashes: Dict[str, str] = {}
@@ -650,6 +652,7 @@ def read_onedir_contents_with_sources(
             if not stat.S_ISREG(st.st_mode):
                 raise LinuxNoticeError(f'unexpected non-regular entry in _internal: {norm_f!r}')
             all_entries.add(norm_f)
+            internal_entries.add(norm_f)
             try:
                 data = full_f.read_bytes()
             except OSError as exc:
@@ -663,13 +666,17 @@ def read_onedir_contents_with_sources(
                     record_module(mod, 'base_library.zip')
             elif data.startswith(b'\x7fELF') or is_shared_library_name(norm_f):
                 binaries_set.add(norm_f)
+                internal_binaries.add(norm_f)
                 binary_hashes[norm_f] = digest
             elif norm_f.endswith(('.py', '.pyc', '.pyo')):
                 record_module(_module_name_from_carchive_entry(norm_f), 'onedir-py-data')
             else:
                 data_hashes[norm_f] = digest
 
-    _validate_archive_symlinks(symlinks, all_entries, binaries_set, all_dirs=all_dirs)
+    if base_library_sha256 is None:
+        raise LinuxNoticeError('missing required base_library.zip in onedir bundle')
+
+    _validate_archive_symlinks(symlinks, internal_entries, internal_binaries, all_dirs=all_dirs)
     return (
         sorted(binaries_set),
         sorted(modules_set),
@@ -1563,6 +1570,12 @@ def collect_linux_notices(
                 'Linux licence gate failed with %d unresolved item(s):\n%s'
                 % (len(errors), '\n'.join(errors))
             )
+
+        if is_onedir and (
+            not isinstance(base_library_sha256, str)
+            or not re.fullmatch(r'[0-9a-f]{64}', base_library_sha256)
+        ):
+            raise LinuxNoticeError('missing or invalid base_library_sha256 for onedir bundle')
 
         index_payload: Dict[str, object] = {
             'platform': 'linux-x86_64',
