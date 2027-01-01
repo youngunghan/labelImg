@@ -2459,6 +2459,25 @@ def test_onedir_linux_inventory_options_base_library_and_data_provenance(tmp_pat
         monkeypatch.setattr(os, 'readlink', real_readlink)
         fake_miss_dir.unlink()
 
+    # Directory symlink under _internal (e.g. other_pkg -> demo_pkg) must fail closed.
+    fake_dir_link = internal / 'other_pkg'
+    fake_dir_link.write_bytes(b'placeholder')
+    try:
+        monkeypatch.setattr(
+            os, 'lstat',
+            lambda p: types.SimpleNamespace(st_mode=0o120777) if Path(p) == fake_dir_link else real_lstat(p),
+        )
+        monkeypatch.setattr(
+            os, 'readlink',
+            lambda p: 'demo_pkg' if Path(p) == fake_dir_link else real_readlink(p),
+        )
+        with pytest.raises(mod.LinuxNoticeError, match='unexpected directory symlink'):
+            mod.read_onedir_contents_with_sources(bundle)
+    finally:
+        monkeypatch.setattr(os, 'lstat', real_lstat)
+        monkeypatch.setattr(os, 'readlink', real_readlink)
+        fake_dir_link.unlink()
+
     # Non-library data symlink without wheel/repo provenance must fail closed.
     fake_alias = internal / 'unmapped_alias.dat'
     fake_alias.write_bytes(b'placeholder')

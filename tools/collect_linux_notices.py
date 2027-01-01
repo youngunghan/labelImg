@@ -687,8 +687,7 @@ def read_onedir_contents_with_sources(
                 raise LinuxNoticeError(f'duplicate onedir entry: {norm_d!r}')
             st = os.lstat(full_d)
             if stat.S_ISLNK(st.st_mode):
-                symlinks[norm_d] = os.readlink(full_d)
-                continue
+                raise LinuxNoticeError(f'unexpected directory symlink in _internal: {norm_d!r}')
             if not stat.S_ISDIR(st.st_mode):
                 raise LinuxNoticeError(f'unexpected non-directory entry in _internal: {norm_d!r}')
             all_dirs.add(norm_d)
@@ -740,7 +739,9 @@ def read_onedir_contents_with_sources(
         symlinks, internal_entries, internal_binaries, all_dirs=all_dirs,
     )
     for link_name, resolved in sorted(resolved_links.items()):
-        if not is_shared_library_name(link_name) and resolved not in all_dirs:
+        if resolved in all_dirs:
+            raise LinuxNoticeError(f'unexpected directory symlink in _internal: {link_name!r} -> {resolved!r}')
+        if not is_shared_library_name(link_name):
             if resolved in data_hashes:
                 data_hashes[link_name] = data_hashes[resolved]
             elif resolved in binary_hashes:
