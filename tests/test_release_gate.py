@@ -2772,6 +2772,7 @@ def test_verify_publish_eligibility_guard(tmp_path):
 
     lift_text = 'Public release-tag hold lifted by repository owner youngunghan.\n'
     win_ok = _make_notices(tmp_path / 'win_ok.zip', lift_text)
+    win_crlf = _make_notices(tmp_path / 'win_crlf.zip', 'Header\r\n' + lift_text.replace('\n', '\r\n'))
     lin_ok = _make_notices(tmp_path / 'lin_ok.zip', lift_text)
     win_hold = _make_notices(tmp_path / 'win_hold.zip', 'Note: the public release-tag hold remains active.\n')
     win_empty = _make_notices(tmp_path / 'win_empty.zip', '')
@@ -2790,8 +2791,9 @@ def test_verify_publish_eligibility_guard(tmp_path):
     win_no_base = _make_notices(tmp_path / 'win_no_base.zip', lift_text, base_library_sha256=None)
     win_bad_base = _make_notices(tmp_path / 'win_bad_base.zip', lift_text, base_library_sha256='bad-sha')
 
-    # Valid owner-approved tag targeting H2 passes.
+    # Valid owner-approved tag targeting H2 passes (including CRLF Windows notices).
     fn('push', 'refs/tags/v1.8.6-fork.15', h2, 'v1.8.6-fork.15', h2, win_ok, lin_ok)
+    fn('push', 'refs/tags/v1.8.6-fork.15', h2, 'v1.8.6-fork.15', h2, win_crlf, lin_ok)
 
     # Branch dispatch rejected.
     with pytest.raises(ValueError, match='tag push event'):

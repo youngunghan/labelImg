@@ -1801,7 +1801,12 @@ jobs:
                   raise ValueError(f'Commit SHA {cur_sha!r} does not match APPROVED_RELEASE_SHA {app_sha!r}')
               for label, zip_path in (('windows', win_notices_zip), ('linux', linux_notices_zip)):
                   with ZipFile(Path(zip_path), 'r') as zf:
-                      notices_text = zf.read('THIRD_PARTY_NOTICES.md').decode('utf-8')
+                      notices_text = (
+                          zf.read('THIRD_PARTY_NOTICES.md')
+                          .decode('utf-8')
+                          .replace('\r\n', '\n')
+                          .replace('\r', '\n')
+                      )
                       if HOLD_PHRASE in notices_text.lower():
                           raise ValueError(f'{label}: release-tag hold phrase is still active in THIRD_PARTY_NOTICES.md')
                       if len(HOLD_LIFT_RE.findall(notices_text)) != 1:
