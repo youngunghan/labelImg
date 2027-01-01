@@ -132,20 +132,23 @@ To rebuild from source with modified or compatible dependencies (LGPL v3 §4(d)(
    `LABELIMG_MSVC_SOURCE_HASHES`.
 4. Run `python -m libs.build_resources --force` and `pyinstaller --clean --noconfirm labelImg.spec`.
 
-Note: the **public release-tag hold remains active** until repository owner
-`youngunghan` completes explicit release sign-off (merging and cutting
-`v1.8.6-fork.15`) after reviewing CI `onedir` + replacement verification
-evidence and acknowledging the remaining residual disclosures: (1) upstream
-source URLs are pinned rather than self-hosted (3-year link-rot risk),
-(2) `libjpeg-turbo` `3.0.3`/`3.1.1` embedded version string discrepancy,
-(3) `LLVM 3.6.2` sub-licences in `opengl32sw.dll`, and (4) notice-only
-Microsoft redistributable terms. The in-workflow `verify_publish_eligibility()`
-check (`APPROVED_RELEASE_TAG` / `APPROVED_RELEASE_SHA` + hold-lift +
-`index.json` binding) is defense-in-depth only, not a standalone tamper-proof
-boundary against an unapproved commit editing `release.yml`; real out-of-band
-control over tag creation and publish authority rests with `youngunghan` via
-GitHub repository permissions (and optional `v*` protected tag ruleset /
-`release` Environment required reviewer).
+Public release-tag hold lifted by repository owner youngunghan.
+
+Repository owner `youngunghan` reviewed the CI `onedir` and LGPL v3 §4(d)(1)
+Qt `6.9.2` → `6.9.3` replacement verification evidence (`ci.yml` run
+`53173715477`, `release.yml` run `53173718634` on
+`11dc93cdaf5d4c811caef151762780206777b46e`) and approved cutting
+`v1.8.6-fork.15`, acknowledging the remaining residual disclosures: (1)
+upstream source URLs are pinned rather than self-hosted (3-year link-rot
+risk), (2) `libjpeg-turbo` `3.0.3`/`3.1.1` embedded version string
+discrepancy, (3) `LLVM 3.6.2` sub-licences in `opengl32sw.dll`, and (4)
+notice-only Microsoft redistributable terms. The in-workflow
+`verify_publish_eligibility()` check (`APPROVED_RELEASE_TAG` /
+`APPROVED_RELEASE_SHA` + hold-lift + `index.json` binding) is defense-in-depth
+only, not a standalone tamper-proof boundary against an unapproved commit
+editing `release.yml`; real out-of-band control over tag creation and publish
+authority rests with `youngunghan` via GitHub repository permissions (and
+optional `v*` protected tag ruleset / `release` Environment required reviewer).
 
 ## Application icon artwork and dormant notice cleanup
 

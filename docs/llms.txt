@@ -32,4 +32,4 @@
 ## Source of truth
 - 코드: `labelImg.py`, `libs/*.py`, `tools/label_to_csv.py`
 - 빌드: `Makefile`, `setup.py`, `resources.qrc`, `requirements/`
-- 버전: `master` 버전은 `1.8.6+fork.14`를 유지하며, 이 프리릴리스 브랜치(`feat/pyside6-onedir-release`)의 `libs/__init__.py` 버전은 `1.8.6+fork.15`이다(머지 및 공개 릴리스 태그 `v1.8.6-fork.15`는 소유자 `youngunghan` 최종 승인 전 보류). 공개 릴리스 목록은 GitHub Releases 페이지(https://github.com/youngunghan/labelImg/releases)에 있다.
+- 버전: `libs/__init__.py`의 `master` 버전은 `1.8.6+fork.15`이며 대응 릴리스 태그는 `v1.8.6-fork.15`이다. 공개 릴리스 목록은 GitHub Releases 페이지(https://github.com/youngunghan/labelImg/releases)에 있다.
