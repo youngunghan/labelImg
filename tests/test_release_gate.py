@@ -2292,6 +2292,24 @@ def test_onedir_linux_inventory_options_base_library_and_data_provenance(tmp_pat
         assert idx['bundle_mode'] == 'onedir'
         assert idx['base_library_sha256'] == payload['base_library_sha256']
 
+    # Passing both bundle_dir and binary_path must fail closed.
+    other_dir = tmp_path / 'other_bundle'
+    other_dir.mkdir()
+    other_launcher = other_dir / 'labelImg'
+    other_launcher.write_bytes(b'\x7fELFother-launcher')
+    with pytest.raises(mod.LinuxNoticeError, match='only one of binary_path or bundle_dir'):
+        mod.collect_linux_notices(
+            binary_path=other_launcher,
+            bundle_dir=bundle,
+            output_zip=tmp_path / 'both-args.zip',
+            requirements_path=req_file,
+            repo_root=repo_root,
+            release_ref=head,
+            git_commit=head,
+            dpkg_lookup=lambda _m, _sha=None: None,
+            dist_lookup=lambda _name: _Dist(),
+        )
+
     # Unmapped module embedded in launcher PYZ must fail closed.
     _install_fake_reader(toc={'PYZ-00.pyz': (0, 0, 0, 0, 'z')}, pyz_mods=('rogue_launcher_mod',))
     with pytest.raises(mod.LinuxNoticeError, match='unmapped bundled Python module: rogue_launcher_mod'):

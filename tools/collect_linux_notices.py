@@ -1387,9 +1387,10 @@ def collect_linux_notices(
     libpython_dirs: Optional[Sequence[str]] = None,
 ) -> Dict[str, object]:
     if bundle_dir is not None:
+        if binary_path is not None:
+            raise LinuxNoticeError('Specify only one of binary_path or bundle_dir, not both')
         actual_bundle_dir: Optional[Path] = bundle_dir
-        if binary_path is None:
-            binary_path = bundle_dir / 'labelImg'
+        binary_path = bundle_dir / 'labelImg'
         is_onedir = True
     else:
         if binary_path is None:
