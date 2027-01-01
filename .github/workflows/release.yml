@@ -464,6 +464,7 @@ jobs:
               }
               entries = {'bootloader/runw.exe'}
               native = {}
+              native_lower_seen = set()
               module_sources = {}
               base_library_sha256 = None
               stdlib_names = getattr(sys, 'stdlib_module_names', sys.builtin_module_names)
@@ -480,6 +481,10 @@ jobs:
                   if path.casefold() == 'base_library.zip':
                       raise ValueError(f'Unexpected base_library.zip inside onedir launcher CArchive: {path!r}')
                   if suffix in {'.dll', '.pyd', '.exe'}:
+                      path_cf = path.casefold()
+                      if path_cf in native_lower_seen:
+                          raise ValueError(f'Duplicate native binary across launcher and _internal: {path!r}')
+                      native_lower_seen.add(path_cf)
                       native[path] = pe_details(archive.extract(name))
                   if typecode == 'z':
                       entries.add(f'archive/{path}')
@@ -529,6 +534,10 @@ jobs:
                       data = full_f.read_bytes()
                       suffix = Path(rel).suffix.lower()
                       if suffix in {'.dll', '.pyd', '.exe'}:
+                          rel_cf = rel.casefold()
+                          if rel_cf in native_lower_seen:
+                              raise ValueError(f'Duplicate native binary across launcher and _internal: {rel!r}')
+                          native_lower_seen.add(rel_cf)
                           native[rel] = pe_details(data)
                       if rel == 'base_library.zip':
                           if base_library_sha256 is not None:

@@ -2079,6 +2079,12 @@ def test_onedir_windows_inventory_options_base_library_and_guards(tmp_path, monk
     with pytest.raises(ValueError, match='option entry in toc'):
         inv_fn(bundle)
 
+    # Duplicate native binary across launcher and _internal must fail closed (case-insensitive).
+    for dup_name in ('PySide6/Qt6Core.dll', 'pyside6/qt6core.dll'):
+        _install_fake_reader(toc={dup_name: (0, 0, 0, 0, 'b')})
+        with pytest.raises(ValueError, match='Duplicate native binary across launcher and _internal'):
+            inv_fn(bundle)
+
     # base_library.zip embedded inside the launcher CArchive must fail closed (regardless of typecode).
     for tc in ('x', 'b'):
         _install_fake_reader(toc={'base_library.zip': (0, 0, 0, 0, tc)})
@@ -2330,6 +2336,89 @@ def test_onedir_linux_inventory_options_base_library_and_data_provenance(tmp_pat
         _install_fake_reader(toc={'base_library.zip': (0, 0, 0, 0, tc)})
         with pytest.raises(mod.LinuxNoticeError, match='unexpected base_library.zip inside onedir launcher CArchive'):
             mod.read_onedir_contents_with_sources(bundle)
+
+    # Valid same-stem shared-library symlink alias is preserved in index.json and passes provenance.
+    _install_fake_reader()
+    real_lstat = os.lstat
+    real_readlink = os.readlink
+    soname_alias = internal / 'demo_pkg' / 'mod.so.1'
+    soname_alias.write_bytes(b'placeholder')
+    try:
+        monkeypatch.setattr(
+            os, 'lstat',
+            lambda p: types.SimpleNamespace(st_mode=0o120777) if Path(p) == soname_alias else real_lstat(p),
+        )
+        monkeypatch.setattr(
+            os, 'readlink',
+            lambda p: 'mod.so' if Path(p) == soname_alias else real_readlink(p),
+        )
+        alias_zip = tmp_path / 'linux-onedir-alias.zip'
+        alias_payload = mod.collect_linux_notices(
+            bundle_dir=bundle,
+            output_zip=alias_zip,
+            requirements_path=req_file,
+            repo_root=repo_root,
+            release_ref=head,
+            git_commit=head,
+            dpkg_lookup=lambda _m, _sha=None: None,
+            dist_lookup=lambda _name: _Dist(),
+        )
+        assert alias_payload['bundled_symlink_aliases'] == {'demo_pkg/mod.so.1': 'demo_pkg/mod.so'}
+        with ZipFile(alias_zip, 'r') as zf:
+            idx_alias = json.loads(zf.read('index.json').decode('utf-8'))
+            assert idx_alias['bundled_symlink_aliases'] == {'demo_pkg/mod.so.1': 'demo_pkg/mod.so'}
+    finally:
+        monkeypatch.setattr(os, 'lstat', real_lstat)
+        monkeypatch.setattr(os, 'readlink', real_readlink)
+        soname_alias.unlink()
+
+    # Unlisted cross-name shared-library symlink alias must fail closed.
+    evil_alias = internal / 'demo_pkg' / 'libevil.so'
+    evil_alias.write_bytes(b'placeholder')
+    try:
+        monkeypatch.setattr(
+            os, 'lstat',
+            lambda p: types.SimpleNamespace(st_mode=0o120777) if Path(p) == evil_alias else real_lstat(p),
+        )
+        monkeypatch.setattr(
+            os, 'readlink',
+            lambda p: 'mod.so' if Path(p) == evil_alias else real_readlink(p),
+        )
+        with pytest.raises(mod.LinuxNoticeError, match='unmapped shared-library symlink alias'):
+            mod.collect_linux_notices(
+                bundle_dir=bundle,
+                output_zip=tmp_path / 'bad-alias.zip',
+                requirements_path=req_file,
+                repo_root=repo_root,
+                release_ref=head,
+                git_commit=head,
+                dpkg_lookup=lambda _m, _sha=None: None,
+                dist_lookup=lambda _name: _Dist(),
+            )
+    finally:
+        monkeypatch.setattr(os, 'lstat', real_lstat)
+        monkeypatch.setattr(os, 'readlink', real_readlink)
+        evil_alias.unlink()
+
+    # Shared-library symlink colliding with a launcher binary must fail closed.
+    _install_fake_reader(toc={'demo_pkg/libcollide.so': (0, 0, 0, 0, 'b')})
+    collide_lib = internal / 'demo_pkg' / 'libcollide.so'
+    collide_lib.write_bytes(b'placeholder')
+    try:
+        monkeypatch.setattr(
+            os, 'lstat',
+            lambda p: types.SimpleNamespace(st_mode=0o120777) if Path(p) == collide_lib else real_lstat(p),
+        )
+        monkeypatch.setattr(
+            os, 'readlink',
+            lambda p: 'mod.so' if Path(p) == collide_lib else real_readlink(p),
+        )
+        with pytest.raises(mod.LinuxNoticeError, match='duplicate symlink alias across launcher and _internal'):
+            mod.read_onedir_contents_with_sources(bundle)
+    finally:
+        monkeypatch.setattr(os, 'lstat', real_lstat)
+        monkeypatch.setattr(os, 'readlink', real_readlink)
+        collide_lib.unlink()
 
     # Launcher binary colliding with _internal binary must fail closed.
     _install_fake_reader(toc={'demo_pkg/mod.so': (0, 0, 0, 0, 'b')})

@@ -626,9 +626,15 @@ def read_carchive_contents_with_sources(
     return binaries, modules, binary_hashes, module_sources
 
 
+def _shared_lib_stem(name: str) -> str:
+    return Path(name).name.partition('.so')[0]
+
+
 def read_onedir_contents_with_sources(
     bundle_dir: Path,
     binary_name: str = 'labelImg',
+    *,
+    symlink_aliases_out: Optional[Dict[str, str]] = None,
 ) -> Tuple[List[str], List[str], Dict[str, str], Dict[str, set], Dict[str, str], Optional[str]]:
     """Inventory a PyInstaller onedir bundle (launcher CArchive/PYZ + _internal/)."""
     try:
@@ -768,6 +774,13 @@ def read_onedir_contents_with_sources(
                 data_hashes[link_name] = binary_hashes[resolved]
             else:
                 raise LinuxNoticeError(f'unmapped non-library symlink {link_name!r} -> {resolved!r}')
+        else:
+            if link_name in binary_hashes or link_name in data_hashes:
+                raise LinuxNoticeError(
+                    f'duplicate symlink alias across launcher and _internal: {link_name!r}'
+                )
+            if symlink_aliases_out is not None:
+                symlink_aliases_out[link_name] = resolved
     return (
         sorted(binaries_set),
         sorted(modules_set),
@@ -1402,6 +1415,7 @@ def collect_linux_notices(
     binary_hashes: Dict[str, str] = {}
     module_sources: Dict[str, set] = {}
     data_hashes: Dict[str, str] = {}
+    symlink_aliases: Dict[str, str] = {}
     base_library_sha256: Optional[str] = None
     if archive_reader is None:
         if is_onedir and actual_bundle_dir is not None:
@@ -1412,7 +1426,11 @@ def collect_linux_notices(
                 module_sources,
                 data_hashes,
                 base_library_sha256,
-            ) = read_onedir_contents_with_sources(actual_bundle_dir, binary_name=binary_path.name)
+            ) = read_onedir_contents_with_sources(
+                actual_bundle_dir,
+                binary_name=binary_path.name,
+                symlink_aliases_out=symlink_aliases,
+            )
         else:
             (
                 bundled_binaries,
@@ -1656,6 +1674,25 @@ def collect_linux_notices(
                 continue
             errors.append(f'unmapped onedir data file: {member}')
 
+        # 4c. Verify provenance for every shared-library symlink alias.
+        for alias, target in sorted(symlink_aliases.items()):
+            target_sha = binary_hashes.get(target)
+            if not target_sha:
+                errors.append(f'unmapped shared-library symlink alias (missing target hash): {alias} -> {target}')
+                continue
+            if _shared_lib_stem(alias) == _shared_lib_stem(target):
+                continue
+            if alias in wheel_file_hashes:
+                continue
+            copyright_path = dpkg_fn(alias, target_sha)
+            if copyright_path is not None and copyright_path.is_file():
+                try:
+                    if copyright_path.read_bytes().strip():
+                        continue
+                except OSError:
+                    pass
+            errors.append(f'unmapped shared-library symlink alias: {alias} -> {target}')
+
         if errors:
             raise LinuxNoticeError(
                 'Linux licence gate failed with %d unresolved item(s):\n%s'
@@ -1680,6 +1717,7 @@ def collect_linux_notices(
             'build_only_pins': build_only,
             'bundled_binaries': bundled_binaries,
             'bundled_binary_hashes': binary_hashes,
+            'bundled_symlink_aliases': symlink_aliases,
             'cpython_binary_hashes': cpython_binary_hashes,
             'module_owners': module_owners,
             'components': components,
