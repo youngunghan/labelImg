@@ -2079,6 +2079,12 @@ def test_onedir_windows_inventory_options_base_library_and_guards(tmp_path, monk
     with pytest.raises(ValueError, match='option entry in toc'):
         inv_fn(bundle)
 
+    # base_library.zip embedded inside the launcher CArchive must fail closed (regardless of typecode).
+    for tc in ('x', 'b'):
+        _install_fake_reader(toc={'base_library.zip': (0, 0, 0, 0, tc)})
+        with pytest.raises(ValueError, match='Unexpected base_library.zip inside onedir launcher CArchive'):
+            inv_fn(bundle)
+
     # Missing base_library.zip must fail closed.
     _install_fake_reader()
     base_file = internal / 'base_library.zip'
@@ -2318,6 +2324,26 @@ def test_onedir_linux_inventory_options_base_library_and_data_provenance(tmp_pat
             dist_lookup=lambda _name: _Dist(),
         )
     mystery.unlink()
+
+    # base_library.zip embedded inside the launcher CArchive must fail closed (regardless of typecode).
+    for tc in ('x', 'b'):
+        _install_fake_reader(toc={'base_library.zip': (0, 0, 0, 0, tc)})
+        with pytest.raises(mod.LinuxNoticeError, match='unexpected base_library.zip inside onedir launcher CArchive'):
+            mod.read_onedir_contents_with_sources(bundle)
+
+    # Unmapped non-Python data entry embedded in launcher CArchive must fail closed.
+    _install_fake_reader(toc={'extra.dat': (0, 0, 0, 0, 'x')})
+    with pytest.raises(mod.LinuxNoticeError, match='unmapped onedir data file: extra.dat'):
+        mod.collect_linux_notices(
+            bundle_dir=bundle,
+            output_zip=tmp_path / 'bad-launcher-data.zip',
+            requirements_path=req_file,
+            repo_root=repo_root,
+            release_ref=head,
+            git_commit=head,
+            dpkg_lookup=lambda _m, _sha=None: None,
+            dist_lookup=lambda _name: _Dist(),
+        )
 
     # Missing base_library.zip must fail closed.
     _install_fake_reader()

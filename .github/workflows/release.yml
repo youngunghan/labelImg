@@ -477,6 +477,8 @@ jobs:
                   suffix = Path(path).suffix.lower()
                   if typecode in ('o', b'o'):
                       raise ValueError(f'Unexpected CArchive option entry in toc: {path!r}')
+                  if path.casefold() == 'base_library.zip':
+                      raise ValueError(f'Unexpected base_library.zip inside onedir launcher CArchive: {path!r}')
                   if suffix in {'.dll', '.pyd', '.exe'}:
                       native[path] = pe_details(archive.extract(name))
                   if typecode == 'z':
@@ -485,14 +487,6 @@ jobs:
                       for module in pyz.toc:
                           entries.add(module_path(module))
                           record_mod(str(module), 'pyz')
-                  elif path == 'base_library.zip':
-                      if base_library_sha256 is not None:
-                          raise ValueError('Duplicate base_library.zip in CArchive')
-                      entries.add(path)
-                      base_mods, base_library_sha256 = _inspect_base_library_zip(archive.extract(name))
-                      for module in base_mods:
-                          entries.add(module_path(module))
-                          record_mod(module, 'base_library.zip')
                   elif typecode == 's' and path.startswith('pyi_rth_') and path not in core_hooks:
                       entries.add(f'runtime-hook/{path}')
                       record_mod(_module_from_path(path), 'carchive-script')

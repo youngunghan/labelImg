@@ -519,6 +519,8 @@ def read_carchive_contents_full(
     binary_path: Path,
     *,
     expected_options: Sequence[str] = (),
+    forbid_base_library: bool = False,
+    data_hashes_out: Optional[Dict[str, str]] = None,
 ) -> Tuple[List[str], List[str], Dict[str, str], Dict[str, set], Optional[str]]:
     """Return ``(bundled_binaries, bundled_modules, binary_hashes, module_sources, base_library_sha256)``."""
     from PyInstaller.archive.readers import CArchiveReader
@@ -548,6 +550,8 @@ def read_carchive_contents_full(
         norm = name.replace('\\', '/')
         if typcd in ('o', b'o'):
             raise LinuxNoticeError(f'unexpected CArchive option entry in toc: {norm!r}')
+        if forbid_base_library and norm.casefold() == 'base_library.zip':
+            raise LinuxNoticeError(f'unexpected base_library.zip inside onedir launcher CArchive: {norm!r}')
         if typcd in ('b', b'b'):
             all_entries.add(norm)
             binaries.append(norm)
@@ -597,6 +601,13 @@ def read_carchive_contents_full(
                 if norm_py is None:
                     raise LinuxNoticeError(f'unsafe bundled Python data entry: {norm!r}')
                 record_module(_module_name_from_carchive_entry(norm_py), 'carchive-py-data')
+            elif data_hashes_out is not None:
+                norm_data = _normalize_archive_path(norm)
+                if norm_data is None:
+                    raise LinuxNoticeError(f'unsafe CArchive data entry path: {norm!r}')
+                if norm_data in data_hashes_out:
+                    raise LinuxNoticeError(f'duplicate CArchive data entry: {norm_data!r}')
+                data_hashes_out[norm_data] = hashlib.sha256(data).hexdigest()
 
     binaries_set = set(binaries)
     _validate_archive_symlinks(symlinks, all_entries, binaries_set)
@@ -648,10 +659,13 @@ def read_onedir_contents_with_sources(
         raise LinuxNoticeError(f'onedir contents directory is not a regular directory: {internal_dir}')
 
     # 1. Inventory the launcher executable's embedded CArchive/PYZ and validate options.
+    launcher_data_hashes: Dict[str, str] = {}
     c_binaries, c_modules, binary_hashes, module_sources, base_library_sha256 = (
         read_carchive_contents_full(
             binary_path,
             expected_options=ONEDIR_EXPECTED_OPTIONS,
+            forbid_base_library=True,
+            data_hashes_out=launcher_data_hashes,
         )
     )
     binaries_set = set(c_binaries)
@@ -661,7 +675,7 @@ def read_onedir_contents_with_sources(
     internal_binaries = set()
     all_dirs = set()
     symlinks: Dict[str, str] = {}
-    data_hashes: Dict[str, str] = {}
+    data_hashes: Dict[str, str] = dict(launcher_data_hashes)
 
     def record_module(mod_name: str, source_kind: str) -> None:
         if mod_name:
@@ -730,6 +744,8 @@ def read_onedir_contents_with_sources(
             elif norm_f.endswith(('.py', '.pyc', '.pyo')):
                 record_module(_module_name_from_carchive_entry(norm_f), 'onedir-py-data')
             else:
+                if norm_f in data_hashes:
+                    raise LinuxNoticeError(f'duplicate data entry across launcher and _internal: {norm_f!r}')
                 data_hashes[norm_f] = digest
 
     if base_library_sha256 is None:
