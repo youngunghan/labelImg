@@ -2392,6 +2392,41 @@ def test_onedir_linux_inventory_options_base_library_and_data_provenance(tmp_pat
         monkeypatch.setattr(os, 'readlink', real_readlink)
         soname_alias.unlink()
 
+    # Same-stem shared-library symlink whose alias is in wheel_file_hashes with DIFFERENT bytes must fail closed.
+    conflicting_soname = site / 'demo_pkg' / 'mod.so.1'
+    conflicting_soname.write_bytes(b'\x7fELFconflicting-soname-bytes')
+
+    class _DistWithConflictingSoname(_Dist):
+        files = _Dist.files + [_FP('demo_pkg/mod.so.1')]
+
+    soname_conflict_alias = internal / 'demo_pkg' / 'mod.so.1'
+    soname_conflict_alias.write_bytes(b'placeholder')
+    try:
+        monkeypatch.setattr(
+            os, 'lstat',
+            lambda p: types.SimpleNamespace(st_mode=0o120777) if Path(p) == soname_conflict_alias else real_lstat(p),
+        )
+        monkeypatch.setattr(
+            os, 'readlink',
+            lambda p: 'mod.so' if Path(p) == soname_conflict_alias else real_readlink(p),
+        )
+        with pytest.raises(mod.LinuxNoticeError, match='conflicting wheel hash for shared-library symlink alias'):
+            mod.collect_linux_notices(
+                bundle_dir=bundle,
+                output_zip=tmp_path / 'bad-soname-hash.zip',
+                requirements_path=req_file,
+                repo_root=repo_root,
+                release_ref=head,
+                git_commit=head,
+                dpkg_lookup=lambda _m, _sha=None: None,
+                dist_lookup=lambda _name: _DistWithConflictingSoname(),
+            )
+    finally:
+        monkeypatch.setattr(os, 'lstat', real_lstat)
+        monkeypatch.setattr(os, 'readlink', real_readlink)
+        soname_conflict_alias.unlink()
+        conflicting_soname.unlink()
+
     # Cross-name shared-library symlink whose alias is in wheel_file_hashes with DIFFERENT bytes must fail closed.
     other_wheel_so = site / 'demo_pkg' / 'libother.so'
     other_wheel_so.write_bytes(b'\x7fELFdifferent-so')
@@ -2410,7 +2445,7 @@ def test_onedir_linux_inventory_options_base_library_and_data_provenance(tmp_pat
             os, 'readlink',
             lambda p: 'mod.so' if Path(p) == other_alias else real_readlink(p),
         )
-        with pytest.raises(mod.LinuxNoticeError, match='unmapped shared-library symlink alias'):
+        with pytest.raises(mod.LinuxNoticeError, match='conflicting wheel hash for shared-library symlink alias'):
             mod.collect_linux_notices(
                 bundle_dir=bundle,
                 output_zip=tmp_path / 'bad-alias-hash.zip',

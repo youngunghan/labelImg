@@ -1690,9 +1690,12 @@ def collect_linux_notices(
             if not target_sha:
                 errors.append(f'unmapped shared-library symlink alias (missing target hash): {alias} -> {target}')
                 continue
-            if _shared_lib_stem(alias) == _shared_lib_stem(target):
+            alias_wheel_sha = wheel_file_hashes.get(alias)
+            if alias_wheel_sha is not None:
+                if alias_wheel_sha != target_sha:
+                    errors.append(f'conflicting wheel hash for shared-library symlink alias: {alias} -> {target}')
                 continue
-            if wheel_file_hashes.get(alias) == target_sha:
+            if _shared_lib_stem(alias) == _shared_lib_stem(target):
                 continue
             copyright_path = dpkg_fn(alias, target_sha)
             if copyright_path is not None and copyright_path.is_file():
