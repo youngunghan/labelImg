@@ -2480,6 +2480,44 @@ def test_onedir_linux_inventory_options_base_library_and_data_provenance(tmp_pat
         other_alias.unlink()
         other_wheel_so.unlink()
 
+    # Cross-name shared-library symlink resolved via dpkg_lookup archives copyright and records component.
+    sys_alias_copy = tmp_path / 'usr' / 'share' / 'doc' / 'libaliaspkg' / 'copyright'
+    sys_alias_copy.parent.mkdir(parents=True, exist_ok=True)
+    sys_alias_copy.write_text('BSD-2-Clause alias copyright\n', encoding='utf-8')
+    dpkg_alias = internal / 'demo_pkg' / 'libdpkgalias.so'
+    dpkg_alias.write_bytes(b'placeholder')
+    try:
+        monkeypatch.setattr(
+            os, 'lstat',
+            lambda p: types.SimpleNamespace(st_mode=0o120777) if Path(p) == dpkg_alias else real_lstat(p),
+        )
+        monkeypatch.setattr(
+            os, 'readlink',
+            lambda p: 'mod.so' if Path(p) == dpkg_alias else real_readlink(p),
+        )
+        dpkg_zip = tmp_path / 'linux-onedir-dpkg-alias.zip'
+        dpkg_payload = mod.collect_linux_notices(
+            bundle_dir=bundle,
+            output_zip=dpkg_zip,
+            requirements_path=req_file,
+            repo_root=repo_root,
+            release_ref=head,
+            git_commit=head,
+            dpkg_lookup=lambda m, _sha=None: sys_alias_copy if m == 'demo_pkg/libdpkgalias.so' else None,
+            dist_lookup=lambda _name: _Dist(),
+        )
+        assert dpkg_payload['bundled_symlink_aliases'] == {'demo_pkg/libdpkgalias.so': 'demo_pkg/mod.so'}
+        with ZipFile(dpkg_zip, 'r') as zf:
+            assert zf.read('licenses/system/libaliaspkg/copyright') == sys_alias_copy.read_bytes()
+            idx_dpkg = json.loads(zf.read('index.json').decode('utf-8'))
+            sys_comp = next(c for c in idx_dpkg['components'] if c['component'] == 'system:libaliaspkg')
+            assert sys_comp['matched_binaries'] == ['demo_pkg/libdpkgalias.so']
+            assert sys_comp['files'] == ['licenses/system/libaliaspkg/copyright']
+    finally:
+        monkeypatch.setattr(os, 'lstat', real_lstat)
+        monkeypatch.setattr(os, 'readlink', real_readlink)
+        dpkg_alias.unlink()
+
     # Unlisted cross-name shared-library symlink alias must fail closed.
     evil_alias = internal / 'demo_pkg' / 'libevil.so'
     evil_alias.write_bytes(b'placeholder')
@@ -2788,6 +2826,22 @@ def test_verify_publish_eligibility_guard(tmp_path):
         tmp_path / 'win_reserved.zip',
         "The phrase 'public release-tag hold lifted by repository owner' is reserved for future approval.\n",
     )
+    win_fenced = _make_notices(
+        tmp_path / 'win_fenced.zip',
+        f"Example:\n```\n{lift_text}```\n",
+    )
+    win_comment_closed = _make_notices(
+        tmp_path / 'win_comment_closed.zip',
+        f"<!--\n{lift_text}-->\n",
+    )
+    win_comment_unclosed = _make_notices(
+        tmp_path / 'win_comment_unclosed.zip',
+        f"<!--\n{lift_text}",
+    )
+    win_comment_in_fence = _make_notices(
+        tmp_path / 'win_comment_in_fence.zip',
+        f"```\n<!-- unclosed inside fence\n```\n{lift_text}",
+    )
     win_conflict = _make_notices(
         tmp_path / 'win_conflict.zip',
         'Public release-tag hold remains active. Public release-tag hold lifted by repository owner.\n',
@@ -2798,9 +2852,10 @@ def test_verify_publish_eligibility_guard(tmp_path):
     win_no_base = _make_notices(tmp_path / 'win_no_base.zip', lift_text, base_library_sha256=None)
     win_bad_base = _make_notices(tmp_path / 'win_bad_base.zip', lift_text, base_library_sha256='bad-sha')
 
-    # Valid owner-approved tag targeting H2 passes (including CRLF Windows notices).
+    # Valid owner-approved tag targeting H2 passes (including CRLF and comment opener inside fence).
     fn('push', 'refs/tags/v1.8.6-fork.15', h2, 'v1.8.6-fork.15', h2, win_ok, lin_ok)
     fn('push', 'refs/tags/v1.8.6-fork.15', h2, 'v1.8.6-fork.15', h2, win_crlf, lin_ok)
+    fn('push', 'refs/tags/v1.8.6-fork.15', h2, 'v1.8.6-fork.15', h2, win_comment_in_fence, lin_ok)
 
     # Branch dispatch rejected.
     with pytest.raises(ValueError, match='tag push event'):
@@ -2828,6 +2883,9 @@ def test_verify_publish_eligibility_guard(tmp_path):
         (win_empty, 'missing explicit owner release-hold lift'),
         (win_unrelated, 'missing explicit owner release-hold lift'),
         (win_reserved, 'missing explicit owner release-hold lift'),
+        (win_fenced, 'missing explicit owner release-hold lift'),
+        (win_comment_closed, 'missing explicit owner release-hold lift'),
+        (win_comment_unclosed, 'missing explicit owner release-hold lift'),
         (win_conflict, 'hold phrase is still active'),
     ):
         with pytest.raises(ValueError, match=expected):

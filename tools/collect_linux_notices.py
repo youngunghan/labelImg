@@ -1668,15 +1668,6 @@ def collect_linux_notices(
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 dest.write_bytes(copyright_bytes)
 
-        for pkg_name, libs in sorted(system_mapped.items()):
-            components.append({
-                'component': f'system:{pkg_name}',
-                'version': 'distro',
-                'source_kind': 'dpkg-copyright',
-                'matched_binaries': sorted(libs),
-                'files': [f'licenses/system/{pkg_name}/copyright'],
-            })
-
         # 4b. Verify provenance for every onedir non-binary, non-base_library data file.
         for member, expected_sha in sorted(data_hashes.items()):
             if wheel_file_hashes.get(member) == expected_sha:
@@ -1699,13 +1690,32 @@ def collect_linux_notices(
             if _shared_lib_stem(alias) == _shared_lib_stem(target):
                 continue
             copyright_path = dpkg_fn(alias, target_sha)
-            if copyright_path is not None and copyright_path.is_file():
-                try:
-                    if copyright_path.read_bytes().strip():
-                        continue
-                except OSError:
-                    pass
-            errors.append(f'unmapped shared-library symlink alias: {alias} -> {target}')
+            if copyright_path is None or not copyright_path.is_file():
+                errors.append(f'unmapped shared-library symlink alias: {alias} -> {target}')
+                continue
+            try:
+                copyright_bytes = copyright_path.read_bytes()
+            except OSError as exc:
+                errors.append(f'{alias}: unreadable dpkg copyright file {copyright_path}: {exc}')
+                continue
+            if not copyright_bytes.strip():
+                errors.append(f'{alias}: empty dpkg copyright file {copyright_path}')
+                continue
+            pkg_name = copyright_path.parent.name
+            system_mapped.setdefault(pkg_name, []).append(alias)
+            dest = staging / 'licenses' / 'system' / pkg_name / 'copyright'
+            if not dest.exists():
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(copyright_bytes)
+
+        for pkg_name, libs in sorted(system_mapped.items()):
+            components.append({
+                'component': f'system:{pkg_name}',
+                'version': 'distro',
+                'source_kind': 'dpkg-copyright',
+                'matched_binaries': sorted(libs),
+                'files': [f'licenses/system/{pkg_name}/copyright'],
+            })
 
         if errors:
             raise LinuxNoticeError(

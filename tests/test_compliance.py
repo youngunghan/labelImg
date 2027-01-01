@@ -343,9 +343,45 @@ def test_third_party_notices_and_readme_disclosures():
         assert required in notices, f'Missing disclosure in THIRD_PARTY_NOTICES.md: {required}'
     notices_lower = notices.lower()
     hold_active = 'public release-tag hold remains active' in notices_lower
+    prose_lines = []
+    fence_char = None
+    fence_len = 0
+    in_comment = False
+    for line in notices.splitlines():
+        if in_comment:
+            end_idx = line.find('-->')
+            if end_idx == -1:
+                continue
+            in_comment = False
+            line = line[end_idx + 3:]
+        stripped = line.lstrip()
+        if fence_char is not None:
+            if re.match(rf'^{re.escape(fence_char)}{{{fence_len},}}\s*$', stripped):
+                fence_char = None
+                fence_len = 0
+            continue
+        m = re.match(r'^(`{3,}|~{3,})', stripped)
+        if m:
+            fence_char = m.group(1)[0]
+            fence_len = len(m.group(1))
+            continue
+        out_parts = []
+        pos = 0
+        while True:
+            start_idx = line.find('<!--', pos)
+            if start_idx == -1:
+                out_parts.append(line[pos:])
+                break
+            out_parts.append(line[pos:start_idx])
+            end_idx = line.find('-->', start_idx + 4)
+            if end_idx == -1:
+                in_comment = True
+                break
+            pos = end_idx + 3
+        prose_lines.append(''.join(out_parts))
     hold_lifted = len(re.findall(
         r'^public release-tag hold lifted by repository owner youngunghan\.$',
-        notices,
+        '\n'.join(prose_lines),
         re.MULTILINE | re.IGNORECASE,
     )) == 1
     assert hold_active != hold_lifted, (
