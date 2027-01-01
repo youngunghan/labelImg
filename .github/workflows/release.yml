@@ -473,44 +473,35 @@ jobs:
                   if mod_name:
                       module_sources.setdefault(mod_name, set()).add(source_kind)
 
+              allowed_launcher_typecodes = frozenset({'m', 'M', 's', 'z'})
               for name, (*_, typecode) in archive.toc.items():
                   path = name.replace('\\', '/')
-                  suffix = Path(path).suffix.lower()
-                  if typecode in ('o', b'o'):
+                  tc = typecode.decode('ascii', errors='replace') if isinstance(typecode, bytes) else str(typecode)
+                  if tc == 'o':
                       raise ValueError(f'Unexpected CArchive option entry in toc: {path!r}')
                   if path.casefold() == 'base_library.zip':
                       raise ValueError(f'Unexpected base_library.zip inside onedir launcher CArchive: {path!r}')
-                  if suffix in {'.dll', '.pyd', '.exe'}:
-                      path_cf = path.casefold()
-                      if path_cf in native_lower_seen:
-                          raise ValueError(f'Duplicate native binary across launcher and _internal: {path!r}')
-                      native_lower_seen.add(path_cf)
-                      native[path] = pe_details(archive.extract(name))
-                  if typecode == 'z':
+                  if tc not in allowed_launcher_typecodes:
+                      raise ValueError(
+                          f'Unexpected extractable/disallowed CArchive entry in onedir launcher: {path!r} (typecode={tc!r})'
+                      )
+                  if tc == 'z':
                       entries.add(f'archive/{path}')
                       pyz = archive.open_embedded_archive(name)
                       for module in pyz.toc:
                           entries.add(module_path(module))
                           record_mod(str(module), 'pyz')
-                  elif typecode == 's' and path.startswith('pyi_rth_') and path not in core_hooks:
+                  elif tc == 's' and path.startswith('pyi_rth_') and path not in core_hooks:
                       entries.add(f'runtime-hook/{path}')
                       record_mod(_module_from_path(path), 'carchive-script')
-                  elif typecode == 's':
+                  elif tc == 's':
                       mod = _module_from_path(path)
                       entries.add(module_path(mod))
                       record_mod(mod, 'carchive-script')
-                  elif typecode in {'m', 'M'}:
+                  else:
                       mod = _module_from_path(path)
                       entries.add(module_path(mod))
                       record_mod(mod, 'carchive-module')
-                  elif suffix == '.pyd' and '/' not in path and path.split('.')[0] in stdlib_names:
-                      entries.add(f'stdlib/{path}')
-                  elif suffix in {'.py', '.pyc', '.pyo'}:
-                      mod = _module_from_path(path)
-                      entries.add(module_path(mod))
-                      record_mod(mod, 'carchive-py-data')
-                  else:
-                      entries.add(path)
 
               for dirpath, dirnames, filenames in os.walk(
                   internal_dir, followlinks=False, onerror=_raise_walk_error,

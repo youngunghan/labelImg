@@ -2079,14 +2079,21 @@ def test_onedir_windows_inventory_options_base_library_and_guards(tmp_path, monk
     with pytest.raises(ValueError, match='option entry in toc'):
         inv_fn(bundle)
 
-    # Duplicate native binary across launcher and _internal must fail closed (case-insensitive).
-    for dup_name in ('PySide6/Qt6Core.dll', 'pyside6/qt6core.dll'):
-        _install_fake_reader(toc={dup_name: (0, 0, 0, 0, 'b')})
-        with pytest.raises(ValueError, match='Duplicate native binary across launcher and _internal'):
+    # Disallowed/extractable CArchive entries inside onedir launcher must fail closed.
+    for bad_name, tc in (
+        ('PySide6/Qt6Core.dll', 'b'),
+        ('unique_approved.dll', 'b'),
+        ('extra.dat', 'x'),
+        ('liblink.dll', 'n'),
+        ('extra.zip', 'Z'),
+        ('dep:foo', 'd'),
+    ):
+        _install_fake_reader(toc={bad_name: (0, 0, 0, 0, tc)})
+        with pytest.raises(ValueError, match='Unexpected extractable/disallowed CArchive entry in onedir launcher'):
             inv_fn(bundle)
 
     # base_library.zip embedded inside the launcher CArchive must fail closed (regardless of typecode).
-    for tc in ('x', 'b'):
+    for tc in ('x', 'b', 'm', 's'):
         _install_fake_reader(toc={'base_library.zip': (0, 0, 0, 0, tc)})
         with pytest.raises(ValueError, match='Unexpected base_library.zip inside onedir launcher CArchive'):
             inv_fn(bundle)
@@ -2331,13 +2338,21 @@ def test_onedir_linux_inventory_options_base_library_and_data_provenance(tmp_pat
         )
     mystery.unlink()
 
-    # Launcher CArchive symlink entry must fail closed in onedir mode.
-    _install_fake_reader(toc={'libevil.so': (0, 0, 0, 0, 'n')})
-    with pytest.raises(mod.LinuxNoticeError, match='unexpected symlink entry in onedir launcher CArchive'):
-        mod.read_onedir_contents_with_sources(bundle)
+    # Disallowed/extractable CArchive entries inside onedir launcher must fail closed.
+    for bad_name, tc in (
+        ('demo_pkg/mod.so', 'b'),
+        ('unique_approved.so', 'b'),
+        ('extra.dat', 'x'),
+        ('libevil.so', 'n'),
+        ('extra.zip', 'Z'),
+        ('dep:foo', 'd'),
+    ):
+        _install_fake_reader(toc={bad_name: (0, 0, 0, 0, tc)})
+        with pytest.raises(mod.LinuxNoticeError, match='unexpected extractable/disallowed CArchive entry in onedir launcher'):
+            mod.read_onedir_contents_with_sources(bundle)
 
     # base_library.zip embedded inside the launcher CArchive must fail closed (regardless of typecode).
-    for tc in ('x', 'b'):
+    for tc in ('x', 'b', 'm', 's'):
         _install_fake_reader(toc={'base_library.zip': (0, 0, 0, 0, tc)})
         with pytest.raises(mod.LinuxNoticeError, match='unexpected base_library.zip inside onedir launcher CArchive'):
             mod.read_onedir_contents_with_sources(bundle)
@@ -2440,67 +2455,6 @@ def test_onedir_linux_inventory_options_base_library_and_data_provenance(tmp_pat
         monkeypatch.setattr(os, 'readlink', real_readlink)
         evil_alias.unlink()
 
-    # Shared-library symlink colliding with a launcher binary must fail closed.
-    _install_fake_reader(toc={'demo_pkg/libcollide.so': (0, 0, 0, 0, 'b')})
-    collide_lib = internal / 'demo_pkg' / 'libcollide.so'
-    collide_lib.write_bytes(b'placeholder')
-    try:
-        monkeypatch.setattr(
-            os, 'lstat',
-            lambda p: types.SimpleNamespace(st_mode=0o120777) if Path(p) == collide_lib else real_lstat(p),
-        )
-        monkeypatch.setattr(
-            os, 'readlink',
-            lambda p: 'mod.so' if Path(p) == collide_lib else real_readlink(p),
-        )
-        with pytest.raises(mod.LinuxNoticeError, match='duplicate symlink alias across launcher and _internal'):
-            mod.read_onedir_contents_with_sources(bundle)
-    finally:
-        monkeypatch.setattr(os, 'lstat', real_lstat)
-        monkeypatch.setattr(os, 'readlink', real_readlink)
-        collide_lib.unlink()
-
-    # Launcher binary colliding with _internal binary must fail closed.
-    _install_fake_reader(toc={'demo_pkg/mod.so': (0, 0, 0, 0, 'b')})
-    with pytest.raises(mod.LinuxNoticeError, match='duplicate binary entry across launcher and _internal'):
-        mod.read_onedir_contents_with_sources(bundle)
-
-    # Launcher data colliding with non-library symlink under _internal must fail closed.
-    _install_fake_reader(toc={'launcher_only.dat': (0, 0, 0, 0, 'x')})
-    real_lstat = os.lstat
-    real_readlink = os.readlink
-    collide_link = internal / 'launcher_only.dat'
-    collide_link.write_bytes(b'placeholder')
-    try:
-        monkeypatch.setattr(
-            os, 'lstat',
-            lambda p: types.SimpleNamespace(st_mode=0o120777) if Path(p) == collide_link else real_lstat(p),
-        )
-        monkeypatch.setattr(
-            os, 'readlink',
-            lambda p: 'demo_pkg/asset.dat' if Path(p) == collide_link else real_readlink(p),
-        )
-        with pytest.raises(mod.LinuxNoticeError, match='duplicate data entry across launcher and symlink'):
-            mod.read_onedir_contents_with_sources(bundle)
-    finally:
-        monkeypatch.setattr(os, 'lstat', real_lstat)
-        monkeypatch.setattr(os, 'readlink', real_readlink)
-        collide_link.unlink()
-
-    # Unmapped non-Python data entry embedded in launcher CArchive must fail closed.
-    _install_fake_reader(toc={'extra.dat': (0, 0, 0, 0, 'x')})
-    with pytest.raises(mod.LinuxNoticeError, match='unmapped onedir data file: extra.dat'):
-        mod.collect_linux_notices(
-            bundle_dir=bundle,
-            output_zip=tmp_path / 'bad-launcher-data.zip',
-            requirements_path=req_file,
-            repo_root=repo_root,
-            release_ref=head,
-            git_commit=head,
-            dpkg_lookup=lambda _m, _sha=None: None,
-            dist_lookup=lambda _name: _Dist(),
-        )
-
     # Missing base_library.zip must fail closed.
     _install_fake_reader()
     base_file = internal / 'base_library.zip'
@@ -2511,8 +2465,8 @@ def test_onedir_linux_inventory_options_base_library_and_data_provenance(tmp_pat
     finally:
         base_file.write_bytes(base_bytes)
 
-    # Symlink under _internal pointing only to a launcher CArchive binary must fail closed.
-    _install_fake_reader(toc={'libonly_in_carchive.so': (0, 0, 0, 0, 'b')})
+    # Dangling symlink under _internal pointing to a non-existent library must fail closed.
+    _install_fake_reader()
     real_lstat = os.lstat
     real_readlink = os.readlink
     fake_link = internal / 'libalias.so'
@@ -2524,7 +2478,7 @@ def test_onedir_linux_inventory_options_base_library_and_data_provenance(tmp_pat
         )
         monkeypatch.setattr(
             os, 'readlink',
-            lambda p: 'libonly_in_carchive.so' if Path(p) == fake_link else real_readlink(p),
+            lambda p: 'libmissing_target.so' if Path(p) == fake_link else real_readlink(p),
         )
         with pytest.raises(mod.LinuxNoticeError, match='dangling archive symlink'):
             mod.read_onedir_contents_with_sources(bundle)

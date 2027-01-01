@@ -515,10 +515,14 @@ def _validate_archive_symlinks(
     return resolved_targets
 
 
+ONEDIR_LAUNCHER_ALLOWED_TYPECODES = frozenset({'m', 'M', 's', 'z'})
+
+
 def read_carchive_contents_full(
     binary_path: Path,
     *,
     expected_options: Sequence[str] = (),
+    onedir_launcher: bool = False,
     forbid_base_library: bool = False,
     forbid_symlinks: bool = False,
     data_hashes_out: Optional[Dict[str, str]] = None,
@@ -548,11 +552,16 @@ def read_carchive_contents_full(
     for name, entry in reader.toc.items():
         # PyInstaller 6 CArchive TOC tuple: (pos, dlen, ulen, flag, typcd) or legacy 6-tuple.
         typcd = entry[4] if len(entry) > 4 else ''
+        tc = typcd.decode('ascii', errors='replace') if isinstance(typcd, bytes) else str(typcd)
         norm = name.replace('\\', '/')
-        if typcd in ('o', b'o'):
+        if tc == 'o':
             raise LinuxNoticeError(f'unexpected CArchive option entry in toc: {norm!r}')
-        if forbid_base_library and norm.casefold() == 'base_library.zip':
+        if (onedir_launcher or forbid_base_library) and norm.casefold() == 'base_library.zip':
             raise LinuxNoticeError(f'unexpected base_library.zip inside onedir launcher CArchive: {norm!r}')
+        if onedir_launcher and tc not in ONEDIR_LAUNCHER_ALLOWED_TYPECODES:
+            raise LinuxNoticeError(
+                f'unexpected extractable/disallowed CArchive entry in onedir launcher: {norm!r} (typecode={tc!r})'
+            )
         if typcd in ('b', b'b'):
             all_entries.add(norm)
             binaries.append(norm)
@@ -668,14 +677,11 @@ def read_onedir_contents_with_sources(
         raise LinuxNoticeError(f'onedir contents directory is not a regular directory: {internal_dir}')
 
     # 1. Inventory the launcher executable's embedded CArchive/PYZ and validate options.
-    launcher_data_hashes: Dict[str, str] = {}
     c_binaries, c_modules, binary_hashes, module_sources, base_library_sha256 = (
         read_carchive_contents_full(
             binary_path,
             expected_options=ONEDIR_EXPECTED_OPTIONS,
-            forbid_base_library=True,
-            forbid_symlinks=True,
-            data_hashes_out=launcher_data_hashes,
+            onedir_launcher=True,
         )
     )
     binaries_set = set(c_binaries)
@@ -685,7 +691,7 @@ def read_onedir_contents_with_sources(
     internal_binaries = set()
     all_dirs = set()
     symlinks: Dict[str, str] = {}
-    data_hashes: Dict[str, str] = dict(launcher_data_hashes)
+    data_hashes: Dict[str, str] = {}
 
     def record_module(mod_name: str, source_kind: str) -> None:
         if mod_name:
