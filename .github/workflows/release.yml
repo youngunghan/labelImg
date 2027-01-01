@@ -195,24 +195,32 @@ jobs:
           $env:QT_QPA_PLATFORM = 'offscreen'
           $env:LABELIMG_SELF_TEST = Join-Path $env:RUNNER_TEMP 'selftest.json'
           $env:LABELIMG_SELF_TEST_REQUIRE_AI = '1'
-          $process = Start-Process -FilePath 'dist/labelImg/labelImg.exe' -PassThru
-          $null = $process.Handle # Open the process handle before it exits so ExitCode is populated.
-          $exited = $process.WaitForExit(180000)
-          if (-not $exited) {
-            Stop-Process -Id $process.Id -Force
-          }
-          if (Test-Path $env:LABELIMG_SELF_TEST) { Get-Content $env:LABELIMG_SELF_TEST }
-          if (-not $exited) { throw 'Self-test timed out after 180 seconds' }
-          if ($null -eq $process.ExitCode) { throw 'Self-test exit code is unavailable' }
-          if ($process.ExitCode -ne 0) { throw "Self-test exited with $($process.ExitCode)" }
-          if (-not (Test-Path $env:LABELIMG_SELF_TEST)) { throw 'Self-test report is missing' }
-          $report = Get-Content $env:LABELIMG_SELF_TEST -Raw | ConvertFrom-Json
-          if ($report.passed -ne $true -or $report.frozen -ne $true -or
-              $report.resources -ne 'ok' -or $report.main_window -ne 'ok' -or
-              $report.strings -ne 'ok' -or $report.image_open -ne 'ok' -or
-              $report.predefined_classes -le 0 -or
-              $report.ai -ne 'ok' -or $report.bundled_class_file -ne 'ok') {
-            throw 'Self-test did not confirm passed, resources, main_window, strings, image_open, frozen mode, ONNX runtime, and bundled classes'
+          $smokeDir = Join-Path $env:RUNNER_TEMP 'smoke-labelImg'
+          if (Test-Path -LiteralPath $smokeDir) { Remove-Item -LiteralPath $smokeDir -Recurse -Force }
+          Copy-Item -Path 'dist/labelImg' -Destination $smokeDir -Recurse -Force
+          try {
+            $smokeExe = Join-Path $smokeDir 'labelImg.exe'
+            $process = Start-Process -FilePath $smokeExe -WorkingDirectory $env:RUNNER_TEMP -PassThru
+            $null = $process.Handle # Open the process handle before it exits so ExitCode is populated.
+            $exited = $process.WaitForExit(180000)
+            if (-not $exited) {
+              Stop-Process -Id $process.Id -Force
+            }
+            if (Test-Path $env:LABELIMG_SELF_TEST) { Get-Content $env:LABELIMG_SELF_TEST }
+            if (-not $exited) { throw 'Self-test timed out after 180 seconds' }
+            if ($null -eq $process.ExitCode) { throw 'Self-test exit code is unavailable' }
+            if ($process.ExitCode -ne 0) { throw "Self-test exited with $($process.ExitCode)" }
+            if (-not (Test-Path $env:LABELIMG_SELF_TEST)) { throw 'Self-test report is missing' }
+            $report = Get-Content $env:LABELIMG_SELF_TEST -Raw | ConvertFrom-Json
+            if ($report.passed -ne $true -or $report.frozen -ne $true -or
+                $report.resources -ne 'ok' -or $report.main_window -ne 'ok' -or
+                $report.strings -ne 'ok' -or $report.image_open -ne 'ok' -or
+                $report.predefined_classes -le 0 -or
+                $report.ai -ne 'ok' -or $report.bundled_class_file -ne 'ok') {
+              throw 'Self-test did not confirm passed, resources, main_window, strings, image_open, frozen mode, ONNX runtime, and bundled classes'
+            }
+          } finally {
+            if (Test-Path -LiteralPath $smokeDir) { Remove-Item -LiteralPath $smokeDir -Recurse -Force }
           }
       - name: Inventory the final onedir bundle and collect licences
         shell: pwsh
@@ -1367,9 +1375,13 @@ jobs:
           test -x "$BIN_PATH"
           test -d "$GITHUB_WORKSPACE/dist/labelImg/_internal"
           test -e "$GITHUB_WORKSPACE/dist/labelImg/_internal/PySide6/Qt/lib/libQt6Core.so.6"
+          SMOKE_DIR="$RUNNER_TEMP/smoke-labelImg"
+          rm -rf "$SMOKE_DIR"
+          cp -a "$GITHUB_WORKSPACE/dist/labelImg" "$SMOKE_DIR"
+          trap 'rm -rf "$SMOKE_DIR"' EXIT
           cd "$RUNNER_TEMP"
           set +e
-          timeout 180 "$BIN_PATH"
+          timeout 180 "$SMOKE_DIR/labelImg"
           result=$?
           set -e
           if [[ -f "$LABELIMG_SELF_TEST" ]]; then

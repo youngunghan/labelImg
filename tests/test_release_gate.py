@@ -2012,6 +2012,15 @@ def test_onedir_windows_inventory_options_base_library_and_guards(tmp_path, monk
     inv_fn = ns['inventory_with_sources']
     inspect_base = ns['_inspect_base_library_zip']
     ns['metadata'] = types.SimpleNamespace(files=lambda _pkg: ())
+    fake_pefile = types.ModuleType('pefile')
+    fake_pefile.PEFormatError = ValueError
+    fake_pefile.DIRECTORY_ENTRY = {'IMAGE_DIRECTORY_ENTRY_RESOURCE': 2}
+
+    def _fake_pe(*_a, **_kw):
+        raise ValueError('stub PE')
+
+    fake_pefile.PE = _fake_pe
+    monkeypatch.setitem(sys.modules, 'pefile', fake_pefile)
     valid_pyc = importlib.util.MAGIC_NUMBER + (b'\x00' * 12) + marshal.dumps(compile('', '<test>', 'exec'))
 
     # Build synthetic valid Windows onedir bundle.
@@ -2122,8 +2131,8 @@ def test_onedir_windows_inventory_options_base_library_and_guards(tmp_path, monk
     target_dll = internal / 'PySide6' / 'Qt6Core.dll'
     monkeypatch.setattr(
         os, 'lstat',
-        lambda p: types.SimpleNamespace(st_mode=0o100644, st_file_attributes=0x400)
-        if Path(p) == target_dll else real_lstat(p),
+        lambda p, *args, **kwargs: types.SimpleNamespace(st_mode=0o100644, st_file_attributes=0x400)
+        if isinstance(p, (str, os.PathLike)) and Path(p) == target_dll else real_lstat(p, *args, **kwargs),
     )
     with pytest.raises(ValueError, match='symlink/reparse point'):
         inv_fn(bundle)
@@ -2385,7 +2394,8 @@ def test_onedir_linux_inventory_options_base_library_and_data_provenance(tmp_pat
     try:
         monkeypatch.setattr(
             os, 'lstat',
-            lambda p: types.SimpleNamespace(st_mode=0o120777) if Path(p) == soname_alias else real_lstat(p),
+            lambda p, *args, **kwargs: types.SimpleNamespace(st_mode=0o120777)
+            if isinstance(p, (str, os.PathLike)) and Path(p) == soname_alias else real_lstat(p, *args, **kwargs),
         )
         monkeypatch.setattr(
             os, 'readlink',
@@ -2423,7 +2433,8 @@ def test_onedir_linux_inventory_options_base_library_and_data_provenance(tmp_pat
     try:
         monkeypatch.setattr(
             os, 'lstat',
-            lambda p: types.SimpleNamespace(st_mode=0o120777) if Path(p) == soname_conflict_alias else real_lstat(p),
+            lambda p, *args, **kwargs: types.SimpleNamespace(st_mode=0o120777)
+            if isinstance(p, (str, os.PathLike)) and Path(p) == soname_conflict_alias else real_lstat(p, *args, **kwargs),
         )
         monkeypatch.setattr(
             os, 'readlink',
@@ -2458,7 +2469,8 @@ def test_onedir_linux_inventory_options_base_library_and_data_provenance(tmp_pat
     try:
         monkeypatch.setattr(
             os, 'lstat',
-            lambda p: types.SimpleNamespace(st_mode=0o120777) if Path(p) == other_alias else real_lstat(p),
+            lambda p, *args, **kwargs: types.SimpleNamespace(st_mode=0o120777)
+            if isinstance(p, (str, os.PathLike)) and Path(p) == other_alias else real_lstat(p, *args, **kwargs),
         )
         monkeypatch.setattr(
             os, 'readlink',
@@ -2490,7 +2502,8 @@ def test_onedir_linux_inventory_options_base_library_and_data_provenance(tmp_pat
     try:
         monkeypatch.setattr(
             os, 'lstat',
-            lambda p: types.SimpleNamespace(st_mode=0o120777) if Path(p) == dpkg_alias else real_lstat(p),
+            lambda p, *args, **kwargs: types.SimpleNamespace(st_mode=0o120777)
+            if isinstance(p, (str, os.PathLike)) and Path(p) == dpkg_alias else real_lstat(p, *args, **kwargs),
         )
         monkeypatch.setattr(
             os, 'readlink',
@@ -2525,7 +2538,8 @@ def test_onedir_linux_inventory_options_base_library_and_data_provenance(tmp_pat
     try:
         monkeypatch.setattr(
             os, 'lstat',
-            lambda p: types.SimpleNamespace(st_mode=0o120777) if Path(p) == evil_alias else real_lstat(p),
+            lambda p, *args, **kwargs: types.SimpleNamespace(st_mode=0o120777)
+            if isinstance(p, (str, os.PathLike)) and Path(p) == evil_alias else real_lstat(p, *args, **kwargs),
         )
         monkeypatch.setattr(
             os, 'readlink',
@@ -2566,7 +2580,8 @@ def test_onedir_linux_inventory_options_base_library_and_data_provenance(tmp_pat
     try:
         monkeypatch.setattr(
             os, 'lstat',
-            lambda p: types.SimpleNamespace(st_mode=0o120777) if Path(p) == fake_link else real_lstat(p),
+            lambda p, *args, **kwargs: types.SimpleNamespace(st_mode=0o120777)
+            if isinstance(p, (str, os.PathLike)) and Path(p) == fake_link else real_lstat(p, *args, **kwargs),
         )
         monkeypatch.setattr(
             os, 'readlink',
@@ -2624,7 +2639,8 @@ def test_onedir_linux_inventory_options_base_library_and_data_provenance(tmp_pat
     try:
         monkeypatch.setattr(
             os, 'lstat',
-            lambda p: types.SimpleNamespace(st_mode=0o120777) if Path(p) == fake_sys else real_lstat(p),
+            lambda p, *args, **kwargs: types.SimpleNamespace(st_mode=0o120777)
+            if isinstance(p, (str, os.PathLike)) and Path(p) == fake_sys else real_lstat(p, *args, **kwargs),
         )
         monkeypatch.setattr(
             os, 'readlink',
@@ -2655,7 +2671,8 @@ def test_onedir_linux_inventory_options_base_library_and_data_provenance(tmp_pat
     try:
         monkeypatch.setattr(
             os, 'lstat',
-            lambda p: types.SimpleNamespace(st_mode=0o120777) if Path(p) == fake_bs_link else real_lstat(p),
+            lambda p, *args, **kwargs: types.SimpleNamespace(st_mode=0o120777)
+            if isinstance(p, (str, os.PathLike)) and Path(p) == fake_bs_link else real_lstat(p, *args, **kwargs),
         )
         monkeypatch.setattr(
             os, 'readlink',
@@ -2674,7 +2691,8 @@ def test_onedir_linux_inventory_options_base_library_and_data_provenance(tmp_pat
     try:
         monkeypatch.setattr(
             os, 'lstat',
-            lambda p: types.SimpleNamespace(st_mode=0o120777) if Path(p) == fake_miss_dir else real_lstat(p),
+            lambda p, *args, **kwargs: types.SimpleNamespace(st_mode=0o120777)
+            if isinstance(p, (str, os.PathLike)) and Path(p) == fake_miss_dir else real_lstat(p, *args, **kwargs),
         )
         monkeypatch.setattr(
             os, 'readlink',
@@ -2693,7 +2711,8 @@ def test_onedir_linux_inventory_options_base_library_and_data_provenance(tmp_pat
     try:
         monkeypatch.setattr(
             os, 'lstat',
-            lambda p: types.SimpleNamespace(st_mode=0o120777) if Path(p) == fake_dir_link else real_lstat(p),
+            lambda p, *args, **kwargs: types.SimpleNamespace(st_mode=0o120777)
+            if isinstance(p, (str, os.PathLike)) and Path(p) == fake_dir_link else real_lstat(p, *args, **kwargs),
         )
         monkeypatch.setattr(
             os, 'readlink',
@@ -2712,7 +2731,8 @@ def test_onedir_linux_inventory_options_base_library_and_data_provenance(tmp_pat
     try:
         monkeypatch.setattr(
             os, 'lstat',
-            lambda p: types.SimpleNamespace(st_mode=0o120777) if Path(p) == fake_alias else real_lstat(p),
+            lambda p, *args, **kwargs: types.SimpleNamespace(st_mode=0o120777)
+            if isinstance(p, (str, os.PathLike)) and Path(p) == fake_alias else real_lstat(p, *args, **kwargs),
         )
         monkeypatch.setattr(
             os, 'readlink',
