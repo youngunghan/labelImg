@@ -32,4 +32,4 @@
 ## Source of truth
 - 코드: `labelImg.py`, `libs/*.py`, `tools/label_to_csv.py`
 - 빌드: `Makefile`, `setup.py`, `resources.qrc`, `requirements/`
-- 버전: `libs/__init__.py`의 `master` 버전은 `1.8.6+fork.15`이며 대응 릴리스 태그는 `v1.8.6-fork.15`이다. 공개 릴리스 목록은 GitHub Releases 페이지(https://github.com/youngunghan/labelImg/releases)에 있다.
+- 버전: 이 트리의 `libs/__init__.py` 버전은 `1.8.6+fork.15`이며(소유자 `youngunghan`이 `v1.8.6-fork.15` 릴리스 및 `master` fast-forward 머지를 승인), 대응 릴리스 태그는 `v1.8.6-fork.15`이다. 실제 공개된 릴리스 목록은 GitHub Releases 페이지(https://github.com/youngunghan/labelImg/releases)에 있다.
