@@ -194,7 +194,7 @@ Open a terminal in the repository directory:
     python labelImg.py
     python labelImg.py [IMAGE_PATH] [PRE-DEFINED CLASS FILE] [SAVE_DIR]
 
-To package into a standalone EXE file:
+To package into an ``onedir`` bundle (``dist/labelImg/`` with ``labelImg.exe`` and user-replaceable ``_internal/`` libraries):
 
 .. code:: shell
 

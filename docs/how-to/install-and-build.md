@@ -1,6 +1,6 @@
 # How-to: 설치 · 빌드 · 패키징
 
-> **범위:** labelImg 설치·빌드·패키징 — PyPI 설치, 소스에서 실행(Linux/macOS/Windows), AI 자동 라벨링 extra, Makefile 빌드 타겟, pyinstaller 단일 실행파일과 onnxruntime 번들, 테스트 실행, PyPI 패키징/배포를 다룬다. 처음 실행 따라하기는 다루지 않는다([../tutorials/first-run.md](../tutorials/first-run.md)).
+> **범위:** labelImg 설치·빌드·패키징 — PyPI 설치, 소스에서 실행(Linux/macOS/Windows), AI 자동 라벨링 extra, Makefile 빌드 타겟, pyinstaller `onedir` 번들과 onnxruntime 번들, 테스트 실행, PyPI 패키징/배포를 다룬다. 처음 실행 따라하기는 다루지 않는다([../tutorials/first-run.md](../tutorials/first-run.md)).
 > **대상:** 개발자.
 > **상태:** 구현 반영 — 기준일 2026-07-20.
 
@@ -94,7 +94,7 @@ labelImg[ai]`(A절)를 실행하면 이 저장소와 무관한 업스트림 패�
 | `make all` | `qt5` + `test` |
 | `make clean` | 저장소 내부 `build`, `dist`, `labelImg.egg-info`, `libs/resources.py`, `__pycache__`, `.pytest_cache`, `.ruff_cache` 삭제 (`~/.labelImgSettings.pkl` 미삭제) |
 
-## D. 단일 실행파일(pyinstaller)
+## D. `onedir` 번들(pyinstaller)
 
 ```shell
 pip install pyinstaller
@@ -102,7 +102,7 @@ python -m libs.build_resources --force
 pyinstaller labelImg.spec
 ```
 
-spec은 `data/`와 onnxruntime 런타임을 번들한다. 릴리스 workflow는 빌드한 exe를 최대 180초 실행해 self-test를 수행하고, frozen 모드와 AI 추론 성공을 확인한다. macOS는 별도로 `py2app`을 설치한 환경에서 `setup.py`의 `py2app` 경로로 `.app`을 만들 수 있다(구 `build-tools/build-for-macos.sh` 스크립트는 제거됨).
+spec은 LGPL v3 §4(d)(1) 준수를 위해 `dist/labelImg/` `onedir` 폴더(`labelImg.exe` + 사용자가 교체 가능한 `_internal/` 공유 라이브러리)를 생성하며 `data/`와 onnxruntime 런타임을 `_internal/`에 함께 번들한다. 릴리스 workflow는 빌드한 `dist/labelImg/labelImg.exe`를 최대 180초 실행해 self-test를 수행하고, frozen 모드와 AI 추론 성공 및 Qt 라이브러리 교체 가능성을 확인한다. macOS는 별도로 `py2app`을 설치한 환경에서 `setup.py`의 `py2app` 경로로 `.app`을 만들 수 있다(구 `build-tools/build-for-macos.sh` 스크립트는 제거됨).
 
 `LABELIMG_SELF_TEST` 환경 변수에 JSON 보고서 경로를 지정하면 Qt 리소스, 메인 창, 문자열, 번들 `predefined_classes.txt`, ONNX 추론을 검사한다. 보고서의 `bundled_class_file`은 파일이 있고 비어 있지 않을 때 `ok`이며, ONNX 모델은 onnxruntime의 `datasets/mul_1.onnx` 데이터 파일 경로에서 찾는다(없으면 AI 상태를 `error:`로 기록). 종료 코드는 성공 0, 검사 실패 1, 보고서 쓰기 실패 2이며, `LABELIMG_SELF_TEST_REQUIRE_AI=1`이면 ONNX 검사가 필수다.
 
@@ -111,10 +111,10 @@ spec은 `data/`와 onnxruntime 런타임을 번들한다. 릴리스 workflow는 
 ### onnxruntime(ONNX 런타임) 번들
 
 `labelImg.spec`은 빌드 환경에 `onnxruntime`이 설치돼 있으면(`pip install -e ".[ai]"` 또는 CI의
-`pip install pyinstaller ".[ai]"`) `onnxruntime`/`numpy`를 exe 안에 함께 번들한다 — AI 자동 라벨링 코드
+`pip install pyinstaller ".[ai]"`) `onnxruntime`/`numpy`를 `dist/labelImg/_internal/`에 함께 번들한다 — AI 자동 라벨링 코드
 (`libs/inference/yolo_onnx.py`)뿐 아니라 그 코드가 런타임에 실제로 필요로 하는 네이티브 런타임
 (`onnxruntime_pybind11_state*.pyd`, `onnxruntime.dll`, `onnxruntime_providers_shared.dll`)까지 함께
-들어간다는 뜻이다. 예전에는 exe에 AI *코드*만 들어가고 이 *런타임*이 빠져 있어서, 배포된 exe로는
+들어간다는 뜻이다. 예전에는 번들에 AI *코드*만 들어가고 이 *런타임*이 빠져 있어서, 배포본으로는
 `build_backend()`가 항상 `MissingDependency`로 실패했다(AI 메뉴가 늘 회색으로 남았다) — 지금은 고쳐졌다.
 
 Windows에서는 PyQt5-Qt5가 자체 포함한 오래된 MSVC 런타임 DLL이 onnxruntime의 네이티브 모듈과 충돌할 수 있어,
