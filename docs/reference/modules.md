@@ -148,15 +148,15 @@
 |---|---|
 | `tools/label_to_csv.py` (242줄) | `txt2csv`(`:17`)/`xml2csv`(`:87`)/CLI(`:149`) — VOC/YOLO → AutoML CSV. → [../how-to/export-to-csv.md](../how-to/export-to-csv.md) |
 | `tools/export_mobile_sam_onnx.py` (482줄, Phase 6) | 공식 MobileSAM `.pt` 체크포인트 크기·Git blob SHA-1 검증 후 동적 프롬프트 ONNX 인코더/디코더 쌍을 내보내는 독립 개발자 스크립트(`--verify` 지원, 런타임 의존성 없음) |
-| `tools/collect_linux_notices.py` (1408줄) | Linux PyInstaller CArchive 검사, 고정 런타임 패키지·Qt 6.9.2·ICU 73.2 라이선스 수집, `module_owners`/`cpython_binary_hashes`, 시스템 `.so`의 `dpkg -S` copyright 매핑 및 `index.json` 출처 검증 |
-| `tools/release_checksums.py` | `write` / `verify` — 릴리스 산출물(`labelImg.exe`, `labelImg-third-party-notices.zip`, Linux tarball/notices, Python wheel/sdist)의 소문자 SHA-256 체크섬 생성·검증 |
+| `tools/collect_linux_notices.py` (1650줄) | Linux PyInstaller `onedir`/CArchive 검사(`CArchiveReader.options`, `_internal/`, `base_library.zip` 검증), 고정 런타임 패키지·Qt 6.9.2·ICU 73.2 라이선스 수집, `module_owners`/`cpython_binary_hashes`, 시스템 `.so`의 `dpkg -S` copyright 매핑 및 `index.json` 출처 검증 |
+| `tools/release_checksums.py` | `write` / `verify` — 릴리스 산출물(`labelImg-windows-x86_64.zip`, `labelImg-third-party-notices.zip`, Linux tarball/notices, Python wheel/sdist)의 소문자 SHA-256 체크섬 생성·검증 |
 | `tools/select_msvc_redist.py` | `vswhere.exe` 전용 Visual Studio x64 MSVC Redistributable(`>= 14.40`, `System32` 폴백 없음) 비파괴 선택·검증 및 `LABELIMG_MSVC_SOURCE_HASHES` SHA-256 내보내기 |
 | `tools/finalize_icon_and_cleanup.py` | MIT `resources/icons/app.svg` → `app.png`/`app.icns` 렌더링 및 휴면 `sqlite3.h`/`SOURCES.tsv` 정리(`--dry-run`/`--check`) |
 | `Makefile` | `qt5py3`(`python -m libs.build_resources`)·`testpy3`(pytest)·`clean`(저장소 내부 산출물만 삭제) |
-| `libs/self_test.py` | `run_self_test(report_path, get_main_app, bundled_class_file)` — Qt 리소스/창/문자열/클래스 파일/ONNX smoke 검사. 번들 모델 파일은 onnxruntime의 `datasets/mul_1.onnx` 경로에서 찾고, 누락은 `error:`로 기록한다 |
+| `libs/self_test.py` | `probe_qt_imports(report_path)` 및 `run_self_test(report_path, get_main_app, bundled_class_file)` — Qt 모듈 누락 탐지, `qt_version`/`loaded_qt_libs`(`path`+`sha256`), Qt 리소스/창/문자열/이미지 열기/클래스 파일/ONNX smoke 검사. 번들 모델 파일은 onnxruntime의 `datasets/mul_1.onnx` 경로에서 찾고, 누락은 `error:`로 기록한다 |
 | `libs/build_resources.py` | `compile_qt_resources(qrc, output, repo_root, *, skip_if_current=False)` 및 `python -m libs.build_resources` CLI — QRC·리소스 파일 SHA-256 스탬프 컴파일러(격리 스테이징·엄격 QRC 검증) |
 | `setup.py` | PyPI 패키징. `REQUIRES_PYTHON='>=3.8'`(`[ai]`의 ONNX Runtime wheel 지원 범위, `setup.py:15-18`). 필수 의존성은 `pyqt5!=5.15.12,!=5.15.13`, `lxml`(`setup.py:19`). 선택 extra는 `EXTRA_DEP={'ai': ['onnxruntime>=1.15', 'numpy']}`(`setup.py:27-29`). 이 포크의 extra는 로컬 체크아웃에서 `pip install -e ".[ai]"`로 설치한다. 진입점 `labelImg.labelImg:main` |
 | `resources.qrc` | 아이콘 + `strings*.properties`(en/zh-TW/zh-CN/ja-JP/ko-KR) 매니페스트 |
-| `libs/__init__.py` | 버전 `1.8.6+fork.14` |
+| `libs/__init__.py` | 버전 `1.8.6+fork.15` |
 | `data/models/README.md` (포크) | AI 백엔드용 `.onnx` 안내. **모델 가중치는 번들되지 않음**(Ultralytics YOLOv5/v8 가중치는 AGPL-3.0이라 MIT 앱과 라이선스 충돌) — 사용자가 직접 `.onnx`를 공급. YOLOX(Apache-2.0) 등 permissive 대안 소개 |
 | `tests/` | I/O·설정·Qt·분류·YOLO·CreateML·COCO·추론·어시스트·빌드·패키징·문서 인용 회귀 테스트. CI는 기본 의존성 테스트와 별도 AI 의존성 테스트를 실행한다(`.github/workflows/ci.yml:96-168`).

@@ -455,13 +455,17 @@ Third-party software
 ~~~~~~~~~~~~~~~~~~~~
 
 The source code of this repository is MIT-licensed (``LICENSE``).
-``THIRD_PARTY_NOTICES.md`` ships in both the repository and source
-distributions (via ``MANIFEST.in``). The packaged executable bundles
-``PySide6-Essentials`` and ``shiboken6`` (``Qt 6.9.2``, LGPL v3 / GPL v3 text
-also attached per LGPL v3 §0) and the ``PyInstaller`` bootloader (GPL v2 with
-exception), so the combined binary is distributed under **LGPL v3** terms — see
+``THIRD_PARTY_NOTICES.md`` ships in the repository, source distributions
+(via ``MANIFEST.in``), and ``onedir`` release archives
+(``labelImg-windows-x86_64.zip`` / ``labelImg-linux-x86_64.tar.gz``). The
+packaged ``onedir`` bundles ship ``PySide6-Essentials`` and ``shiboken6``
+(``Qt 6.9.2``, LGPL v3 / GPL v3 text also attached per LGPL v3 §0) as unpacked,
+user-replaceable libraries under ``_internal/`` (``upx=False``, ``strip=False``)
+alongside the ``PyInstaller`` bootloader (GPL v2 with exception), so the
+combined binary is distributed under **LGPL v3** terms — see
 `THIRD_PARTY_NOTICES.md <THIRD_PARTY_NOTICES.md>`__ for component notices,
-``index.json`` provenance, and ``onefile`` rebuild notes (``upx=False``).
+``index.json`` provenance, LGPL v3 §4(d)(1) relinking verification, and
+§4(d)(0) rebuild notes.
 
 Related and additional tools
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~

@@ -18,10 +18,10 @@ from functools import partial
 from html import escape
 from itertools import chain
 
-# Before any PyQt5 import (here and in libs/*): on Windows this binds the
-# process to a current msvcp140.dll so onnxruntime can load alongside Qt.
-import libs.msvc_runtime  # noqa: F401
-
+import libs.msvc_runtime  # noqa: F401  # Bind current msvcp140.dll before Qt.
+if __name__ == '__main__' and os.environ.get('LABELIMG_SELF_TEST'):
+    from libs.self_test import probe_qt_imports
+    probe_qt_imports(os.environ['LABELIMG_SELF_TEST'])
 import shiboken6
 from PySide6.QtGui import *
 from PySide6.QtCore import *

@@ -29,9 +29,77 @@ def test_run_self_test_reports_runtime_state_and_preserves_settings(tmp_path, mo
     assert report['bundled_class_file'] == 'ok'
     assert report['predefined_classes'] > 0
     assert report['frozen'] is False
+    assert isinstance(report['qt_version'], str) and report['qt_version']
+    loaded_qt = report['loaded_qt_libs']
+    assert isinstance(loaded_qt, dict)
+    if sys.platform == 'win32':
+        for name in ('Qt6Core.dll', 'Qt6Widgets.dll'):
+            assert name in loaded_qt
+            assert os.path.isfile(loaded_qt[name]['path'])
+            assert len(loaded_qt[name]['sha256']) == 64
+    elif sys.platform.startswith('linux'):
+        for name in ('libQt6Core.so.6', 'libQt6Widgets.so.6'):
+            assert name in loaded_qt
+            assert os.path.isfile(loaded_qt[name]['path'])
+            assert len(loaded_qt[name]['sha256']) == 64
     if importlib.util.find_spec('onnxruntime') is not None:
         assert report['ai'] == 'ok'
     assert not (home / '.labelImgSettings.pkl').exists()
+
+
+def test_parse_linux_proc_maps_normalizes_versioned_qt_soname(monkeypatch):
+    core_path = '/opt/labelImg/_internal/PySide6/Qt/lib/libQt6Core.so.6'
+    widgets_real = '/opt/labelImg/_internal/PySide6/Qt/lib/libQt6Widgets.so.6.9.2'
+    gui_deleted = '/opt/labelImg/_internal/PySide6/Qt/lib/libQt6Gui.so.6.9.2'
+    monkeypatch.setattr(self_test.os.path, 'isfile', lambda p: p in (core_path, widgets_real))
+    monkeypatch.setattr(self_test.os.path, 'realpath', lambda p: p)
+    maps = (
+        f'7f000000-7f001000 r-xp 00000000 08:01 1 {core_path}\n'
+        f'7f002000-7f003000 r-xp 00000000 08:01 2 {widgets_real}\n'
+        f'7f004000-7f005000 r-xp 00000000 08:01 3 {gui_deleted} (deleted)\n'
+    )
+    parsed = self_test._parse_linux_proc_maps(maps)
+    assert parsed == {
+        'libQt6Core.so.6': core_path,
+        'libQt6Widgets.so.6': widgets_real,
+    }
+
+
+def test_probe_qt_imports_writes_structured_error_and_exits(tmp_path, monkeypatch):
+    import importlib
+
+    fake_meipass = tmp_path / '_internal'
+    qt_dir = fake_meipass / ('PySide6' if sys.platform == 'win32' else os.path.join('PySide6', 'Qt', 'lib'))
+    qt_dir.mkdir(parents=True)
+    # Create only Core + Gui, leaving Widgets missing.
+    if sys.platform == 'win32':
+        (qt_dir / 'Qt6Core.dll').write_bytes(b'c')
+        (qt_dir / 'Qt6Gui.dll').write_bytes(b'g')
+        expected_missing = ['Qt6Widgets.dll']
+    else:
+        (qt_dir / 'libQt6Core.so.6').write_bytes(b'c')
+        (qt_dir / 'libQt6Gui.so.6').write_bytes(b'g')
+        expected_missing = ['libQt6Widgets.so.6']
+
+    monkeypatch.setattr(sys, 'frozen', True, raising=False)
+    monkeypatch.setattr(sys, '_MEIPASS', str(fake_meipass), raising=False)
+
+    def fake_import(mod_name):
+        if mod_name == 'PySide6.QtWidgets':
+            raise ImportError('DLL load failed while importing QtWidgets')
+        return object()
+
+    monkeypatch.setattr(importlib, 'import_module', fake_import)
+    report_path = tmp_path / 'probe.json'
+    with pytest.raises(SystemExit) as exc_info:
+        self_test.probe_qt_imports(str(report_path))
+    assert exc_info.value.code == 1
+    rep = json.loads(report_path.read_text(encoding='utf-8'))
+    assert rep['passed'] is False
+    assert rep['frozen'] is True
+    assert rep['qt_import_error']['module'] == 'PySide6.QtWidgets'
+    assert 'DLL load failed' in rep['qt_import_error']['error']
+    assert rep['qt_import_error']['missing_qt_libs'] == expected_missing
 
 
 def test_ai_unavailable_is_required_only_when_requested(tmp_path, monkeypatch):

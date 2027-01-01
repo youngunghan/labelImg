@@ -1,7 +1,7 @@
 {
   "FORK_CHANGES.md": {
     ".github/workflows/ci.yml:9-186": [["permissions:", "python -c \"import io, sys; from pathlib import Path; from docutils.core import publish_parts; errs = []; [errs.append((p, s.getvalue())) for p in ('README.rst', 'CONTRIBUTING.rst') for s in (io.StringIO(),) if (publish_parts(Path(p).read_text(encoding='utf-8'), writer_name='html', settings_overrides={'report_level': 2, 'halt_level': 5, 'warning_stream': s}) or True) and s.getvalue().strip()]; print('\\n'.join(f'{p}:\\n{msg}' for p, msg in errs), file=sys.stderr) if errs else None; sys.exit(1 if errs else 0)\""]],
-    ".github/workflows/release.yml:3-46": [["# Master pushes and workflow dispatches build and test the Windows exe.", "python-version: '3.12.10'"]],
+    ".github/workflows/release.yml:3-46": [["# Master pushes and workflow dispatches build and test the Windows/Linux onedir bundles.", "python-version: '3.12.10'"]],
     ".github/workflows/release.yml:59-63": [["- name: Check tag matches version", "run: python tools/check_release_version.py \"$env:RELEASE_REF\""]],
     "labelImg.py:1326-1338, 1341-1397, 4118-4168": [["def _same_existing_file(left, right):", "return os.path.samestat(left_info, right_info)"], ["def _sharing_images(image_path, sidecar, scanned_images, image_root, save_dir):", "return ' Other images sharing it: %s.' % paths"], ["def _classify_sidecars(self, image):", "return _ClassifySidecars(labels, retained, confirmations, coco_target, None)"]],
     "labelImg.py:1985-1993, 3116-3132": [["self.actions.beginner = (", "hide_all, show_all)"], ["for shape, data in zip(canvas_shapes, shapes):", "'Resize it before saving.' % (shape.label, *bounds), autosave)"]],

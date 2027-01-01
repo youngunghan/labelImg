@@ -1,7 +1,7 @@
 name: Release
 
-# Master pushes and workflow dispatches build and test the Windows exe.
-# A v* tag push also publishes the exe, SHA256 and third-party notices ZIP.
+# Master pushes and workflow dispatches build and test the Windows/Linux onedir bundles.
+# A v* tag push also publishes labelImg-windows-x86_64.zip, Linux tarball, wheel/sdist, SHA256s and third-party notices ZIPs.
 on:
   push:
     tags: ['v*']
@@ -129,8 +129,8 @@ jobs:
         run: |
           $env:PYTHONPATH = "$env:RUNNER_TEMP/labelimg-release-tests"
           python -m pytest tests -q -p no:cacheprovider
-      - name: Build exe (labelImg.spec bundles data/)
-        run: pyinstaller labelImg.spec
+      - name: Build onedir bundle (labelImg.spec bundles data/)
+        run: pyinstaller --clean --noconfirm labelImg.spec
       - name: Sign the exe (optional Authenticode)
         shell: pwsh
         env:
@@ -169,9 +169,9 @@ jobs:
           try {
             $pfxBytes = [Convert]::FromBase64String($env:WINDOWS_SIGNING_CERT_PFX_BASE64.Trim())
             [IO.File]::WriteAllBytes($pfxPath, $pfxBytes)
-            & $signtool.FullName sign /f $pfxPath /p $env:WINDOWS_SIGNING_CERT_PASSWORD /fd SHA256 /tr $timestampUrl /td SHA256 dist\labelImg.exe
+            & $signtool.FullName sign /f $pfxPath /p $env:WINDOWS_SIGNING_CERT_PASSWORD /fd SHA256 /tr $timestampUrl /td SHA256 dist\labelImg\labelImg.exe
             if ($LASTEXITCODE -ne 0) { throw "signtool sign failed with exit $LASTEXITCODE" }
-            & $signtool.FullName verify /pa /v dist\labelImg.exe
+            & $signtool.FullName verify /pa /v dist\labelImg\labelImg.exe
             if ($LASTEXITCODE -ne 0) { throw "signtool verify failed with exit $LASTEXITCODE" }
           } finally {
             if (Test-Path -LiteralPath $pfxPath) {
@@ -186,13 +186,16 @@ jobs:
           if (Test-Path -LiteralPath $pfxPath) {
             Remove-Item -LiteralPath $pfxPath -Force
           }
-      - name: Smoke-test the built exe
+      - name: Smoke-test the built onedir bundle
         shell: pwsh
         run: |
+          if (-not (Test-Path dist/labelImg/labelImg.exe)) { throw 'Missing dist/labelImg/labelImg.exe' }
+          if (-not (Test-Path dist/labelImg/_internal/PySide6/Qt6Core.dll)) { throw 'Missing dist/labelImg/_internal/PySide6/Qt6Core.dll' }
+          if (-not (Test-Path dist/labelImg/_internal/data/predefined_classes.txt)) { throw 'Missing dist/labelImg/_internal/data/predefined_classes.txt' }
           $env:QT_QPA_PLATFORM = 'offscreen'
           $env:LABELIMG_SELF_TEST = Join-Path $env:RUNNER_TEMP 'selftest.json'
           $env:LABELIMG_SELF_TEST_REQUIRE_AI = '1'
-          $process = Start-Process -FilePath 'dist/labelImg.exe' -PassThru
+          $process = Start-Process -FilePath 'dist/labelImg/labelImg.exe' -PassThru
           $null = $process.Handle # Open the process handle before it exits so ExitCode is populated.
           $exited = $process.WaitForExit(180000)
           if (-not $exited) {
@@ -211,14 +214,7 @@ jobs:
               $report.ai -ne 'ok' -or $report.bundled_class_file -ne 'ok') {
             throw 'Self-test did not confirm passed, resources, main_window, strings, image_open, frozen mode, ONNX runtime, and bundled classes'
           }
-      - name: Verify artifact and write SHA256
-        shell: pwsh
-        run: |
-          if (-not (Test-Path dist/labelImg.exe)) { exit 1 }
-          python tools/release_checksums.py write dist/labelImg.exe
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Get-Content dist/labelImg.exe.sha256
-      - name: Inventory the final exe and collect licences
+      - name: Inventory the final onedir bundle and collect licences
         shell: pwsh
         env:
           PYTHONIOENCODING: utf-8
@@ -228,20 +224,25 @@ jobs:
           @'
           import csv
           import hashlib
+          import importlib.util
           import io
           import json
+          import marshal
           import os
           import platform
           import posixpath
           import re
+          import stat
           import subprocess
           import sys
           import sysconfig
           import tempfile
+          import types
+          import zlib
           from fnmatch import fnmatchcase
           from importlib import metadata
           from pathlib import Path
-          from zipfile import ZIP_DEFLATED, ZipFile
+          from zipfile import BadZipFile, ZIP_DEFLATED, ZipFile
 
           REPO_LICENCES = Path('third_party_licenses')
           SHA40_RE = re.compile(r'^[0-9a-f]{40}$')
@@ -356,12 +357,97 @@ jobs:
                   mod = mod[:-len('/__init__')]
               return mod.replace('/', '.')
 
-          def inventory_with_sources(exe):
+          def _raise_walk_error(exc):
+              raise ValueError(f'failed to scan onedir directory: {exc}') from exc
+
+          def _is_symlink_or_reparse_stat(st):
+              return bool(stat.S_ISLNK(st.st_mode) or (getattr(st, 'st_file_attributes', 0) & 0x400))
+
+          def _normalize_zip_member_path(raw):
+              if not raw or '\x00' in raw:
+                  return None
+              norm = raw.replace('\\', '/')
+              if norm.startswith('/') or (len(norm) >= 2 and norm[1] == ':'):
+                  return None
+              while norm.startswith('./'):
+                  norm = norm[2:]
+              if not norm or norm.endswith('/'):
+                  return None
+              parts = norm.split('/')
+              if any(part in ('', '.', '..') for part in parts):
+                  return None
+              return norm
+
+          def _inspect_base_library_zip(data):
+              modules = []
+              seen_members = set()
+              magic = importlib.util.MAGIC_NUMBER
+              try:
+                  with ZipFile(io.BytesIO(data), 'r') as library:
+                      for member in library.infolist():
+                          orig_name = getattr(member, 'orig_filename', member.filename)
+                          if '\x00' in orig_name or orig_name != member.filename:
+                              raise ValueError(f'unsafe NUL-truncated base_library.zip entry: {orig_name!r}')
+                          if member.is_dir():
+                              continue
+                          m_norm = _normalize_zip_member_path(member.filename)
+                          if m_norm is None:
+                              raise ValueError(f'unsafe base_library.zip entry: {member.filename!r}')
+                          if m_norm in seen_members:
+                              raise ValueError(f'duplicate base_library.zip entry: {m_norm!r}')
+                          seen_members.add(m_norm)
+                          if not m_norm.endswith(('.pyc', '.pyo')):
+                              raise ValueError(f'unexpected non-bytecode entry in base_library.zip: {m_norm!r}')
+                          payload = library.read(member)
+                          if len(payload) < 16 or payload[:4] != magic:
+                              raise ValueError(f'invalid bytecode in base_library.zip: {m_norm!r}')
+                          body = payload[16:]
+                          bio = io.BytesIO(body)
+                          try:
+                              code = marshal.load(bio)
+                          except (EOFError, ValueError, TypeError, OverflowError, RecursionError) as exc:
+                              raise ValueError(f'invalid bytecode in base_library.zip: {m_norm!r}: {exc}') from exc
+                          if not isinstance(code, types.CodeType) or bio.tell() != len(body):
+                              raise ValueError(f'invalid bytecode in base_library.zip: {m_norm!r}')
+                          modules.append(_module_from_path(m_norm))
+              except ValueError:
+                  raise
+              except (BadZipFile, zlib.error, EOFError) as exc:
+                  raise ValueError(f'corrupt base_library.zip: {exc}') from exc
+              return modules, hashlib.sha256(data).hexdigest()
+
+          def inventory_with_sources(bundle_dir):
               from PyInstaller.archive.readers import CArchiveReader
 
-              # This reads the same final CArchive and PYZ as pyi-archive_viewer.
-              # The PE prefix is the windowed bootloader selected by labelImg.spec.
+              bundle_path = Path(bundle_dir)
+              root_st = os.lstat(bundle_path)
+              if _is_symlink_or_reparse_stat(root_st) or not stat.S_ISDIR(root_st.st_mode):
+                  raise ValueError(f'Invalid onedir bundle directory: {bundle_path}')
+              top_names = os.listdir(bundle_path)
+              top_folded = sorted(name.casefold() for name in top_names)
+              if top_folded != ['_internal', 'labelimg.exe']:
+                  raise ValueError(
+                      f'Unexpected top-level entries in onedir bundle {bundle_path}: {sorted(top_names)!r}'
+                  )
+              for name in top_names:
+                  st = os.lstat(bundle_path / name)
+                  if _is_symlink_or_reparse_stat(st):
+                      raise ValueError(f'Unexpected symlink/reparse point in onedir bundle: {bundle_path / name}')
+              exe = bundle_path / 'labelImg.exe'
+              internal_dir = bundle_path / '_internal'
+              if not stat.S_ISREG(os.lstat(exe).st_mode):
+                  raise ValueError(f'onedir launcher is not a regular file: {exe}')
+              if not stat.S_ISDIR(os.lstat(internal_dir).st_mode):
+                  raise ValueError(f'onedir contents directory is not a regular directory: {internal_dir}')
+
+              # This reads the launcher CArchive and PYZ plus external _internal/ files.
               archive = CArchiveReader(str(exe))
+              actual_options = list(getattr(archive, 'options', ()))
+              expected_options = ['pyi-contents-directory _internal']
+              if actual_options != expected_options:
+                  raise ValueError(
+                      f'Unexpected CArchive options: {actual_options!r} (expected {expected_options!r})'
+                  )
               core_hooks = {
                   file.stem for file in metadata.files('pyinstaller') or ()
                   if file.parent.name == 'rthooks'
@@ -369,6 +455,8 @@ jobs:
               entries = {'bootloader/runw.exe'}
               native = {}
               module_sources = {}
+              base_library_sha256 = None
+              stdlib_names = getattr(sys, 'stdlib_module_names', sys.builtin_module_names)
 
               def record_mod(mod_name, source_kind):
                   if mod_name:
@@ -377,6 +465,8 @@ jobs:
               for name, (*_, typecode) in archive.toc.items():
                   path = name.replace('\\', '/')
                   suffix = Path(path).suffix.lower()
+                  if typecode in ('o', b'o'):
+                      raise ValueError(f'Unexpected CArchive option entry in toc: {path!r}')
                   if suffix in {'.dll', '.pyd', '.exe'}:
                       native[path] = pe_details(archive.extract(name))
                   if typecode == 'z':
@@ -386,15 +476,13 @@ jobs:
                           entries.add(module_path(module))
                           record_mod(str(module), 'pyz')
                   elif path == 'base_library.zip':
+                      if base_library_sha256 is not None:
+                          raise ValueError('Duplicate base_library.zip in CArchive')
                       entries.add(path)
-                      with ZipFile(io.BytesIO(archive.extract(name))) as library:
-                          for member in library.infolist():
-                              if member.filename.endswith('.pyc'):
-                                  module = _module_from_path(member.filename)
-                                  entries.add(module_path(module))
-                                  record_mod(module, 'base_library.zip')
-                              elif not member.is_dir():
-                                  entries.add(f'{path}/{member.filename}')
+                      base_mods, base_library_sha256 = _inspect_base_library_zip(archive.extract(name))
+                      for module in base_mods:
+                          entries.add(module_path(module))
+                          record_mod(module, 'base_library.zip')
                   elif typecode == 's' and path.startswith('pyi_rth_') and path not in core_hooks:
                       entries.add(f'runtime-hook/{path}')
                       record_mod(_module_from_path(path), 'carchive-script')
@@ -406,7 +494,7 @@ jobs:
                       mod = _module_from_path(path)
                       entries.add(module_path(mod))
                       record_mod(mod, 'carchive-module')
-                  elif suffix == '.pyd' and '/' not in path and path.split('.')[0] in getattr(sys, 'stdlib_module_names', sys.builtin_module_names):
+                  elif suffix == '.pyd' and '/' not in path and path.split('.')[0] in stdlib_names:
                       entries.add(f'stdlib/{path}')
                   elif suffix in {'.py', '.pyc', '.pyo'}:
                       mod = _module_from_path(path)
@@ -414,10 +502,51 @@ jobs:
                       record_mod(mod, 'carchive-py-data')
                   else:
                       entries.add(path)
-              return entries, native, module_sources
 
-          def inventory(exe):
-              entries, native, _sources = inventory_with_sources(exe)
+              for dirpath, dirnames, filenames in os.walk(
+                  internal_dir, followlinks=False, onerror=_raise_walk_error,
+              ):
+                  dir_p = Path(dirpath)
+                  for dname in sorted(dirnames):
+                      full_d = dir_p / dname
+                      st = os.lstat(full_d)
+                      if _is_symlink_or_reparse_stat(st):
+                          raise ValueError(f'Unexpected symlink/reparse point in _internal: {full_d}')
+                      if not stat.S_ISDIR(st.st_mode):
+                          raise ValueError(f'Unexpected non-directory entry in _internal: {full_d}')
+                  for fname in sorted(filenames):
+                      full_f = dir_p / fname
+                      st = os.lstat(full_f)
+                      if _is_symlink_or_reparse_stat(st):
+                          raise ValueError(f'Unexpected symlink/reparse point in _internal: {full_f}')
+                      if not stat.S_ISREG(st.st_mode):
+                          raise ValueError(f'Unexpected non-regular entry in _internal: {full_f}')
+                      rel = full_f.relative_to(internal_dir).as_posix()
+                      data = full_f.read_bytes()
+                      suffix = Path(rel).suffix.lower()
+                      if suffix in {'.dll', '.pyd', '.exe'}:
+                          native[rel] = pe_details(data)
+                      if rel == 'base_library.zip':
+                          if base_library_sha256 is not None:
+                              raise ValueError('Duplicate base_library.zip across launcher and _internal')
+                          entries.add(rel)
+                          base_mods, base_library_sha256 = _inspect_base_library_zip(data)
+                          for module in base_mods:
+                              entries.add(module_path(module))
+                              record_mod(module, 'base_library.zip')
+                      elif suffix == '.pyd' and '/' not in rel and rel.split('.')[0] in stdlib_names:
+                          entries.add(f'stdlib/{rel}')
+                      elif suffix in {'.py', '.pyc', '.pyo'}:
+                          mod = _module_from_path(rel)
+                          entries.add(module_path(mod))
+                          record_mod(mod, 'onedir-py-data')
+                      else:
+                          entries.add(rel)
+
+              return entries, native, module_sources, base_library_sha256
+
+          def inventory(bundle_dir):
+              entries, native, _sources, _base_sha = inventory_with_sources(bundle_dir)
               return entries, native
 
           def mesa_static_components(native):
@@ -519,7 +648,7 @@ jobs:
 
               module_owners = {}
               errors = []
-              exec_sources = {'carchive-script', 'carchive-module', 'carchive-py-data'}
+              exec_sources = {'carchive-script', 'carchive-module', 'carchive-py-data', 'onedir-py-data'}
               for mod in sorted(module_sources):
                   sources = set(module_sources[mod])
                   top = mod.partition('.')[0]
@@ -888,7 +1017,8 @@ jobs:
               rows = expand_and_validate_urls(rows, release_ref)
               with Path('third_party_licenses/SOURCES.tsv').open(encoding='utf-8', newline='') as handle:
                   sources = {row['path']: row for row in csv.DictReader(handle, delimiter='\t')}
-              entries, native, module_sources = inventory_with_sources(Path('dist/labelImg.exe'))
+              entries, native, module_sources, base_library_sha256 = inventory_with_sources(Path('dist/labelImg'))
+              exe_sha256 = hashlib.sha256(Path('dist/labelImg/labelImg.exe').read_bytes()).hexdigest()
               versions = static_components(entries)
               mesa_versions, errors = mesa_static_components(native)
               versions.update(mesa_versions)
@@ -939,9 +1069,12 @@ jobs:
                       sys.exit(f'Licence gate failed with {len(errors)} unresolved item(s).')
                   index_path = staging / 'index.json'
                   index_path.write_text(json.dumps({
+                      'bundle_mode': 'onedir',
                       'cpython': sys.version,
                       'git_commit': git_commit,
                       'release_ref': release_ref,
+                      'exe_sha256': exe_sha256,
+                      'base_library_sha256': base_library_sha256,
                       'components': components,
                       'native_files': native,
                       'msvc_source_hashes': msvc_source_hashes,
@@ -961,19 +1094,169 @@ jobs:
           if __name__ == '__main__':
               main()
           '@ | python -
-      - name: Verify the four release files and checksums
+      - name: Package Windows onedir ZIP and write checksums
         shell: pwsh
         run: |
-          python tools/release_checksums.py write dist/labelImg-third-party-notices.zip
+          @'
+          from pathlib import Path
+          from zipfile import ZIP_DEFLATED, ZipFile
+
+          bundle_dir = Path('dist/labelImg')
+          internal_dir = bundle_dir / '_internal'
+          out_zip = Path('dist/labelImg-windows-x86_64.zip')
+          if out_zip.exists():
+              out_zip.unlink()
+          with ZipFile(out_zip, 'w', ZIP_DEFLATED) as zf:
+              zf.write(bundle_dir / 'labelImg.exe', 'labelImg/labelImg.exe')
+              for path in sorted(internal_dir.rglob('*')):
+                  if path.is_file():
+                      rel = path.relative_to(internal_dir).as_posix()
+                      zf.write(path, f'labelImg/_internal/{rel}')
+              zf.write(Path('LICENSE'), 'labelImg/LICENSE')
+              zf.write(Path('THIRD_PARTY_NOTICES.md'), 'labelImg/THIRD_PARTY_NOTICES.md')
+          print(f'Wrote {out_zip} ({out_zip.stat().st_size} bytes)')
+          '@ | python -
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python tools/release_checksums.py verify dist/labelImg.exe dist/labelImg-third-party-notices.zip
+          python tools/release_checksums.py write dist/labelImg-windows-x86_64.zip dist/labelImg-third-party-notices.zip
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/release_checksums.py verify dist/labelImg-windows-x86_64.zip dist/labelImg-third-party-notices.zip
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify LGPL v3 §4(d)(1) user-replaceable Qt library
+        shell: pwsh
+        env:
+          PYTHONIOENCODING: utf-8
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          @'
+          import hashlib
+          import json
+          import os
+          import shutil
+          import subprocess
+          import sys
+          import tempfile
+          from pathlib import Path
+          from zipfile import ZipFile
+
+          def sha256_file(path):
+              h = hashlib.sha256()
+              with open(path, 'rb') as fh:
+                  for chunk in iter(lambda: fh.read(65536), b''):
+                      h.update(chunk)
+              return h.hexdigest()
+
+          def run_probe(exe, report_path, timeout_s, require_ai=False):
+              if report_path.exists():
+                  report_path.unlink()
+              env = os.environ.copy()
+              env['QT_QPA_PLATFORM'] = 'offscreen'
+              env['LABELIMG_SELF_TEST'] = str(report_path)
+              if require_ai:
+                  env['LABELIMG_SELF_TEST_REQUIRE_AI'] = '1'
+              else:
+                  env.pop('LABELIMG_SELF_TEST_REQUIRE_AI', None)
+              proc = subprocess.run(
+                  [str(exe)],
+                  cwd=str(report_path.parent),
+                  env=env,
+                  capture_output=True,
+                  text=True,
+                  timeout=timeout_s,
+                  check=False,
+              )
+              data = json.loads(report_path.read_text(encoding='utf-8')) if report_path.is_file() else None
+              return proc.returncode, data, proc.stderr
+
+          with tempfile.TemporaryDirectory(prefix='lgpl-relink-win-') as td:
+              root = Path(td)
+              extract_dir = root / 'extract'
+              with ZipFile('dist/labelImg-windows-x86_64.zip', 'r') as zf:
+                  zf.extractall(extract_dir)
+              app_dir = extract_dir / 'labelImg'
+              assert (app_dir / 'LICENSE').is_file(), 'Missing labelImg/LICENSE in archive'
+              assert (app_dir / 'THIRD_PARTY_NOTICES.md').is_file(), 'Missing labelImg/THIRD_PARTY_NOTICES.md in archive'
+              exe = app_dir / 'labelImg.exe'
+              qt_dir = app_dir / '_internal' / 'PySide6'
+              core_path = qt_dir / 'Qt6Core.dll'
+              widgets_path = qt_dir / 'Qt6Widgets.dll'
+
+              # Phase A: baseline on extracted archive.
+              rc, base_rep, stderr = run_probe(exe, root / 'base.json', 180, require_ai=True)
+              assert rc == 0 and base_rep and base_rep['passed'] is True, (rc, base_rep, stderr)
+              assert base_rep['qt_version'] == '6.9.2', base_rep['qt_version']
+              for k in ('resources', 'main_window', 'strings', 'image_open', 'bundled_class_file', 'ai'):
+                  assert base_rep[k] == 'ok', (k, base_rep[k])
+              base_libs = base_rep['loaded_qt_libs']
+              assert os.path.realpath(base_libs['Qt6Core.dll']['path']) == os.path.realpath(core_path), base_libs
+              assert os.path.realpath(base_libs['Qt6Widgets.dll']['path']) == os.path.realpath(widgets_path), base_libs
+              baseline_core_sha = base_libs['Qt6Core.dll']['sha256']
+              baseline_widgets_sha = base_libs['Qt6Widgets.dll']['sha256']
+              print('Phase A PASS:', base_rep['qt_version'], baseline_core_sha[:12], baseline_widgets_sha[:12])
+
+              # Phase B: per-library negative missing-library proof via probe_qt_imports.
+              backup_dir = root / 'backup'
+              backup_dir.mkdir()
+              for dll_name, mod_name, needle in (
+                  ('Qt6Core.dll', 'PySide6.QtCore', 'QtCore'),
+                  ('Qt6Widgets.dll', 'PySide6.QtWidgets', 'QtWidgets'),
+              ):
+                  target = qt_dir / dll_name
+                  saved = backup_dir / dll_name
+                  shutil.move(str(target), str(saved))
+                  try:
+                      rc, neg_rep, stderr = run_probe(exe, root / f'neg-{dll_name}.json', 60, require_ai=False)
+                  finally:
+                      shutil.move(str(saved), str(target))
+                  assert rc == 1 and neg_rep is not None, (dll_name, rc, neg_rep, stderr)
+                  assert neg_rep['passed'] is False, neg_rep
+                  err = neg_rep.get('qt_import_error') or {}
+                  assert err.get('module') == mod_name, err
+                  assert needle in err.get('error', '') and 'DLL load failed' in err.get('error', ''), err
+                  assert err.get('missing_qt_libs') == [dll_name], err
+                  print(f'Phase B PASS ({dll_name}):', err)
+
+              # Phase C: demonstrably modified, interface-compatible Qt 6.9.3 replacement proof.
+              dl_dir = root / 'dl'
+              dl_dir.mkdir()
+              subprocess.check_call([
+                  sys.executable, '-m', 'pip', 'download', '--no-deps', '--only-binary=:all:',
+                  'PySide6-Essentials==6.9.3', '-d', str(dl_dir),
+              ])
+              whl = next(dl_dir.glob('pyside6_essentials-6.9.3-*.whl'))
+              with ZipFile(whl, 'r') as zf:
+                  members = {n.casefold(): n for n in zf.namelist() if not n.endswith('/')}
+                  replaced = 0
+                  for existing in sorted(qt_dir.rglob('*.dll')):
+                      rel = existing.relative_to(qt_dir).as_posix()
+                      if (rel.startswith('Qt6') and '/' not in rel) or rel.startswith('plugins/'):
+                          key = f'pyside6/{rel}'.casefold()
+                          if key in members:
+                              existing.write_bytes(zf.read(members[key]))
+                              replaced += 1
+              assert replaced > 0, 'No Qt DLLs replaced from 6.9.3 wheel'
+              new_core_sha = sha256_file(core_path)
+              new_widgets_sha = sha256_file(widgets_path)
+              assert new_core_sha != baseline_core_sha, 'Qt6Core.dll SHA-256 unchanged after 6.9.3 replacement'
+              assert new_widgets_sha != baseline_widgets_sha, 'Qt6Widgets.dll SHA-256 unchanged after 6.9.3 replacement'
+
+              rc, rep, stderr = run_probe(exe, root / 'phase-c.json', 180, require_ai=True)
+              assert rc == 0 and rep and rep['passed'] is True, (rc, rep, stderr)
+              for k in ('resources', 'main_window', 'strings', 'image_open', 'bundled_class_file', 'ai'):
+                  assert rep[k] == 'ok', (k, rep[k])
+              assert rep['qt_version'] == '6.9.3', rep['qt_version']
+              libs = rep['loaded_qt_libs']
+              assert os.path.realpath(libs['Qt6Core.dll']['path']) == os.path.realpath(core_path), libs
+              assert libs['Qt6Core.dll']['sha256'] == new_core_sha, libs
+              assert os.path.realpath(libs['Qt6Widgets.dll']['path']) == os.path.realpath(widgets_path), libs
+              assert libs['Qt6Widgets.dll']['sha256'] == new_widgets_sha, libs
+              print('Phase C PASS:', rep['qt_version'], f'replaced={replaced}', new_core_sha[:12], new_widgets_sha[:12])
+          '@ | python -
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: labelImg-windows
           path: |
-            dist/labelImg.exe
-            dist/labelImg.exe.sha256
+            dist/labelImg-windows-x86_64.zip
+            dist/labelImg-windows-x86_64.zip.sha256
             dist/labelImg-third-party-notices.zip
             dist/labelImg-third-party-notices.zip.sha256
           if-no-files-found: error
@@ -1067,15 +1350,17 @@ jobs:
         run: PYTHONPATH="$RUNNER_TEMP/labelimg-linux-tests" python -m pytest tests -q -p no:cacheprovider
       - name: Build Linux bundle (labelImg.spec bundles data/)
         run: pyinstaller --clean --noconfirm labelImg.spec
-      - name: Smoke-test the built Linux binary
+      - name: Smoke-test the built Linux onedir bundle
         shell: bash
         env:
           QT_QPA_PLATFORM: offscreen
           LABELIMG_SELF_TEST: ${{ runner.temp }}/selftest-linux.json
           LABELIMG_SELF_TEST_REQUIRE_AI: '1'
         run: |
-          BIN_PATH="$GITHUB_WORKSPACE/dist/labelImg"
+          BIN_PATH="$GITHUB_WORKSPACE/dist/labelImg/labelImg"
           test -x "$BIN_PATH"
+          test -d "$GITHUB_WORKSPACE/dist/labelImg/_internal"
+          test -e "$GITHUB_WORKSPACE/dist/labelImg/_internal/PySide6/Qt/lib/libQt6Core.so.6"
           cd "$RUNNER_TEMP"
           set +e
           timeout 180 "$BIN_PATH"
@@ -1095,17 +1380,179 @@ jobs:
               and d['ai'] == 'ok'
           ), d
           EOF
-      - name: Package Linux bundle and collect licences
+      - name: Package Linux onedir bundle and collect licences
         shell: bash
         env:
           RELEASE_REF: ${{ github.ref }}
           GITHUB_SHA: ${{ github.sha }}
         run: |
-          tar -czf dist/labelImg-linux-x86_64.tar.gz -C dist labelImg
           python tools/collect_linux_notices.py \
-            --binary dist/labelImg \
+            --bundle-dir dist/labelImg \
             --output dist/labelImg-linux-x86_64-third-party-notices.zip \
             --requirements requirements/release-linux-py312.txt
+          cp LICENSE THIRD_PARTY_NOTICES.md dist/labelImg/
+          tar -czf dist/labelImg-linux-x86_64.tar.gz -C dist labelImg
+      - name: Verify LGPL v3 §4(d)(1) user-replaceable Qt library
+        shell: bash
+        env:
+          PYTHONIOENCODING: utf-8
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          python - <<'EOF'
+          import hashlib
+          import json
+          import os
+          import shutil
+          import subprocess
+          import sys
+          import tarfile
+          import tempfile
+          from pathlib import Path
+          from zipfile import ZipFile
+
+          def sha256_file(path):
+              h = hashlib.sha256()
+              with open(path, 'rb') as fh:
+                  for chunk in iter(lambda: fh.read(65536), b''):
+                      h.update(chunk)
+              return h.hexdigest()
+
+          def run_probe(exe, report_path, timeout_s, require_ai=False):
+              if report_path.exists():
+                  report_path.unlink()
+              env = os.environ.copy()
+              env['QT_QPA_PLATFORM'] = 'offscreen'
+              env['LABELIMG_SELF_TEST'] = str(report_path)
+              if require_ai:
+                  env['LABELIMG_SELF_TEST_REQUIRE_AI'] = '1'
+              else:
+                  env.pop('LABELIMG_SELF_TEST_REQUIRE_AI', None)
+              proc = subprocess.run(
+                  [str(exe)],
+                  cwd=str(report_path.parent),
+                  env=env,
+                  capture_output=True,
+                  text=True,
+                  timeout=timeout_s,
+                  check=False,
+              )
+              data = json.loads(report_path.read_text(encoding='utf-8')) if report_path.is_file() else None
+              return proc.returncode, data, proc.stderr
+
+          with tempfile.TemporaryDirectory(prefix='lgpl-relink-linux-') as td:
+              root = Path(td)
+              extract_dir = root / 'extract'
+              extract_dir.mkdir()
+              with tarfile.open('dist/labelImg-linux-x86_64.tar.gz', 'r:gz') as tf:
+                  tf.extractall(extract_dir)
+              app_dir = extract_dir / 'labelImg'
+              assert (app_dir / 'LICENSE').is_file(), 'Missing labelImg/LICENSE in archive'
+              assert (app_dir / 'THIRD_PARTY_NOTICES.md').is_file(), 'Missing labelImg/THIRD_PARTY_NOTICES.md in archive'
+              exe = app_dir / 'labelImg'
+              qt_root = app_dir / '_internal' / 'PySide6' / 'Qt'
+              qt_lib_dir = qt_root / 'lib'
+              core_path = qt_lib_dir / 'libQt6Core.so.6'
+              widgets_path = qt_lib_dir / 'libQt6Widgets.so.6'
+
+              # Phase A: baseline on extracted archive.
+              rc, base_rep, stderr = run_probe(exe, root / 'base.json', 180, require_ai=True)
+              assert rc == 0 and base_rep and base_rep['passed'] is True, (rc, base_rep, stderr)
+              assert base_rep['qt_version'] == '6.9.2', base_rep['qt_version']
+              for k in ('resources', 'main_window', 'strings', 'image_open', 'bundled_class_file', 'ai'):
+                  assert base_rep[k] == 'ok', (k, base_rep[k])
+              base_libs = base_rep['loaded_qt_libs']
+              assert os.path.realpath(base_libs['libQt6Core.so.6']['path']) == os.path.realpath(core_path), base_libs
+              assert os.path.realpath(base_libs['libQt6Widgets.so.6']['path']) == os.path.realpath(widgets_path), base_libs
+              baseline_core_sha = base_libs['libQt6Core.so.6']['sha256']
+              baseline_widgets_sha = base_libs['libQt6Widgets.so.6']['sha256']
+              print('Phase A PASS:', base_rep['qt_version'], baseline_core_sha[:12], baseline_widgets_sha[:12])
+
+              # Phase B: per-library negative missing-library proof via probe_qt_imports.
+              backup_dir = root / 'backup'
+              backup_dir.mkdir()
+              for soname, mod_name in (
+                  ('libQt6Core.so.6', 'PySide6.QtCore'),
+                  ('libQt6Widgets.so.6', 'PySide6.QtWidgets'),
+              ):
+                  link_path = qt_lib_dir / soname
+                  moved = []
+                  if link_path.is_symlink():
+                      real_target = Path(os.path.realpath(link_path))
+                      if real_target.parent == qt_lib_dir and real_target.exists() and real_target != link_path:
+                          saved_t = backup_dir / real_target.name
+                          shutil.move(str(real_target), str(saved_t))
+                          moved.append((real_target, saved_t))
+                  if os.path.lexists(link_path):
+                      saved_l = backup_dir / link_path.name
+                      shutil.move(str(link_path), str(saved_l))
+                      moved.append((link_path, saved_l))
+                  try:
+                      rc, neg_rep, stderr = run_probe(exe, root / f'neg-{soname}.json', 60, require_ai=False)
+                  finally:
+                      for orig, saved in reversed(moved):
+                          shutil.move(str(saved), str(orig))
+                  assert rc == 1 and neg_rep is not None, (soname, rc, neg_rep, stderr)
+                  assert neg_rep['passed'] is False, neg_rep
+                  err = neg_rep.get('qt_import_error') or {}
+                  assert err.get('module') == mod_name, err
+                  assert soname in err.get('error', ''), err
+                  assert err.get('missing_qt_libs') == [soname], err
+                  print(f'Phase B PASS ({soname}):', err)
+
+              # Phase C: demonstrably modified, interface-compatible Qt 6.9.3 replacement proof.
+              dl_dir = root / 'dl'
+              dl_dir.mkdir()
+              subprocess.check_call([
+                  sys.executable, '-m', 'pip', 'download', '--no-deps', '--only-binary=:all:',
+                  'PySide6-Essentials==6.9.3', '-d', str(dl_dir),
+              ])
+              whl = next(dl_dir.glob('pyside6_essentials-6.9.3-*.whl'))
+              with ZipFile(whl, 'r') as zf:
+                  members = {n: n for n in zf.namelist() if not n.endswith('/')}
+                  replaced = 0
+                  for existing in sorted(qt_lib_dir.iterdir()):
+                      if not existing.name.startswith('libQt6') or '.so' not in existing.name:
+                          continue
+                      if existing.is_symlink():
+                          continue
+                      member_key = f'PySide6/Qt/lib/{existing.name}'
+                      if member_key not in members:
+                          # Versioned filename (e.g. libQt6Core.so.6.9.2) maps to SONAME libQt6Core.so.6 in 6.9.3 wheel.
+                          for candidate_name in (
+                              existing.name.replace('.6.9.2', '.6.9.3'),
+                              existing.name.split('.so.', 1)[0] + '.so.6',
+                          ):
+                              alt_key = f'PySide6/Qt/lib/{candidate_name}'
+                              if alt_key in members:
+                                  member_key = alt_key
+                                  break
+                      if member_key in members:
+                          existing.write_bytes(zf.read(member_key))
+                          replaced += 1
+                  for existing in sorted((qt_root / 'plugins').rglob('*.so')):
+                      rel = existing.relative_to(qt_root).as_posix()
+                      member_key = f'PySide6/Qt/{rel}'
+                      if member_key in members:
+                          existing.write_bytes(zf.read(member_key))
+                          replaced += 1
+              assert replaced > 0, 'No Qt libraries replaced from 6.9.3 wheel'
+              new_core_sha = sha256_file(os.path.realpath(core_path))
+              new_widgets_sha = sha256_file(os.path.realpath(widgets_path))
+              assert new_core_sha != baseline_core_sha, 'libQt6Core.so.6 SHA-256 unchanged after 6.9.3 replacement'
+              assert new_widgets_sha != baseline_widgets_sha, 'libQt6Widgets.so.6 SHA-256 unchanged after 6.9.3 replacement'
+
+              rc, rep, stderr = run_probe(exe, root / 'phase-c.json', 180, require_ai=True)
+              assert rc == 0 and rep and rep['passed'] is True, (rc, rep, stderr)
+              for k in ('resources', 'main_window', 'strings', 'image_open', 'bundled_class_file', 'ai'):
+                  assert rep[k] == 'ok', (k, rep[k])
+              assert rep['qt_version'] == '6.9.3', rep['qt_version']
+              libs = rep['loaded_qt_libs']
+              assert os.path.realpath(libs['libQt6Core.so.6']['path']) == os.path.realpath(core_path), libs
+              assert libs['libQt6Core.so.6']['sha256'] == new_core_sha, libs
+              assert os.path.realpath(libs['libQt6Widgets.so.6']['path']) == os.path.realpath(widgets_path), libs
+              assert libs['libQt6Widgets.so.6']['sha256'] == new_widgets_sha, libs
+              print('Phase C PASS:', rep['qt_version'], f'replaced={replaced}', new_core_sha[:12], new_widgets_sha[:12])
+          EOF
       - name: Write and verify Linux checksums
         shell: bash
         run: |
@@ -1259,7 +1706,7 @@ jobs:
             exit 1
           fi
           for artifact in \
-            dist/labelImg.exe \
+            dist/labelImg-windows-x86_64.zip \
             dist/labelImg-third-party-notices.zip \
             dist/labelImg-linux-x86_64.tar.gz \
             dist/labelImg-linux-x86_64-third-party-notices.zip \
@@ -1294,11 +1741,74 @@ jobs:
           if [[ -n "${GITHUB_ENV:-}" ]]; then
             printf 'WHEEL_PATH=%s\nSDIST_PATH=%s\n' "${wheels[0]}" "${sdists[0]}" >> "$GITHUB_ENV"
           fi
+      - name: Verify publication eligibility and release-hold lift
+        # Defense-in-depth only; real out-of-band publish authority rests on
+        # GitHub repository permissions / optional protected tags & Environment.
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_REF: ${{ github.ref }}
+          GITHUB_SHA: ${{ github.sha }}
+          APPROVED_RELEASE_TAG: ${{ vars.APPROVED_RELEASE_TAG }}
+          APPROVED_RELEASE_SHA: ${{ vars.APPROVED_RELEASE_SHA }}
+        run: |
+          python - <<'EOF'
+          import json
+          import os
+          import re
+          from pathlib import Path
+          from zipfile import ZipFile
+
+          SHA40_RE = re.compile(r'^[0-9a-f]{40}$')
+          RELEASE_TAG_RE = re.compile(r'^[Vv][0-9A-Za-z._+-]+$')
+          HOLD_PHRASE = 'public release-tag hold remains active'
+
+          def verify_publish_eligibility(
+              event_name, ref, sha, approved_tag, approved_sha,
+              win_notices_zip, linux_notices_zip,
+          ):
+              if event_name != 'push' or not (ref or '').startswith('refs/tags/v'):
+                  raise ValueError(f'Publication requires tag push event, got {event_name!r} / {ref!r}')
+              tag = (approved_tag or '').strip()
+              app_sha = (approved_sha or '').strip().lower()
+              cur_sha = (sha or '').strip().lower()
+              if not RELEASE_TAG_RE.fullmatch(tag):
+                  raise ValueError(f'Invalid or missing APPROVED_RELEASE_TAG: {approved_tag!r}')
+              if not SHA40_RE.fullmatch(app_sha):
+                  raise ValueError(f'Invalid or missing APPROVED_RELEASE_SHA: {approved_sha!r}')
+              if ref != f'refs/tags/{tag}':
+                  raise ValueError(f'Tag ref {ref!r} does not match APPROVED_RELEASE_TAG {tag!r}')
+              if cur_sha != app_sha:
+                  raise ValueError(f'Commit SHA {cur_sha!r} does not match APPROVED_RELEASE_SHA {app_sha!r}')
+              for label, zip_path in (('windows', win_notices_zip), ('linux', linux_notices_zip)):
+                  with ZipFile(Path(zip_path), 'r') as zf:
+                      notices_text = zf.read('THIRD_PARTY_NOTICES.md').decode('utf-8')
+                      if HOLD_PHRASE in notices_text.lower():
+                          raise ValueError(f'{label}: release-tag hold phrase is still active in THIRD_PARTY_NOTICES.md')
+                      idx = json.loads(zf.read('index.json').decode('utf-8'))
+                      if idx.get('bundle_mode') != 'onedir':
+                          raise ValueError(f"{label}: expected bundle_mode='onedir', got {idx.get('bundle_mode')!r}")
+                      if idx.get('release_ref') != tag:
+                          raise ValueError(f"{label}: index.json release_ref {idx.get('release_ref')!r} != {tag!r}")
+                      if (idx.get('git_commit') or '').lower() != app_sha:
+                          raise ValueError(f"{label}: index.json git_commit {idx.get('git_commit')!r} != {app_sha!r}")
+
+          verify_publish_eligibility(
+              os.environ.get('EVENT_NAME', ''),
+              os.environ.get('RELEASE_REF', ''),
+              os.environ.get('GITHUB_SHA', ''),
+              os.environ.get('APPROVED_RELEASE_TAG', ''),
+              os.environ.get('APPROVED_RELEASE_SHA', ''),
+              'dist/labelImg-third-party-notices.zip',
+              'dist/labelImg-linux-x86_64-third-party-notices.zip',
+          )
+          print('Publication eligibility verified.')
+          EOF
       - name: Attest release build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
-            dist/labelImg.exe
+            dist/labelImg-windows-x86_64.zip
             dist/labelImg-third-party-notices.zip
             dist/labelImg-linux-x86_64.tar.gz
             dist/labelImg-linux-x86_64-third-party-notices.zip
@@ -1307,8 +1817,8 @@ jobs:
       - uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
         with:
           files: |
-            dist/labelImg.exe
-            dist/labelImg.exe.sha256
+            dist/labelImg-windows-x86_64.zip
+            dist/labelImg-windows-x86_64.zip.sha256
             dist/labelImg-third-party-notices.zip
             dist/labelImg-third-party-notices.zip.sha256
             dist/labelImg-linux-x86_64.tar.gz

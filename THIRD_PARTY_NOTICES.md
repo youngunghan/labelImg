@@ -1,11 +1,16 @@
 # Third-party notices
 
-This inventory describes the Windows executable built from
-`requirements/release-windows-py312.txt`. The Windows release attaches
-`labelImg-third-party-notices.zip` with the collected licence texts and an index
-of the components in the final `labelImg.exe`, including the CPython build
-version and the Windows DLL file versions and SHA256 hashes. The index also
-records version evidence for the fetched licence files.
+This inventory describes the Windows `onedir` release built from
+`requirements/release-windows-py312.txt`. The Windows release publishes
+`labelImg-windows-x86_64.zip` (containing `labelImg/labelImg.exe`, unpacked
+`labelImg/_internal/` shared libraries and data, `labelImg/LICENSE`, and
+`labelImg/THIRD_PARTY_NOTICES.md`) alongside `labelImg-third-party-notices.zip`
+with the collected licence texts and an `index.json` inventory of the bundle,
+including `bundle_mode: "onedir"`, `exe_sha256`, `base_library_sha256`, the
+CPython build version, and Windows DLL file versions and SHA256 hashes. The
+Linux release publishes `labelImg-linux-x86_64.tar.gz` (matching `onedir`
+layout) alongside `labelImg-linux-x86_64-third-party-notices.zip`. The index
+also records version evidence for the fetched licence files.
 
 The release pins Windows Python 3.12.10 and `PySide6-Essentials==6.9.2` /
 `shiboken6==6.9.2` (Qt 6.9.2). The licence manifest records the archive match
@@ -96,11 +101,27 @@ tarballs (external link-rot risk and GPL v3 / LGPL v3 3-year
 source-availability review remain maintainer obligations prior to public binary
 redistribution).
 
-## Unpacked `onefile` build and LGPL v3 §4(d)(0) rebuild notes
+## Unpacked `onedir` distribution and LGPL v3 §4(d)(1) relinking / §4(d)(0) rebuild notes
 
-`labelImg.spec` builds with `upx=False` so executable bytes are not packed
-with UPX. To rebuild `labelImg.exe` from source with modified or compatible
-dependencies (including Qt 6.9.2 / PySide6 6.9.2):
+`labelImg.spec` builds `onedir` bundles (`exclude_binaries=True`, `COLLECT`,
+`contents_directory='_internal'`, `upx=False`, `strip=False`) so Qt 6.9.2,
+PySide6 6.9.2, and shiboken6 6.9.2 shared libraries ship as unpacked,
+user-replaceable files under `labelImg/_internal/PySide6/` and
+`labelImg/_internal/shiboken6/` (LGPL v3 §4(d)(1)), accompanied by `LICENSE`
+and `THIRD_PARTY_NOTICES.md` inside each archive (`labelImg-windows-x86_64.zip`
+and `labelImg-linux-x86_64.tar.gz`).
+
+In CI (`.github/workflows/release.yml`), both `build` and `build-linux` extract
+the final packaged archive and run a 3-phase LGPL v3 §4(d)(1) verification gate:
+(A) baseline self-test confirming `qt_version == 6.9.2` and loaded paths inside
+`labelImg/_internal/PySide6/`; (B) per-library negative test removing
+`Qt6Core` and `Qt6Widgets` individually and confirming `probe_qt_imports` reports
+the exact missing library; and (C) positive replacement test substituting
+existing Qt C++ shared libraries and plugins from `PySide6-Essentials==6.9.3`
+(distinct SHA-256) and confirming `qt_version == 6.9.3`, passing self-test,
+and verifying loaded `path` and `sha256` match the replaced files.
+
+To rebuild from source with modified or compatible dependencies (LGPL v3 §4(d)(0)):
 
 1. Check out the exact `git_commit` recorded in `index.json`.
 2. Install the pinned Windows Python 3.12.10 build dependencies from
@@ -109,14 +130,22 @@ dependencies (including Qt 6.9.2 / PySide6 6.9.2):
    `python tools/select_msvc_redist.py` and export
    `LABELIMG_MSVC_REDIST_DIR`, `LABELIMG_MSVC_REQUIRED_DLLS`, and
    `LABELIMG_MSVC_SOURCE_HASHES`.
-4. Run `python -m libs.build_resources --force` and `pyinstaller labelImg.spec`.
+4. Run `python -m libs.build_resources --force` and `pyinstaller --clean --noconfirm labelImg.spec`.
 
-Note: disabling UPX and documenting rebuild steps are technical enablers only.
-A PyInstaller `onefile` executable bundles Qt DLLs/SOs inside a single archive
-rather than as user-replaceable adjacent files; legal sufficiency of `onefile`
-versus `onedir` under LGPL v3 §4(d)(0)/(1) is not established by this file
-alone, and the **public release-tag hold remains active** until the maintainer
-completes independent LGPL v3 §4(d) review before public redistribution.
+Note: the **public release-tag hold remains active** until repository owner
+`youngunghan` completes explicit release sign-off (merging and cutting
+`v1.8.6-fork.15`) after reviewing CI `onedir` + replacement verification
+evidence and acknowledging the remaining residual disclosures: (1) upstream
+source URLs are pinned rather than self-hosted (3-year link-rot risk),
+(2) `libjpeg-turbo` `3.0.3`/`3.1.1` embedded version string discrepancy,
+(3) `LLVM 3.6.2` sub-licences in `opengl32sw.dll`, and (4) notice-only
+Microsoft redistributable terms. The in-workflow `verify_publish_eligibility()`
+check (`APPROVED_RELEASE_TAG` / `APPROVED_RELEASE_SHA` + hold-lift +
+`index.json` binding) is defense-in-depth only, not a standalone tamper-proof
+boundary against an unapproved commit editing `release.yml`; real out-of-band
+control over tag creation and publish authority rests with `youngunghan` via
+GitHub repository permissions (and optional `v*` protected tag ruleset /
+`release` Environment required reviewer).
 
 ## Application icon artwork and dormant notice cleanup
 

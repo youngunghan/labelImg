@@ -8,8 +8,8 @@ import pytest
 from tools.check_release_version import check, read_version
 
 
-VERSION = '1.8.6+fork.14'
-RELEASE_TAG = 'v1.8.6-fork.14'
+VERSION = '1.8.6+fork.15'
+RELEASE_TAG = 'v1.8.6-fork.15'
 TESTS_DIR = Path(__file__).resolve().parent
 SCRIPT = TESTS_DIR.parent / 'tools' / 'check_release_version.py'
 
@@ -21,7 +21,7 @@ def test_matching_tag():
     assert VERSION in message
 
 
-@pytest.mark.parametrize('tag', ['v1.8.6-fork.13', 'v1.8.6-fork.12', 'v1.8.6-fork.11', 'v1.8.6-fork.10', 'v1.8.6-fork.9', 'v1.8.6-fork.1', 'v1.8.6', 'v1.8.6-Fork.14'])
+@pytest.mark.parametrize('tag', ['v1.8.6-fork.14', 'v1.8.6-fork.13', 'v1.8.6-fork.12', 'v1.8.6-fork.11', 'v1.8.6-fork.10', 'v1.8.6-fork.9', 'v1.8.6-fork.1', 'v1.8.6', 'v1.8.6-Fork.15'])
 def test_mismatched_tag(tag):
     ok, message = check(f'refs/tags/{tag}', VERSION)
     assert not ok
@@ -30,7 +30,7 @@ def test_mismatched_tag(tag):
     assert f'expected {RELEASE_TAG}' in message
 
 
-@pytest.mark.parametrize(('tag', 'matches'), [('V1.8.6-fork.14', True), ('V1.8.6-fork.13', False)])
+@pytest.mark.parametrize(('tag', 'matches'), [('V1.8.6-fork.15', True), ('V1.8.6-fork.14', False)])
 def test_uppercase_v_tag_is_enforced(tag, matches):
     ok, message = check(f'refs/tags/{tag}', VERSION)
     assert ok is matches

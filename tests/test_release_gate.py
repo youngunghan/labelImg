@@ -215,6 +215,10 @@ def test_labelimg_spec_upx_and_msvc_policy(tmp_path):
     source, ns = _load_spec_policy()
     assert 'upx=False' in source
     assert 'upx=True' not in source
+    assert 'exclude_binaries=True' in source
+    assert "contents_directory='_internal'" in source
+    assert 'COLLECT(' in source
+    assert 'strip=False' in source
     # Confirm shared matcher implementation comes directly from tools/select_msvc_redist.py.
     select_mod = _load_select_msvc()
     assert ns['_MSVC_RUNTIME_RE'].pattern == select_mod.MSVC_RUNTIME_RE.pattern
@@ -435,7 +439,7 @@ def test_labelimg_spec_upx_and_msvc_policy(tmp_path):
 
 def _extract_release_provenance_helpers():
     rel_text = (REPO_ROOT / '.github' / 'workflows' / 'release.yml').read_text(encoding='utf-8')
-    marker = '      - name: Inventory the final exe and collect licences\n'
+    marker = '      - name: Inventory the final onedir bundle and collect licences\n'
     block = rel_text.split(marker, 1)[1].split("          '@ | python -", 1)[0]
     py_src = '\n'.join(line[10:] for line in block.split("        run: |\n          @'\n", 1)[1].splitlines())
     ns = {
@@ -444,17 +448,28 @@ def _extract_release_provenance_helpers():
         'json': __import__('json'),
         'os': __import__('os'),
         'sys': __import__('sys'),
+        'io': __import__('io'),
         'hashlib': __import__('hashlib'),
+        'importlib': __import__('importlib.util'),
+        'marshal': __import__('marshal'),
         'posixpath': __import__('posixpath'),
         'csv': __import__('csv'),
+        'stat': __import__('stat'),
+        'types': __import__('types'),
+        'zlib': __import__('zlib'),
         'Path': Path,
+        'ZipFile': __import__('zipfile').ZipFile,
+        'BadZipFile': __import__('zipfile').BadZipFile,
         'metadata': __import__('importlib.metadata', fromlist=['metadata']),
     }
     tree = ast.parse(py_src)
     wanted = {
         'SHA40_RE', 'SHA64_RE', 'RELEASE_TAG_RE', 'EXPECTED_OPENGL32SW_SHA256',
         'CORE_MSVC_DLLS', 'resolve_release_ref', 'expand_and_validate_urls',
-        'module_path', 'mesa_static_components', 'qt_static_components',
+        'module_path', '_module_from_path', 'pe_details', '_raise_walk_error',
+        '_is_symlink_or_reparse_stat', '_normalize_zip_member_path',
+        '_inspect_base_library_zip', 'inventory_with_sources',
+        'mesa_static_components', 'qt_static_components',
         'verify_msvc_source_hashes', 'collect_module_owners',
     }
     for node in tree.body:
@@ -1196,24 +1211,34 @@ def test_read_carchive_contents_validates_symlinks(tmp_path, monkeypatch):
 
 
 def test_read_carchive_contents_scans_scripts_and_base_library(tmp_path, monkeypatch):
+    import importlib.util
     import io
+    import marshal
     import sys
     import types
     from zipfile import ZipFile
 
     mod = _load_collect_linux_notices()
 
+    def _valid_pyc():
+        return importlib.util.MAGIC_NUMBER + (b'\x00' * 12) + marshal.dumps(compile('', '<test>', 'exec'))
+
     def _make_zip(members):
         buf = io.BytesIO()
         with ZipFile(buf, 'w') as zf:
             for member in members:
-                zf.writestr(member, b'bytecode')
+                if isinstance(member, tuple):
+                    name, data = member
+                else:
+                    name, data = member, _valid_pyc()
+                zf.writestr(name, data)
         return buf.getvalue()
 
-    def _run_toc(toc, payloads):
+    def _run_toc(toc, payloads, options=()):
         class _FakeReader:
             def __init__(self, _path):
                 self.toc = toc
+                self.options = list(options)
 
             def extract(self, name):
                 return payloads[name]
@@ -1245,12 +1270,13 @@ def test_read_carchive_contents_scans_scripts_and_base_library(tmp_path, monkeyp
     assert 'json' in mods
     assert 'rogue_third_party' in mods
 
-    # Unexpected non-bytecode file in base_library.zip fails closed.
-    with pytest.raises(mod.LinuxNoticeError, match='unexpected non-bytecode entry'):
-        _run_toc(
-            {'base_library.zip': (0, 0, 0, 0, 'x', 'base_library.zip')},
-            {'base_library.zip': _make_zip(['payload.bin'])},
-        )
+    # Unexpected non-bytecode file (including .py source) in base_library.zip fails closed.
+    for bad_member in ('payload.bin', 'json/__init__.py'):
+        with pytest.raises(mod.LinuxNoticeError, match='unexpected non-bytecode entry'):
+            _run_toc(
+                {'base_library.zip': (0, 0, 0, 0, 'x', 'base_library.zip')},
+                {'base_library.zip': _make_zip([bad_member])},
+            )
 
     # Unreadable extensionless CArchive data entry fails closed.
     with pytest.raises(mod.LinuxNoticeError, match='unreadable CArchive data entry'):
@@ -1614,7 +1640,7 @@ def test_qt6_enumeration_manifest_and_release_helpers(tmp_path, monkeypatch):
 
     # 3. Verify release.yml embedded helpers: mesa SHA check, qt_static_components, MSVC source hashes, module_owners.
     rel_text, ns = _extract_release_provenance_helpers()
-    inv_marker = '      - name: Inventory the final exe and collect licences\n'
+    inv_marker = '      - name: Inventory the final onedir bundle and collect licences\n'
     inv_block = rel_text.split(inv_marker, 1)[1].split("          '@ | python -", 1)[0]
     inv_py = '\n'.join(line[10:] for line in inv_block.split("        run: |\n          @'\n", 1)[1].splitlines())
     assert '.removesuffix(' not in inv_py
@@ -1934,3 +1960,487 @@ def test_collect_linux_notices_qt6_markers_owners_and_cpython_hashes(tmp_path):
                 qt_dist, empty_dist, REPO_ROOT, sources_by_path=tampered,
             )
             assert any('SHA-256 mismatch against SOURCES.tsv' in e for e in errs_sha)
+
+
+def _make_base_library_zip(members):
+    import importlib.util
+    import io
+    import marshal
+    from zipfile import ZipFile
+
+    valid_pyc = importlib.util.MAGIC_NUMBER + (b'\x00' * 12) + marshal.dumps(compile('', '<test>', 'exec'))
+    buf = io.BytesIO()
+    with ZipFile(buf, 'w') as zf:
+        for entry in members:
+            if isinstance(entry, tuple):
+                name, data = entry
+            else:
+                name, data = entry, valid_pyc
+            zf.writestr(name, data)
+    return buf.getvalue()
+
+
+def _corrupt_zip_crc(zip_bytes):
+    # Flip a byte inside the first local file payload to trigger CRC mismatch on read().
+    from zipfile import ZipFile
+    import io
+
+    with ZipFile(io.BytesIO(zip_bytes), 'r') as zf:
+        info = zf.infolist()[0]
+        raw = bytearray(zip_bytes)
+        payload_offset = info.header_offset + 30 + len(info.filename.encode('utf-8')) + len(info.extra)
+        raw[payload_offset] ^= 0xFF
+        return bytes(raw)
+
+
+def test_onedir_windows_inventory_options_base_library_and_guards(tmp_path, monkeypatch):
+    import hashlib
+    import importlib.util
+    import io
+    import marshal
+    import os
+    import sys
+    import types
+    from zipfile import ZipFile
+
+    rel_text, ns = _extract_release_provenance_helpers()
+    assert 'Verify LGPL v3 §4(d)(1) user-replaceable Qt library' in rel_text
+    assert 'PySide6-Essentials==6.9.3' in rel_text
+    assert "assert rep['qt_version'] == '6.9.3'" in rel_text
+    assert 'labelImg-windows-x86_64.zip' in rel_text
+
+    inv_fn = ns['inventory_with_sources']
+    inspect_base = ns['_inspect_base_library_zip']
+    valid_pyc = importlib.util.MAGIC_NUMBER + (b'\x00' * 12) + marshal.dumps(compile('', '<test>', 'exec'))
+
+    # Build synthetic valid Windows onedir bundle.
+    bundle = tmp_path / 'labelImg'
+    internal = bundle / '_internal'
+    (internal / 'PySide6').mkdir(parents=True)
+    (bundle / 'labelImg.exe').write_bytes(b'EXE')
+    (internal / 'PySide6' / 'Qt6Core.dll').write_bytes(_synthetic_pe(0x8664))
+    base_bytes = _make_base_library_zip(['json/__init__.pyc'])
+    (internal / 'base_library.zip').write_bytes(base_bytes)
+    (internal / 'extra_mod.py').write_text('x = 1\n', encoding='utf-8')
+
+    def _install_fake_reader(toc=None, options=None, pyz_mods=()):
+        class _FakePYZ:
+            def __init__(self):
+                self.toc = dict.fromkeys(pyz_mods, (0, 0, 0))
+
+        class _FakeCArchive:
+            def __init__(self, _path):
+                self.toc = {} if toc is None else toc
+                self.options = ['pyi-contents-directory _internal'] if options is None else list(options)
+
+            def extract(self, _name):
+                return b''
+
+            def open_embedded_archive(self, _name):
+                return _FakePYZ()
+
+        fake_readers = types.ModuleType('PyInstaller.archive.readers')
+        fake_readers.CArchiveReader = _FakeCArchive
+        monkeypatch.setitem(sys.modules, 'PyInstaller', types.ModuleType('PyInstaller'))
+        monkeypatch.setitem(sys.modules, 'PyInstaller.archive', types.ModuleType('PyInstaller.archive'))
+        monkeypatch.setitem(sys.modules, 'PyInstaller.archive.readers', fake_readers)
+
+    _install_fake_reader(
+        toc={'PYZ-00.pyz': (0, 0, 0, 0, 'z')},
+        pyz_mods=('demo_mod',),
+    )
+    entries, native, sources, base_sha = inv_fn(bundle)
+    assert base_sha == hashlib.sha256(base_bytes).hexdigest()
+    assert 'PySide6/Qt6Core.dll' in native
+    assert 'base_library.zip' in entries
+    assert sources['json'] == {'base_library.zip'}
+    assert sources['extra_mod'] == {'onedir-py-data'}
+    assert sources['demo_mod'] == {'pyz'}
+
+    # CPython builtin impersonation via onedir-py-data must fail closed.
+    _owners, o_errs = ns['collect_module_owners'](
+        {'sys': {'onedir-py-data'}},
+        {'CPython': ['stdlib/sys']},
+    )
+    assert any('builtin' in e for e in o_errs)
+
+    # CArchiveReader.options separation: extra/missing/duplicate options must fail closed.
+    for bad_opts in (
+        ['pyi-contents-directory _internal', 'pyi-runtime-tmpdir /tmp'],
+        [],
+        ['pyi-contents-directory _internal', 'pyi-contents-directory _internal'],
+    ):
+        _install_fake_reader(options=bad_opts)
+        with pytest.raises(ValueError, match='Unexpected CArchive options'):
+            inv_fn(bundle)
+
+    # Defense-in-depth: typecode 'o' inside toc must also fail closed.
+    _install_fake_reader(toc={'pyi-runtime-tmpdir /tmp': (0, 0, 0, 0, 'o')})
+    with pytest.raises(ValueError, match='option entry in toc'):
+        inv_fn(bundle)
+
+    # Stray top-level file must fail closed.
+    _install_fake_reader()
+    stray = bundle / 'stray.txt'
+    stray.write_text('no', encoding='utf-8')
+    with pytest.raises(ValueError, match='Unexpected top-level entries'):
+        inv_fn(bundle)
+    stray.unlink()
+
+    # Symlink/reparse point inside _internal must fail closed (simulated lstat).
+    real_lstat = os.lstat
+    target_dll = internal / 'PySide6' / 'Qt6Core.dll'
+    monkeypatch.setattr(
+        os, 'lstat',
+        lambda p: types.SimpleNamespace(st_mode=0o100644, st_file_attributes=0x400)
+        if Path(p) == target_dll else real_lstat(p),
+    )
+    with pytest.raises(ValueError, match='symlink/reparse point'):
+        inv_fn(bundle)
+    monkeypatch.setattr(os, 'lstat', real_lstat)
+
+    # os.walk onerror scan failure must fail closed.
+    def _failing_walk(_root, followlinks=False, onerror=None):
+        assert followlinks is False
+        assert onerror is not None
+        onerror(PermissionError('unreadable _internal'))
+        return iter(())
+
+    monkeypatch.setattr(os, 'walk', _failing_walk)
+    with pytest.raises(ValueError, match='failed to scan onedir directory'):
+        inv_fn(bundle)
+    monkeypatch.undo()
+
+    # base_library.zip strict checks on Windows helper.
+    for bad_zip, expected in (
+        (_make_base_library_zip(['json/__init__.py']), 'unexpected non-bytecode entry'),
+        (_make_base_library_zip(['payload.bin']), 'unexpected non-bytecode entry'),
+        (_make_base_library_zip([('json/__init__.pyc', b'not-bytecode-bytes')]), 'invalid bytecode'),
+        (_make_base_library_zip([('json/__init__.pyc', valid_pyc + b'EXTRA')]), 'invalid bytecode'),
+        (_make_base_library_zip(['json/__init__.pyc', 'json/__init__.pyc']), 'duplicate base_library.zip entry'),
+        (_corrupt_zip_crc(base_bytes), 'corrupt base_library.zip'),
+    ):
+        with pytest.raises(ValueError, match=expected):
+            inspect_base(bad_zip)
+
+    # ZipInfo.orig_filename NUL-truncation check (Windows).
+    class _FakeNulInfo:
+        filename = 'json/__init__.pyc'
+        orig_filename = 'json/__init__.pyc\x00../../evil'
+
+        def is_dir(self):
+            return False
+
+    class _FakeNulZip:
+        def __init__(self, *_a, **_kw):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+        def infolist(self):
+            return [_FakeNulInfo()]
+
+    old_zf = ns['ZipFile']
+    ns['ZipFile'] = _FakeNulZip
+    try:
+        with pytest.raises(ValueError, match='NUL-truncated'):
+            inspect_base(b'PK')
+    finally:
+        ns['ZipFile'] = old_zf
+
+
+def test_onedir_linux_inventory_options_base_library_and_data_provenance(tmp_path, monkeypatch):
+    import hashlib
+    import importlib.util
+    import json
+    import marshal
+    import os
+    import sys
+    import types
+    from zipfile import ZipFile
+
+    mod = _load_collect_linux_notices()
+    valid_pyc = importlib.util.MAGIC_NUMBER + (b'\x00' * 12) + marshal.dumps(compile('', '<test>', 'exec'))
+
+    repo_root = tmp_path / 'repo'
+    (repo_root / 'data').mkdir(parents=True)
+    classes_file = repo_root / 'data' / 'predefined_classes.txt'
+    classes_file.write_text('cat\ndog\n', encoding='utf-8')
+    (repo_root / 'THIRD_PARTY_NOTICES.md').write_text('notices\n', encoding='utf-8')
+    (repo_root / 'LICENSE').write_text('MIT\n', encoding='utf-8')
+    fb = repo_root / 'third_party_licenses' / 'cpython-license-rst-3.12.10'
+    fb.mkdir(parents=True)
+    (fb / 'license.rst').write_text('PSF\nSipHash24\nCopyright (c) 2008-2020 Stefan Krah\n', encoding='utf-8')
+
+    req_file = tmp_path / 'reqs.txt'
+    req_file.write_text('demo-pkg==1.0.0\n', encoding='utf-8')
+    site = tmp_path / 'site'
+    lic = site / 'demo_pkg-1.0.0.dist-info' / 'LICENSE'
+    lic.parent.mkdir(parents=True)
+    lic.write_text('MIT\n', encoding='utf-8')
+    wheel_so = site / 'demo_pkg' / 'mod.so'
+    wheel_so.parent.mkdir(parents=True)
+    wheel_so.write_bytes(b'\x7fELFwheel-so')
+    wheel_dat = site / 'demo_pkg' / 'asset.dat'
+    wheel_dat.write_bytes(b'wheel-data')
+
+    class _FP:
+        def __init__(self, rel):
+            self._rel = rel
+
+        def as_posix(self):
+            return self._rel
+
+    class _Dist:
+        version = '1.0.0'
+        files = [
+            _FP('demo_pkg-1.0.0.dist-info/LICENSE'),
+            _FP('demo_pkg/mod.so'),
+            _FP('demo_pkg/asset.dat'),
+        ]
+
+        def locate_file(self, entry):
+            return site / entry.as_posix()
+
+    bundle = tmp_path / 'labelImg'
+    internal = bundle / '_internal'
+    (internal / 'demo_pkg').mkdir(parents=True)
+    (internal / 'data').mkdir(parents=True)
+    launcher = bundle / 'labelImg'
+    launcher.write_bytes(b'\x7fELFlauncher')
+    (internal / 'demo_pkg' / 'mod.so').write_bytes(b'\x7fELFwheel-so')
+    (internal / 'demo_pkg' / 'asset.dat').write_bytes(b'wheel-data')
+    (internal / 'data' / 'predefined_classes.txt').write_text('cat\ndog\n', encoding='utf-8')
+    base_bytes = _make_base_library_zip(['json/__init__.pyc'])
+    (internal / 'base_library.zip').write_bytes(base_bytes)
+
+    def _install_fake_reader(toc=None, options=None, pyz_mods=()):
+        class _FakePYZ:
+            def __init__(self):
+                self.toc = dict.fromkeys(pyz_mods, (0, 0, 0))
+
+        class _FakeCArchive:
+            def __init__(self, _path):
+                self.toc = {} if toc is None else toc
+                self.options = ['pyi-contents-directory _internal'] if options is None else list(options)
+
+            def extract(self, _name):
+                return b''
+
+            def open_embedded_archive(self, _name):
+                return _FakePYZ()
+
+        fake_readers = types.ModuleType('PyInstaller.archive.readers')
+        fake_readers.CArchiveReader = _FakeCArchive
+        monkeypatch.setitem(sys.modules, 'PyInstaller', types.ModuleType('PyInstaller'))
+        monkeypatch.setitem(sys.modules, 'PyInstaller.archive', types.ModuleType('PyInstaller.archive'))
+        monkeypatch.setitem(sys.modules, 'PyInstaller.archive.readers', fake_readers)
+
+    head = 'a' * 40
+    _install_fake_reader(toc={'PYZ-00.pyz': (0, 0, 0, 0, 'z')}, pyz_mods=('json',))
+    out_zip = tmp_path / 'linux-onedir.zip'
+    payload = mod.collect_linux_notices(
+        bundle_dir=bundle,
+        output_zip=out_zip,
+        requirements_path=req_file,
+        repo_root=repo_root,
+        release_ref=head,
+        git_commit=head,
+        dpkg_lookup=lambda _m, _sha=None: None,
+        dist_lookup=lambda _name: _Dist(),
+    )
+    assert payload['bundle_mode'] == 'onedir'
+    assert payload['base_library_sha256'] == hashlib.sha256(base_bytes).hexdigest()
+    with ZipFile(out_zip, 'r') as zf:
+        idx = json.loads(zf.read('index.json').decode('utf-8'))
+        assert idx['bundle_mode'] == 'onedir'
+        assert idx['base_library_sha256'] == payload['base_library_sha256']
+
+    # Unmapped module embedded in launcher PYZ must fail closed.
+    _install_fake_reader(toc={'PYZ-00.pyz': (0, 0, 0, 0, 'z')}, pyz_mods=('rogue_launcher_mod',))
+    with pytest.raises(mod.LinuxNoticeError, match='unmapped bundled Python module: rogue_launcher_mod'):
+        mod.collect_linux_notices(
+            bundle_dir=bundle,
+            output_zip=tmp_path / 'bad-launcher-mod.zip',
+            requirements_path=req_file,
+            repo_root=repo_root,
+            release_ref=head,
+            git_commit=head,
+            dpkg_lookup=lambda _m, _sha=None: None,
+            dist_lookup=lambda _name: _Dist(),
+        )
+
+    # CArchiveReader.options separation: extra/missing/duplicate options must fail closed.
+    for bad_opts in (
+        ['pyi-contents-directory _internal', 'pyi-runtime-tmpdir /tmp'],
+        [],
+        ['pyi-contents-directory _internal', 'pyi-contents-directory _internal'],
+    ):
+        _install_fake_reader(options=bad_opts)
+        with pytest.raises(mod.LinuxNoticeError, match='unexpected CArchive options'):
+            mod.read_onedir_contents_with_sources(bundle)
+
+    # Defense-in-depth: typecode 'o' inside toc must also fail closed.
+    _install_fake_reader(toc={'pyi-runtime-tmpdir /tmp': (0, 0, 0, 0, 'o')})
+    with pytest.raises(mod.LinuxNoticeError, match='option entry in toc'):
+        mod.read_onedir_contents_with_sources(bundle)
+
+    # Unmapped non-binary _internal data file must fail closed.
+    _install_fake_reader()
+    mystery = internal / 'mystery.dat'
+    mystery.write_bytes(b'unknown')
+    with pytest.raises(mod.LinuxNoticeError, match='unmapped onedir data file: mystery.dat'):
+        mod.collect_linux_notices(
+            bundle_dir=bundle,
+            output_zip=tmp_path / 'bad-data.zip',
+            requirements_path=req_file,
+            repo_root=repo_root,
+            release_ref=head,
+            git_commit=head,
+            dpkg_lookup=lambda _m, _sha=None: None,
+            dist_lookup=lambda _name: _Dist(),
+        )
+    mystery.unlink()
+
+    # Stray top-level file must fail closed.
+    stray = bundle / 'extra.txt'
+    stray.write_text('no', encoding='utf-8')
+    with pytest.raises(mod.LinuxNoticeError, match='unexpected top-level entries'):
+        mod.read_onedir_contents_with_sources(bundle)
+    stray.unlink()
+
+    # onedir-py-data CPython builtin impersonation must fail closed.
+    (internal / 'sys.py').write_text('bad\n', encoding='utf-8')
+    with pytest.raises(mod.LinuxNoticeError, match='claims CPython builtin'):
+        mod.collect_linux_notices(
+            bundle_dir=bundle,
+            output_zip=tmp_path / 'bad-builtin.zip',
+            requirements_path=req_file,
+            repo_root=repo_root,
+            release_ref=head,
+            git_commit=head,
+            dpkg_lookup=lambda _m, _sha=None: None,
+            dist_lookup=lambda _name: _Dist(),
+        )
+    (internal / 'sys.py').unlink()
+
+    # os.walk onerror scan failure must fail closed.
+    real_walk = os.walk
+
+    def _failing_walk(_root, followlinks=False, onerror=None):
+        assert followlinks is False
+        assert onerror is not None
+        onerror(PermissionError('unreadable _internal'))
+        return iter(())
+
+    monkeypatch.setattr(os, 'walk', _failing_walk)
+    with pytest.raises(mod.LinuxNoticeError, match='failed to scan onedir directory'):
+        mod.read_onedir_contents_with_sources(bundle)
+    monkeypatch.setattr(os, 'walk', real_walk)
+
+    # base_library.zip strict checks on Linux helper.
+    for bad_zip, expected in (
+        (_make_base_library_zip(['json/__init__.py']), 'unexpected non-bytecode entry'),
+        (_make_base_library_zip(['payload.bin']), 'unexpected non-bytecode entry'),
+        (_make_base_library_zip([('json/__init__.pyc', b'not-bytecode-bytes')]), 'invalid bytecode'),
+        (_make_base_library_zip([('json/__init__.pyc', valid_pyc + b'EXTRA')]), 'invalid bytecode'),
+        (_make_base_library_zip(['json/__init__.pyc', 'json/__init__.pyc']), 'duplicate base_library.zip entry'),
+        (_corrupt_zip_crc(base_bytes), 'corrupt base_library.zip'),
+    ):
+        with pytest.raises(mod.LinuxNoticeError, match=expected):
+            mod._inspect_base_library_zip(bad_zip)
+
+    # ZipInfo.orig_filename NUL-truncation check (Linux).
+    class _FakeNulInfo:
+        filename = 'json/__init__.pyc'
+        orig_filename = 'json/__init__.pyc\x00../../evil'
+
+        def is_dir(self):
+            return False
+
+    class _FakeNulZip:
+        def __init__(self, *_a, **_kw):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+        def infolist(self):
+            return [_FakeNulInfo()]
+
+    monkeypatch.setattr(mod, 'ZipFile', _FakeNulZip)
+    with pytest.raises(mod.LinuxNoticeError, match='NUL-truncated'):
+        mod._inspect_base_library_zip(b'PK')
+
+
+def test_verify_publish_eligibility_guard(tmp_path):
+    import json
+    import re
+    from zipfile import ZipFile
+
+    rel_text = (REPO_ROOT / '.github' / 'workflows' / 'release.yml').read_text(encoding='utf-8')
+    marker = '      - name: Verify publication eligibility and release-hold lift\n'
+    assert marker in rel_text
+    block = rel_text.split(marker, 1)[1].split('\n      - name: Attest release build provenance', 1)[0]
+    py_src = '\n'.join(line[10:] for line in block.split("        run: |\n          python - <<'EOF'\n", 1)[1].split('\n          EOF', 1)[0].splitlines())
+    ns = {'re': re, 'json': json, 'os': __import__('os'), 'Path': Path, 'ZipFile': ZipFile}
+    tree = ast.parse(py_src)
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.Assign)):
+            exec(compile(ast.Module(body=[node], type_ignores=[]), 'release.yml', 'exec'), ns)
+    fn = ns['verify_publish_eligibility']
+
+    h2 = 'b' * 40
+    other = 'c' * 40
+
+    def _make_notices(path, notices_text, *, bundle_mode='onedir', release_ref='v1.8.6-fork.15', git_commit=h2):
+        with ZipFile(path, 'w') as zf:
+            zf.writestr('THIRD_PARTY_NOTICES.md', notices_text)
+            zf.writestr('index.json', json.dumps({
+                'bundle_mode': bundle_mode,
+                'release_ref': release_ref,
+                'git_commit': git_commit,
+            }))
+        return path
+
+    win_ok = _make_notices(tmp_path / 'win_ok.zip', 'Released with owner sign-off.\n')
+    lin_ok = _make_notices(tmp_path / 'lin_ok.zip', 'Released with owner sign-off.\n')
+    win_hold = _make_notices(tmp_path / 'win_hold.zip', 'Note: the public release-tag hold remains active.\n')
+    win_onefile = _make_notices(tmp_path / 'win_onefile.zip', 'ok\n', bundle_mode='onefile')
+    win_other = _make_notices(tmp_path / 'win_other.zip', 'ok\n', git_commit=other)
+    lin_other = _make_notices(tmp_path / 'lin_other.zip', 'ok\n', git_commit=other)
+
+    # Valid owner-approved tag targeting H2 passes.
+    fn('push', 'refs/tags/v1.8.6-fork.15', h2, 'v1.8.6-fork.15', h2, win_ok, lin_ok)
+
+    # Branch dispatch rejected.
+    with pytest.raises(ValueError, match='tag push event'):
+        fn('workflow_dispatch', 'refs/heads/feat/pyside6-onedir-release', h2, 'v1.8.6-fork.15', h2, win_ok, lin_ok)
+
+    # Missing / invalid approved vars rejected.
+    for bad_tag, bad_sha in (('', h2), ('v1.8.6-fork.15', ''), ('v1.8.6-fork.15', 'not-a-sha')):
+        with pytest.raises(ValueError, match='Invalid or missing APPROVED_RELEASE_'):
+            fn('push', 'refs/tags/v1.8.6-fork.15', h2, bad_tag, bad_sha, win_ok, lin_ok)
+
+    # Unapproved tag rejected.
+    with pytest.raises(ValueError, match='does not match APPROVED_RELEASE_TAG'):
+        fn('push', 'refs/tags/v1.8.6-fork.99', h2, 'v1.8.6-fork.15', h2, win_ok, lin_ok)
+
+    # Unreviewed descendant commit with matching indexes and no hold phrase rejected.
+    with pytest.raises(ValueError, match='does not match APPROVED_RELEASE_SHA'):
+        fn('push', 'refs/tags/v1.8.6-fork.15', other, 'v1.8.6-fork.15', h2, win_other, lin_other)
+
+    # Tag targeting H1 with active hold phrase rejected.
+    with pytest.raises(ValueError, match='hold phrase is still active'):
+        fn('push', 'refs/tags/v1.8.6-fork.15', h2, 'v1.8.6-fork.15', h2, win_hold, lin_ok)
+
+    # Non-onedir bundle rejected.
+    with pytest.raises(ValueError, match="bundle_mode='onedir'"):
+        fn('push', 'refs/tags/v1.8.6-fork.15', h2, 'v1.8.6-fork.15', h2, win_onefile, lin_ok)

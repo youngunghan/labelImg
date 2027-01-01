@@ -376,6 +376,8 @@ def test_publish_checksum_bash_snippet_and_workflow_structure(tmp_path):
     assert 'WINDOWS_SIGNING_CERT_PFX_BASE64' in rel_text
     assert 'WINDOWS_SIGNING_CERT_PASSWORD' in rel_text
     assert 'signtool.exe' in rel_text
+    assert 'dist/labelImg-windows-x86_64.zip' in rel_text
+    assert 'dist/labelImg-windows-x86_64.zip.sha256' in rel_text
     assert 'dist/labelImg-third-party-notices.zip.sha256' in rel_text
     assert 'dist/labelImg-linux-x86_64.tar.gz' in rel_text
     assert 'dist/labelImg-linux-x86_64-third-party-notices.zip' in rel_text
@@ -387,7 +389,7 @@ def test_publish_checksum_bash_snippet_and_workflow_structure(tmp_path):
     # Extract exact bash snippet from publish job.
     marker = '      - name: Check downloaded release files for corruption\n'
     assert marker in rel_text
-    after = rel_text.split(marker, 1)[1].split('\n      - name: Attest release build provenance', 1)[0]
+    after = rel_text.split(marker, 1)[1].split('\n      - name: Verify publication eligibility and release-hold lift', 1)[0]
     run_block = after.split('        run: |\n', 1)[1]
     snippet = '\n'.join(line[10:] for line in run_block.splitlines())
 
@@ -397,13 +399,13 @@ def test_publish_checksum_bash_snippet_and_workflow_structure(tmp_path):
         dist = tmp_path / 'dist'
         py_dist = dist / 'python'
         py_dist.mkdir(parents=True)
-        exe = dist / 'labelImg.exe'
+        win_zip = dist / 'labelImg-windows-x86_64.zip'
         notices = dist / 'labelImg-third-party-notices.zip'
         linux_tar = dist / 'labelImg-linux-x86_64.tar.gz'
         linux_notices = dist / 'labelImg-linux-x86_64-third-party-notices.zip'
-        whl = py_dist / 'labelImg-1.8.6+fork.14-py3-none-any.whl'
-        sdist = py_dist / 'labelimg-1.8.6+fork.14.tar.gz'
-        targets = (exe, notices, linux_tar, linux_notices, whl, sdist)
+        whl = py_dist / 'labelImg-1.8.6+fork.15-py3-none-any.whl'
+        sdist = py_dist / 'labelimg-1.8.6+fork.15.tar.gz'
+        targets = (win_zip, notices, linux_tar, linux_notices, whl, sdist)
         for target in targets:
             target.write_bytes(target.name.encode('ascii'))
         subprocess.run(
@@ -415,18 +417,18 @@ def test_publish_checksum_bash_snippet_and_workflow_structure(tmp_path):
         assert ok.returncode == 0, ok.stderr
 
         # Embedded NUL byte in checksum file must be rejected.
-        exe_sha_path = dist / 'labelImg.exe.sha256'
-        exe_good = exe_sha_path.read_bytes()
-        exe_sha_path.write_bytes(exe_good[:10] + b'\x00' + exe_good[10:])
+        win_sha_path = dist / 'labelImg-windows-x86_64.zip.sha256'
+        win_good = win_sha_path.read_bytes()
+        win_sha_path.write_bytes(win_good[:10] + b'\x00' + win_good[10:])
         bad_nul = subprocess.run([bash_exe, '-eo', 'pipefail', '-c', snippet], cwd=str(tmp_path), capture_output=True, text=True)
         assert bad_nul.returncode != 0
 
-        # Corrupt first artifact (labelImg.exe) must be rejected.
-        exe_sha_path.write_bytes(exe_good)
-        exe.write_bytes(b'CORRUPT_EXE')
+        # Corrupt first artifact (labelImg-windows-x86_64.zip) must be rejected.
+        win_sha_path.write_bytes(win_good)
+        win_zip.write_bytes(b'CORRUPT_ZIP')
         bad_exe = subprocess.run([bash_exe, '-eo', 'pipefail', '-c', snippet], cwd=str(tmp_path), capture_output=True, text=True)
         assert bad_exe.returncode != 0
-        exe.write_bytes(exe.name.encode('ascii'))
+        win_zip.write_bytes(win_zip.name.encode('ascii'))
 
         # Double-newline digest (66 bytes) must be rejected by the publish snippet.
         sha_path = dist / 'labelImg-third-party-notices.zip.sha256'
@@ -466,7 +468,7 @@ def test_publish_checksum_bash_snippet_and_workflow_structure(tmp_path):
         assert "tr -d '\\0'" in snippet
         assert '^[a-f0-9]{64}$' in snippet
         assert 'sha256sum --check' in snippet
-        assert 'dist/labelImg.exe' in snippet
+        assert 'dist/labelImg-windows-x86_64.zip' in snippet
         assert 'dist/labelImg-third-party-notices.zip' in snippet
         assert 'dist/labelImg-linux-x86_64.tar.gz' in snippet
         assert 'dist/python/*.whl' in snippet

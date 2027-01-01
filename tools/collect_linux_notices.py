@@ -21,18 +21,23 @@ import argparse
 import csv
 import hashlib
 from importlib import metadata
+import importlib.util
 import io
 import json
+import marshal
 import os
 from pathlib import Path
 import posixpath
 import re
+import stat
 import subprocess
 import sys
 import sysconfig
 import tempfile
+import types
 from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 from zipfile import BadZipFile, ZIP_DEFLATED, ZipFile
+import zlib
 
 
 def _strip_uncertain_suffix(value: str) -> str:
@@ -83,7 +88,9 @@ COMPONENT_NOTICE_MARKERS: Dict[str, Tuple[str, ...]] = {
     'numpy': ('openblas', 'gcc'),
 }
 CPYTHON_NOTICE_MARKERS: Tuple[str, ...] = ('siphash24', 'stefan krah')
-EXEC_ARCHIVE_SOURCES = frozenset({'carchive-script', 'carchive-module', 'carchive-py-data'})
+EXEC_ARCHIVE_SOURCES = frozenset({'carchive-script', 'carchive-module', 'carchive-py-data', 'onedir-py-data'})
+ONEDIR_CONTENTS_DIR = '_internal'
+ONEDIR_EXPECTED_OPTIONS = ('pyi-contents-directory _internal',)
 QT_ATTRIBUTION_COLUMNS: Tuple[str, ...] = (
     'repo', 'json_path', 'id', 'name', 'license_id', 'license_files',
     'decision', 'host_dlls', 'linux_decision', 'linux_host_libs',
@@ -361,19 +368,122 @@ def _collect_repo_modules(repo_root: Path) -> set:
     return modules
 
 
-def read_carchive_contents_with_sources(
+def _raise_walk_error(exc: OSError) -> None:
+    raise LinuxNoticeError(f'failed to scan onedir directory: {exc}') from exc
+
+
+def _inspect_base_library_zip(data: bytes) -> Tuple[List[str], str]:
+    """Validate base_library.zip integrity and interpreter bytecode strictly."""
+    modules: List[str] = []
+    seen_members = set()
+    magic = importlib.util.MAGIC_NUMBER
+    try:
+        with ZipFile(io.BytesIO(data), 'r') as zf:
+            for member in zf.infolist():
+                orig_name = getattr(member, 'orig_filename', member.filename)
+                if '\x00' in orig_name or orig_name != member.filename:
+                    raise LinuxNoticeError(
+                        f'unsafe NUL-truncated base_library.zip entry: {orig_name!r}'
+                    )
+                if member.is_dir():
+                    continue
+                m_norm = _normalize_archive_path(member.filename)
+                if m_norm is None:
+                    raise LinuxNoticeError(
+                        f'unsafe base_library.zip entry: {member.filename!r}'
+                    )
+                if m_norm in seen_members:
+                    raise LinuxNoticeError(
+                        f'duplicate base_library.zip entry: {m_norm!r}'
+                    )
+                seen_members.add(m_norm)
+                if not m_norm.endswith(('.pyc', '.pyo')):
+                    raise LinuxNoticeError(
+                        f'unexpected non-bytecode entry in base_library.zip: {m_norm!r}'
+                    )
+                payload = zf.read(member)
+                if len(payload) < 16 or payload[:4] != magic:
+                    raise LinuxNoticeError(
+                        f'invalid bytecode in base_library.zip: {m_norm!r}'
+                    )
+                body = payload[16:]
+                bio = io.BytesIO(body)
+                try:
+                    code = marshal.load(bio)
+                except (EOFError, ValueError, TypeError, OverflowError, RecursionError) as exc:
+                    raise LinuxNoticeError(
+                        f'invalid bytecode in base_library.zip: {m_norm!r}: {exc}'
+                    ) from exc
+                if not isinstance(code, types.CodeType) or bio.tell() != len(body):
+                    raise LinuxNoticeError(
+                        f'invalid bytecode in base_library.zip: {m_norm!r}'
+                    )
+                modules.append(_module_name_from_carchive_entry(m_norm))
+    except LinuxNoticeError:
+        raise
+    except (BadZipFile, zlib.error, EOFError, ValueError) as exc:
+        raise LinuxNoticeError(f'corrupt base_library.zip: {exc}') from exc
+    return modules, hashlib.sha256(data).hexdigest()
+
+
+def _validate_archive_symlinks(
+    symlinks: Dict[str, str],
+    all_entries: set,
+    binaries_set: set,
+    *,
+    all_dirs: Optional[set] = None,
+) -> None:
+    valid_dirs = set() if all_dirs is None else all_dirs
+    for link_name, raw_target in sorted(symlinks.items()):
+        cur = link_name
+        target = raw_target
+        visited = {link_name}
+        while True:
+            if not target or '\x00' in target:
+                raise LinuxNoticeError(f'unsafe archive symlink {link_name!r} -> {raw_target!r}')
+            norm_target = target.replace('\\', '/')
+            if norm_target.startswith('/') or (len(norm_target) >= 2 and norm_target[1] == ':'):
+                raise LinuxNoticeError(f'unsafe archive symlink {link_name!r} -> {raw_target!r}')
+            joined = posixpath.normpath(posixpath.join(posixpath.dirname(cur), norm_target))
+            if joined in ('', '.', '..') or joined.startswith('../') or joined.startswith('/'):
+                raise LinuxNoticeError(f'unsafe archive symlink {link_name!r} -> {raw_target!r}')
+            if joined in visited:
+                raise LinuxNoticeError(f'cyclic archive symlink {link_name!r} -> {raw_target!r}')
+            if joined in symlinks:
+                visited.add(joined)
+                cur = joined
+                target = symlinks[joined]
+                continue
+            resolved = joined
+            break
+        if is_shared_library_name(link_name):
+            if resolved not in binaries_set:
+                raise LinuxNoticeError(f'dangling archive symlink {link_name!r} -> {raw_target!r}')
+        elif resolved not in all_entries and resolved not in valid_dirs:
+            raise LinuxNoticeError(f'dangling archive symlink {link_name!r} -> {raw_target!r}')
+
+
+def read_carchive_contents_full(
     binary_path: Path,
-) -> Tuple[List[str], List[str], Dict[str, str], Dict[str, set]]:
-    """Return ``(bundled_binaries, bundled_modules, binary_hashes, module_sources)``."""
+    *,
+    expected_options: Sequence[str] = (),
+) -> Tuple[List[str], List[str], Dict[str, str], Dict[str, set], Optional[str]]:
+    """Return ``(bundled_binaries, bundled_modules, binary_hashes, module_sources, base_library_sha256)``."""
     from PyInstaller.archive.readers import CArchiveReader
 
     reader = CArchiveReader(str(binary_path))
+    actual_options = list(getattr(reader, 'options', ()))
+    if actual_options != list(expected_options):
+        raise LinuxNoticeError(
+            f'unexpected CArchive options: {actual_options!r} (expected {list(expected_options)!r})'
+        )
     binaries = []
     binary_hashes: Dict[str, str] = {}
     all_entries = set()
     symlinks: Dict[str, str] = {}
     modules = set()
     module_sources: Dict[str, set] = {}
+    base_library_sha256: Optional[str] = None
 
     def record_module(mod_name: str, source_kind: str) -> None:
         if mod_name:
@@ -381,9 +491,11 @@ def read_carchive_contents_with_sources(
             module_sources.setdefault(mod_name, set()).add(source_kind)
 
     for name, entry in reader.toc.items():
-        # PyInstaller 6 CArchive TOC tuple: (pos, dlen, ulen, flag, typcd, name)
+        # PyInstaller 6 CArchive TOC tuple: (pos, dlen, ulen, flag, typcd) or legacy 6-tuple.
         typcd = entry[4] if len(entry) > 4 else ''
         norm = name.replace('\\', '/')
+        if typcd in ('o', b'o'):
+            raise LinuxNoticeError(f'unexpected CArchive option entry in toc: {norm!r}')
         if typcd in ('b', b'b'):
             all_entries.add(norm)
             binaries.append(norm)
@@ -414,38 +526,20 @@ def read_carchive_contents_with_sources(
         elif typcd in ('s', b's'):
             all_entries.add(norm)
             record_module(_module_name_from_carchive_entry(norm), 'carchive-script')
-        elif typcd in ('o', b'o'):
-            all_entries.add(norm)
         else:
             all_entries.add(norm)
             data = reader.extract(name)
             if data is None:
                 raise LinuxNoticeError(f'unreadable CArchive data entry: {norm!r}')
             if norm == 'base_library.zip':
-                if data is None:
-                    raise LinuxNoticeError('unreadable base_library.zip in CArchive')
-                try:
-                    with ZipFile(io.BytesIO(data), 'r') as zf:
-                        for member in zf.infolist():
-                            if member.is_dir():
-                                continue
-                            m_norm = _normalize_archive_path(member.filename)
-                            if m_norm is None:
-                                raise LinuxNoticeError(
-                                    f'unsafe base_library.zip entry: {member.filename!r}'
-                                )
-                            if m_norm.endswith(('.pyc', '.pyo', '.py')):
-                                record_module(_module_name_from_carchive_entry(m_norm), 'base_library.zip')
-                            else:
-                                raise LinuxNoticeError(
-                                    f'unexpected non-bytecode entry in base_library.zip: {m_norm!r}'
-                                )
-                except BadZipFile as exc:
-                    raise LinuxNoticeError('corrupt base_library.zip in CArchive') from exc
-            elif (data is not None and data.startswith(b'\x7fELF')) or is_shared_library_name(norm):
+                if base_library_sha256 is not None:
+                    raise LinuxNoticeError('duplicate base_library.zip entry in CArchive')
+                base_mods, base_library_sha256 = _inspect_base_library_zip(data)
+                for mod in base_mods:
+                    record_module(mod, 'base_library.zip')
+            elif data.startswith(b'\x7fELF') or is_shared_library_name(norm):
                 binaries.append(norm)
-                if data is not None:
-                    binary_hashes[norm] = hashlib.sha256(data).hexdigest()
+                binary_hashes[norm] = hashlib.sha256(data).hexdigest()
             elif norm.endswith(('.py', '.pyc', '.pyo')):
                 norm_py = _normalize_archive_path(norm)
                 if norm_py is None:
@@ -453,32 +547,137 @@ def read_carchive_contents_with_sources(
                 record_module(_module_name_from_carchive_entry(norm_py), 'carchive-py-data')
 
     binaries_set = set(binaries)
-    for link_name, raw_target in sorted(symlinks.items()):
-        cur = link_name
-        target = raw_target
-        visited = {link_name}
-        while True:
-            if not target or '\x00' in target:
-                raise LinuxNoticeError(f'unsafe archive symlink {link_name!r} -> {raw_target!r}')
-            norm_target = target.replace('\\', '/')
-            if norm_target.startswith('/') or (len(norm_target) >= 2 and norm_target[1] == ':'):
-                raise LinuxNoticeError(f'unsafe archive symlink {link_name!r} -> {raw_target!r}')
-            joined = posixpath.normpath(posixpath.join(posixpath.dirname(cur), norm_target))
-            if joined in ('', '.', '..') or joined.startswith('../') or joined.startswith('/'):
-                raise LinuxNoticeError(f'unsafe archive symlink {link_name!r} -> {raw_target!r}')
-            if joined in visited:
-                raise LinuxNoticeError(f'cyclic archive symlink {link_name!r} -> {raw_target!r}')
-            if joined in symlinks:
-                visited.add(joined)
-                cur = joined
-                target = symlinks[joined]
-                continue
-            resolved = joined
-            break
-        if resolved not in all_entries or (is_shared_library_name(link_name) and resolved not in binaries_set):
-            raise LinuxNoticeError(f'dangling archive symlink {link_name!r} -> {raw_target!r}')
+    _validate_archive_symlinks(symlinks, all_entries, binaries_set)
+    return sorted(binaries_set), sorted(modules), binary_hashes, module_sources, base_library_sha256
 
-    return sorted(binaries_set), sorted(modules), binary_hashes, module_sources
+
+def read_carchive_contents_with_sources(
+    binary_path: Path,
+    *,
+    expected_options: Sequence[str] = (),
+) -> Tuple[List[str], List[str], Dict[str, str], Dict[str, set]]:
+    """Return ``(bundled_binaries, bundled_modules, binary_hashes, module_sources)``."""
+    binaries, modules, binary_hashes, module_sources, _base_sha = read_carchive_contents_full(
+        binary_path, expected_options=expected_options,
+    )
+    return binaries, modules, binary_hashes, module_sources
+
+
+def read_onedir_contents_with_sources(
+    bundle_dir: Path,
+    binary_name: str = 'labelImg',
+) -> Tuple[List[str], List[str], Dict[str, str], Dict[str, set], Dict[str, str], Optional[str]]:
+    """Inventory a PyInstaller onedir bundle (launcher CArchive/PYZ + _internal/)."""
+    try:
+        root_st = os.lstat(bundle_dir)
+    except OSError as exc:
+        raise LinuxNoticeError(f'missing onedir bundle directory {bundle_dir}: {exc}') from exc
+    if stat.S_ISLNK(root_st.st_mode) or not stat.S_ISDIR(root_st.st_mode):
+        raise LinuxNoticeError(f'invalid onedir bundle directory (symlink or non-dir): {bundle_dir}')
+
+    try:
+        top_entries = sorted(os.listdir(bundle_dir))
+    except OSError as exc:
+        raise LinuxNoticeError(f'failed to list onedir bundle directory {bundle_dir}: {exc}') from exc
+    expected_top = sorted((binary_name, ONEDIR_CONTENTS_DIR))
+    if top_entries != expected_top:
+        raise LinuxNoticeError(
+            f'unexpected top-level entries in onedir bundle {bundle_dir}: '
+            f'{top_entries!r} (expected {expected_top!r})'
+        )
+
+    binary_path = bundle_dir / binary_name
+    internal_dir = bundle_dir / ONEDIR_CONTENTS_DIR
+    bin_st = os.lstat(binary_path)
+    if stat.S_ISLNK(bin_st.st_mode) or not stat.S_ISREG(bin_st.st_mode):
+        raise LinuxNoticeError(f'onedir launcher is not a regular file: {binary_path}')
+    int_st = os.lstat(internal_dir)
+    if stat.S_ISLNK(int_st.st_mode) or not stat.S_ISDIR(int_st.st_mode):
+        raise LinuxNoticeError(f'onedir contents directory is not a regular directory: {internal_dir}')
+
+    # 1. Inventory the launcher executable's embedded CArchive/PYZ and validate options.
+    c_binaries, c_modules, binary_hashes, module_sources, base_library_sha256 = (
+        read_carchive_contents_full(
+            binary_path,
+            expected_options=ONEDIR_EXPECTED_OPTIONS,
+        )
+    )
+    binaries_set = set(c_binaries)
+    modules_set = set(c_modules)
+    all_entries = set(c_binaries)
+    all_dirs = set()
+    symlinks: Dict[str, str] = {}
+    data_hashes: Dict[str, str] = {}
+
+    def record_module(mod_name: str, source_kind: str) -> None:
+        if mod_name:
+            modules_set.add(mod_name)
+            module_sources.setdefault(mod_name, set()).add(source_kind)
+
+    # 2. Walk _internal/ strictly without following symlinks and aborting on any scan error.
+    for dirpath, dirnames, filenames in os.walk(
+        internal_dir, followlinks=False, onerror=_raise_walk_error,
+    ):
+        dir_p = Path(dirpath)
+        rel_dir = dir_p.relative_to(internal_dir)
+        kept_dirs = []
+        for dname in sorted(dirnames):
+            full_d = dir_p / dname
+            rel_d = (rel_dir / dname).as_posix() if rel_dir != Path('.') else dname
+            norm_d = _normalize_archive_path(rel_d)
+            if norm_d is None:
+                raise LinuxNoticeError(f'unsafe onedir directory path: {rel_d!r}')
+            st = os.lstat(full_d)
+            if stat.S_ISLNK(st.st_mode):
+                symlinks[norm_d] = os.readlink(full_d)
+                continue
+            if not stat.S_ISDIR(st.st_mode):
+                raise LinuxNoticeError(f'unexpected non-directory entry in _internal: {norm_d!r}')
+            all_dirs.add(norm_d)
+            kept_dirs.append(dname)
+        dirnames[:] = kept_dirs
+
+        for fname in sorted(filenames):
+            full_f = dir_p / fname
+            rel_f = (rel_dir / fname).as_posix() if rel_dir != Path('.') else fname
+            norm_f = _normalize_archive_path(rel_f)
+            if norm_f is None:
+                raise LinuxNoticeError(f'unsafe onedir file path: {rel_f!r}')
+            st = os.lstat(full_f)
+            if stat.S_ISLNK(st.st_mode):
+                symlinks[norm_f] = os.readlink(full_f)
+                continue
+            if not stat.S_ISREG(st.st_mode):
+                raise LinuxNoticeError(f'unexpected non-regular entry in _internal: {norm_f!r}')
+            all_entries.add(norm_f)
+            try:
+                data = full_f.read_bytes()
+            except OSError as exc:
+                raise LinuxNoticeError(f'unreadable onedir file {norm_f!r}: {exc}') from exc
+            digest = hashlib.sha256(data).hexdigest()
+            if norm_f == 'base_library.zip':
+                if base_library_sha256 is not None:
+                    raise LinuxNoticeError('duplicate base_library.zip across launcher and _internal')
+                base_mods, base_library_sha256 = _inspect_base_library_zip(data)
+                for mod in base_mods:
+                    record_module(mod, 'base_library.zip')
+            elif data.startswith(b'\x7fELF') or is_shared_library_name(norm_f):
+                binaries_set.add(norm_f)
+                binary_hashes[norm_f] = digest
+            elif norm_f.endswith(('.py', '.pyc', '.pyo')):
+                record_module(_module_name_from_carchive_entry(norm_f), 'onedir-py-data')
+            else:
+                data_hashes[norm_f] = digest
+
+    _validate_archive_symlinks(symlinks, all_entries, binaries_set, all_dirs=all_dirs)
+    return (
+        sorted(binaries_set),
+        sorted(modules_set),
+        binary_hashes,
+        module_sources,
+        data_hashes,
+        base_library_sha256,
+    )
 
 
 def read_carchive_contents(binary_path: Path) -> Tuple[List[str], List[str], Dict[str, str]]:
@@ -1053,7 +1252,8 @@ def _collect_cpython_licences(repo_root: Path) -> Tuple[List[Tuple[str, bytes]],
 
 def collect_linux_notices(
     *,
-    binary_path: Path,
+    binary_path: Optional[Path] = None,
+    bundle_dir: Optional[Path] = None,
     output_zip: Path,
     requirements_path: Path,
     repo_root: Path,
@@ -1065,6 +1265,19 @@ def collect_linux_notices(
     dist_lookup: Optional[Callable[[str], metadata.Distribution]] = None,
     libpython_dirs: Optional[Sequence[str]] = None,
 ) -> Dict[str, object]:
+    if bundle_dir is not None:
+        actual_bundle_dir: Optional[Path] = bundle_dir
+        if binary_path is None:
+            binary_path = bundle_dir / 'labelImg'
+        is_onedir = True
+    else:
+        if binary_path is None:
+            raise LinuxNoticeError('Either binary_path or bundle_dir is required')
+        is_onedir = (
+            archive_reader is None
+            and (binary_path.parent / ONEDIR_CONTENTS_DIR).is_dir()
+        )
+        actual_bundle_dir = binary_path.parent if is_onedir else None
     if not binary_path.is_file():
         raise LinuxNoticeError(f'Missing built Linux binary: {binary_path}')
     notices_md = repo_root / 'THIRD_PARTY_NOTICES.md'
@@ -1090,10 +1303,26 @@ def collect_linux_notices(
 
     binary_hashes: Dict[str, str] = {}
     module_sources: Dict[str, set] = {}
+    data_hashes: Dict[str, str] = {}
+    base_library_sha256: Optional[str] = None
     if archive_reader is None:
-        bundled_binaries, scanned_modules, binary_hashes, module_sources = (
-            read_carchive_contents_with_sources(binary_path)
-        )
+        if is_onedir and actual_bundle_dir is not None:
+            (
+                bundled_binaries,
+                scanned_modules,
+                binary_hashes,
+                module_sources,
+                data_hashes,
+                base_library_sha256,
+            ) = read_onedir_contents_with_sources(actual_bundle_dir, binary_name=binary_path.name)
+        else:
+            (
+                bundled_binaries,
+                scanned_modules,
+                binary_hashes,
+                module_sources,
+                base_library_sha256,
+            ) = read_carchive_contents_full(binary_path)
     else:
         raw_archive = archive_reader(binary_path)
         if isinstance(raw_archive, tuple) and len(raw_archive) == 4:
@@ -1204,7 +1433,7 @@ def collect_linux_notices(
                 posix = _normalize_archive_path(file_entry.as_posix())
                 if posix is None:
                     continue
-                if is_shared_library_name(posix) or posix in bundled_binary_set:
+                if is_shared_library_name(posix) or posix in bundled_binary_set or posix in data_hashes:
                     try:
                         located = Path(dist.locate_file(file_entry))
                         if located.is_file():
@@ -1321,6 +1550,14 @@ def collect_linux_notices(
                 'files': [f'licenses/system/{pkg_name}/copyright'],
             })
 
+        # 4b. Verify provenance for every onedir non-binary, non-base_library data file.
+        for member, expected_sha in sorted(data_hashes.items()):
+            if wheel_file_hashes.get(member) == expected_sha:
+                continue
+            if _is_repo_data_file(member, expected_sha, repo_root):
+                continue
+            errors.append(f'unmapped onedir data file: {member}')
+
         if errors:
             raise LinuxNoticeError(
                 'Linux licence gate failed with %d unresolved item(s):\n%s'
@@ -1329,11 +1566,13 @@ def collect_linux_notices(
 
         index_payload: Dict[str, object] = {
             'platform': 'linux-x86_64',
+            'bundle_mode': 'onedir' if is_onedir else 'onefile',
             'cpython': sys.version,
             'git_commit': git_commit,
             'release_ref': release_ref,
             'binary_name': binary_path.name,
             'binary_sha256': sha256_file(binary_path),
+            'base_library_sha256': base_library_sha256,
             'build_only_pins': build_only,
             'bundled_binaries': bundled_binaries,
             'bundled_binary_hashes': binary_hashes,
@@ -1367,7 +1606,9 @@ def collect_linux_notices(
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(description='Collect Linux PyInstaller third-party licence notices.')
-    parser.add_argument('--binary', type=Path, required=True)
+    source_group = parser.add_mutually_exclusive_group(required=True)
+    source_group.add_argument('--binary', type=Path, default=None)
+    source_group.add_argument('--bundle-dir', type=Path, default=None)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--requirements', type=Path, required=True)
     parser.add_argument('--repo-root', type=Path, default=Path(__file__).resolve().parents[1])
@@ -1387,6 +1628,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         )
         payload = collect_linux_notices(
             binary_path=args.binary,
+            bundle_dir=args.bundle_dir,
             output_zip=args.output,
             requirements_path=args.requirements,
             repo_root=args.repo_root,
